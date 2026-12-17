@@ -137,6 +137,6 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 
 - GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/moyun-notes>
 - 下载安装包：
-  - GitHub Releases v1.3.49：<https://github.com/augustusu962995/moyun-notes/releases/tag/v1.3.49>（`inknote-1.3.49.exe` / `inknote-1.3.49.apk`）
+  - GitHub Releases v1.3.50：<https://github.com/augustusu962995/moyun-notes/releases/tag/v1.3.50>（`inknote-1.3.50.exe` / `inknote-1.3.50.apk`）
   - Gitee Releases：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）
 - 软件内置自动更新走 Gitee 更新清单；GitHub 为公开源码与镜像下载。
