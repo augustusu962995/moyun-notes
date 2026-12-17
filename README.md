@@ -119,24 +119,23 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 - **AI 能力**（设置 → AI 与 MCP，兼容 OpenAI 接口）：AI 速记整理；**截图 / 聊天截图分析**（粘贴、拖入、多图、预设提示词、结果可编辑后插入）；**语音 / 录音转文字**（浏览器直接录音或选音频文件，可 AI 整理成笔记）；导出 MCP 服务脚本供外部 AI 读写笔记。
 - **工具链**：`cargo build --release` 构建桌面；`tools/release_gitee.py` 发布 Gitee（只保留最新 1 个 release，自动回写内置更新清单）；`tools/` 下另有图标、字体子集等辅助脚本。
 
-## 八、开源与许可
+## 八、许可
 
-本项目以 [MIT License](LICENSE) 开源。欢迎提交 Issue / Pull Request。
+本项目为**闭源专有软件**：源代码不公开，版权归作者所有，保留所有权利，详见 [LICENSE](LICENSE)。不接受外部 Pull Request 或源码贡献。v1.3.50 及更早版本曾以 MIT 发布，已获得旧版本副本者对其副本的 MIT 授权不受影响。
 
+## 九、仓库与分发
 
-## 九、仓库与下载
-
-- GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/moyun-notes>
-- 下载安装包：
-  - GitHub Releases v1.3.50：<https://github.com/augustusu962995/moyun-notes/releases/tag/v1.3.50>（`inknote-1.3.50.exe` / `inknote-1.3.50.apk`）
+- 源码仓库（GitHub `augustusu962995/moyun-notes` 与 Gitee 镜像）已设为**私有仓库**，仅作者可访问。
+- 安装包通过私有仓库的 Releases 附件内部分发：
+  - GitHub Releases：<https://github.com/augustusu962995/moyun-notes/releases>（`inknote-<版本>.exe` / `inknote-<版本>.apk`）
   - Gitee Releases：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）
-- 软件内置自动更新走 Gitee 更新清单；GitHub 为公开源码与镜像下载。
+- 软件内置自动更新原先依赖公开的 Gitee 仓库清单；仓库转私有后需改为「独立发布仓库」或其他公开分发渠道，详见 CHANGELOG「未发布」说明与后续迁移。
 
 ## 十、已知限制（如实说明）
 
-- **平台**：官方安装包目前只提供 Windows 与 Android；macOS / Linux / iOS 需要自行用 Tauri 构建（源码与跨平台构建配置在仓库内）。
+- **平台**：官方安装包目前只提供 Windows 与 Android；仓库为私有，仅限作者在具备对应工具链的环境（macOS / Xcode 等）中自行构建其他平台。
 - **同步**：采用腾讯云 COS / 坚果云 WebDAV 的文件级同步 + 页面级合并（按内容指纹与内容丰富度判定），**不是**多人实时协作；没有端到端加密，请把同步桶设置为私有并保护云账号。`prefs.ai` 与 `prefs.sync`（含 API Key / 云密钥）**不会上传到云端**，每台设备的凭据需各自填写。
 - **AI**：语音转文字 / 识图依赖用户自备的 OpenAI 兼容接口（可用独立语音地址/Key），未做内置离线模型；接口是否可用取决于服务商是否支持 `/audio/transcriptions` 与视觉模型。
 - **OneNote 兼容**：不能直接解析 `.one` 文件；请在 OneNote 中导出 Markdown / PDF 后导入（或直接复制粘贴内容）。
-- **工程成熟度**：个人维护的开源项目，测试与 CI 正在补齐（见 `.github/workflows/ci.yml` / `tests`），发版前会在本机做界面与数据验证；生产环境使用前请保留数据备份（`backups/` 自动滚动备份 20 份，也可导出 JSON）。
+- **工程成熟度**：个人维护的闭源项目，测试与 CI 正在补齐（见 `.github/workflows/ci.yml` / `tests`），发版前会在本机做界面与数据验证；生产环境使用前请保留数据备份（`backups/` 自动滚动备份 20 份，也可导出 JSON）。
 - **安全**：应用数据保存在 `%APPDATA%\com.inknote.app\`，未对本地数据做整盘加密；共享电脑请使用系统账户权限或加密磁盘。

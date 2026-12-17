@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布
+
+- 项目转为**闭源专有软件**：GitHub 与 Gitee 仓库设为私有；`LICENSE` 由 MIT 改为专有许可；移除公开的 `CONTRIBUTING.md` 与 Issue 模板；`SECURITY.md`、README 同步改为闭源口径。
+- 历史说明：v1.3.50 及更早版本曾以 MIT 发布，已分发副本的 MIT 授权无法撤回；自本条目之后发布的版本不再开源。
+- 待迁移：应用内自动更新原读取公开 Gitee 仓库的 `update/latest.json` 与 Release 附件；仓库转私有后旧客户端无法再拉取更新，需改用独立公开的发布仓库（仅安装包/清单，不含源码）或手动分发安装包。
+
 ## v1.3.50
 
 - 安全：云端上传脱敏现在同时剥离 `prefs.ai`（AI 配置）与 `prefs.sync`（COS/WebDAV 账号密钥），同步凭据不再进入云端 `inknote.json`。

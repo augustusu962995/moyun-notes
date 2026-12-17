@@ -1,21 +1,25 @@
-MIT License
+墨云笔记（InkNote）专有软件许可协议
 
-Copyright (c) 2026 InkNote contributors
+Copyright (c) 2026 InkNote 作者（augustusu962995）
+保留所有权利（All Rights Reserved）。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本软件及其源代码、目标代码、文档、界面设计、图标、字体子集及相关资源
+（以下统称“本软件”）为作者私有财产，受著作权法及国际著作权条约保护。
+本软件为闭源专有软件，未授予任何开源许可。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+未经作者事先书面许可，任何单位或个人不得：
+1. 复制、出版、发布、传播、出租、出售、许可或以其他方式向第三方提供
+   本软件或其任何部分；
+2. 反编译、反汇编、逆向工程或以其他方式尝试获取本软件源代码
+   （法律强制允许的情况除外）；
+3. 修改、翻译、改编本软件，或基于本软件创作衍生作品；
+4. 移除或更改本软件中的版权、商标或其他权利声明。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本软件按“现状”提供，不附带任何明示或默示的担保，包括但不限于
+适销性、特定用途适用性及不侵权的担保。在任何情况下，作者均不对
+因使用本软件或与本软件相关的任何索赔、损害或其他责任负责。
+
+历史版本说明：
+v1.3.50 及更早版本曾以 MIT License 公开发布。对于已合法获得这些版本
+副本的主体，其原有 MIT 授权对该副本继续有效；自本协议生效之日起发布
+的新版本及源代码均为专有软件，不再适用 MIT License。
