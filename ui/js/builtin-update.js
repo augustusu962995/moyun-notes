@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.49",
-  notes: "修复「显示的笔记本」弹窗错位：缺失列表样式导致复选框单独占行、图标/名称/页数各断一行、勾对不上文字。现改为单行对齐：复选框·彩色图标·笔记本名称（省略号）·页数（右对齐），未勾选图标与名称淡化",
+  version: "1.3.50",
+  notes: "安全加固与质量补齐：云端数据脱敏同时移除同步凭据（COS SecretKey/WebDAV 密码不再上传云端，旧云端副本已清理）；AI 语音识别支持独立接口地址/Key 与明确报错提示；新增同步合并/去重/表格格式/脱敏单元测试与无头浏览器 UI 冒烟测试；CI 跨平台检查；开源社区文档与已知限制说明",
   publishedAt: 1797088000000,
   files: {
     windows: {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.49/inknote-1.3.49.exe",
-      size: 16131584,
-      sha256: "23a9c4e8813fbdc5dedf157b95fa3320e75533344252c6444376a87d9f5986fc",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.50/inknote-1.3.50.exe",
+      size: 16135680,
+      sha256: "c22d64ced65e34547682a0534b00e4a3088ecef8b7b8498b222ecd7dbb48d031",
     },
     android: {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.49/inknote-1.3.49.apk",
-      size: 25436812,
-      sha256: "11e70477981ce98d318c2551db32cda63931445cb1c34abde9bf437bfe20b75e",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.50/inknote-1.3.50.apk",
+      size: 25438108,
+      sha256: "b9b7f228599432d24a3a511acfdba1d399e8af550d0182348b8f9799240d1032",
     },
   },
 };
