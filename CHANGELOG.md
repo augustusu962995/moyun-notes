@@ -2,9 +2,9 @@
 
 ## 未发布
 
-- 项目转为**闭源专有软件**：GitHub 与 Gitee 仓库设为私有；`LICENSE` 由 MIT 改为专有许可；移除公开的 `CONTRIBUTING.md` 与 Issue 模板；`SECURITY.md`、README 同步改为闭源口径。
+- 项目转为**闭源专有软件**：GitHub 源码仓库 `augustusu962995/moyun-notes` 设为私有；`LICENSE` 由 MIT 改为专有许可；移除公开的 `CONTRIBUTING.md` 与 Issue 模板；`SECURITY.md`、README 同步改为闭源口径。
+- Gitee `one1eno/inknote` 保持**公开的纯发布仓库**（仅 `update/latest.json` 与安装包附件，原本就不含源码），并更新其 README 与许可说明为闭源口径，确保已有设备的应用内自动更新继续可用。
 - 历史说明：v1.3.50 及更早版本曾以 MIT 发布，已分发副本的 MIT 授权无法撤回；自本条目之后发布的版本不再开源。
-- 待迁移：应用内自动更新原读取公开 Gitee 仓库的 `update/latest.json` 与 Release 附件；仓库转私有后旧客户端无法再拉取更新，需改用独立公开的发布仓库（仅安装包/清单，不含源码）或手动分发安装包。
 
 ## v1.3.50
 

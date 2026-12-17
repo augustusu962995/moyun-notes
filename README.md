@@ -125,11 +125,9 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 
 ## 九、仓库与分发
 
-- 源码仓库（GitHub `augustusu962995/moyun-notes` 与 Gitee 镜像）已设为**私有仓库**，仅作者可访问。
-- 安装包通过私有仓库的 Releases 附件内部分发：
-  - GitHub Releases：<https://github.com/augustusu962995/moyun-notes/releases>（`inknote-<版本>.exe` / `inknote-<版本>.apk`）
-  - Gitee Releases：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）
-- 软件内置自动更新原先依赖公开的 Gitee 仓库清单；仓库转私有后需改为「独立发布仓库」或其他公开分发渠道，详见 CHANGELOG「未发布」说明与后续迁移。
+- 源码仓库（GitHub `augustusu962995/moyun-notes`）为**私有仓库**，仅作者可访问，不对外公开源码。
+- Gitee `one1eno/inknote` 是**公开的纯发布仓库**（只含更新清单 `update/latest.json` 与安装包附件，**不含任何源代码**）：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）。软件内置自动更新由它提供，已有安装可继续正常检查与下载更新。
+- GitHub Releases（随私有仓库，仅作者可见）：<https://github.com/augustusu962995/moyun-notes/releases>（`inknote-<版本>.exe` / `inknote-<版本>.apk`）。
 
 ## 十、已知限制（如实说明）
 
