@@ -5,6 +5,7 @@
 import { S, markDirty } from "./store.js";
 
 const DICT = {
+  "语音接口地址（可选，独立服务商时填）": "Speech API base URL (optional)", "语音接口 Key（可选）": "Speech API key (optional)",
   // 菜单栏
   "文件": "File", "开始": "Home", "插入": "Insert", "绘图": "Draw",
   "历史记录": "History", "视图": "View", "帮助": "Help",

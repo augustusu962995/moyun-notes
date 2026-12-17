@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: JS syntax check
+        shell: bash
+        run: |
+          fail=0
+          for f in ui/js/*.js; do
+            node --check "$f" || fail=1
+          done
+          exit $fail
+
+      - name: Python syntax check
+        shell: bash
+        run: python -m py_compile tools/*.py tests/*.py
+
+      - name: Rust unit tests (sync / merge / table weekday / AI mock)
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Version consistency
+        shell: bash
+        run: |
+          v1=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json | head -1 | sed 's/.*"\([0-9.]*\)"/\1/')
+          v2=$(grep '^version' src-tauri/Cargo.toml | head -1 | sed 's/.*"\([0-9.]*\)"/\1/')
+          echo "tauri.conf=$v1 cargo=$v2"
+          test -n "$v1" && test "$v1" = "$v2"
+
+      - name: UI smoke test (headless Chrome)
+        shell: bash
+        run: |
+          python -m pip install --quiet websocket-client
+          python tests/ui_smoke.py
+
+  cross-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Cargo check (library)
+        run: cargo check --lib --manifest-path src-tauri/Cargo.toml

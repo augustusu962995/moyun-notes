@@ -16,16 +16,19 @@ pub fn content_hash(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-/// 上云前脱敏：移除本机私有的 AI 配置（尤其 API Key），避免密钥进云端。
-/// 只改动返回的字节，不动磁盘文件；拉取覆盖后前端会从本地恢复这些设置。
+/// 上云前脱敏：移除本机私有的 AI 配置（尤其 API Key）与云同步凭据
+/// （COS SecretId/SecretKey、WebDAV 账号密码）。只改动返回的字节，不动磁盘文件；
+/// 拉取覆盖后前端会从本地恢复这些设置。
 pub fn sanitize_for_sync(db_bytes: &[u8]) -> Vec<u8> {
     let mut v: serde_json::Value = match serde_json::from_slice(db_bytes) {
         Ok(v) => v,
         Err(_) => return db_bytes.to_vec(),
     };
     if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-        // 整机偏好里只有 ai 属于本机私密配置；主题/语言/同步开关等照常同步
+        // 整机/设备私有：AI 接口配置（含 API Key）与同步凭据（含 SecretKey/应用密码）一律不上云；
+        // 主题、语言、默认位置等显示偏好仍照常随数据同步。
         prefs.remove("ai");
+        prefs.remove("sync");
     }
     serde_json::to_vec(&v).unwrap_or_else(|_| db_bytes.to_vec())
 }
@@ -356,5 +359,105 @@ fn rotate(dir: &PathBuf, keep: usize, ext: &str) {
     let drop_count = files.len() - keep;
     for p in files.into_iter().take(drop_count) {
         let _ = std::fs::remove_file(p);
+    }
+}
+
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn to_bytes(v: serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    fn from_bytes(b: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(b).unwrap()
+    }
+
+    #[test]
+    fn sanitize_strips_ai_and_sync_secrets_only() {
+        let db = json!({
+            "prefs": {
+                "theme": "dark",
+                "lang": "en",
+                "ai": { "baseUrl": "https://api.example.com/v1", "apiKey": "sk-secret" },
+                "sync": { "enabled": true, "device": "dev_1", "bucket": "b", "id": "AKIDsecret", "key": "COS_SECRET", "davKey": "dav-secret" }
+            },
+            "pages": { "p1": { "id": "p1", "title": "t", "blocks": [] } }
+        });
+        let out = from_bytes(&sanitize_for_sync(&to_bytes(db)));
+        assert!(out["prefs"].get("ai").is_none(), "AI 配置及 API Key 不能上云");
+        assert!(out["prefs"].get("sync").is_none(), "同步凭据不能上云");
+        assert_eq!(out["prefs"]["theme"], "dark");
+        assert_eq!(out["prefs"]["lang"], "en");
+        assert_eq!(out["pages"]["p1"]["title"], "t");
+        let text = String::from_utf8(sanitize_for_sync(&to_bytes(out.clone()))).unwrap();
+        assert!(!text.contains("COS_SECRET") && !text.contains("sk-secret") && !text.contains("dav-secret"));
+    }
+
+    #[test]
+    fn content_hash_is_stable_and_sensitive() {
+        let a = b"hello";
+        let b = b"hello!";
+        assert_eq!(content_hash(a), content_hash(a));
+        assert_ne!(content_hash(a), content_hash(b));
+        assert_eq!(content_hash(a).len(), 64);
+    }
+
+    #[test]
+    fn merge_dedupes_same_block_id_keeping_richest() {
+        let local = json!({
+            "pages": { "p1": { "id": "p1", "title": "T", "blocks": [
+                { "id": "b_same", "type": "text", "html": "old" },
+                { "id": "b_local", "type": "text", "html": "local only content" }
+            ] } },
+            "prefs": { "theme": "light" }
+        });
+        let cloud = json!({
+            "pages": { "p1": { "id": "p1", "title": "T", "blocks": [
+                { "id": "b_same", "type": "text", "html": "a much longer updated html version with formatting" },
+                { "id": "b_same", "type": "text", "html": "short duplicate" },
+                { "id": "b_cloud", "type": "text", "html": "cloud only" }
+            ] } },
+            "prefs": { "theme": "dark" }
+        });
+        let merged = from_bytes(&merge_on_pull(&to_bytes(local), &to_bytes(cloud)));
+        let blocks = merged["pages"]["p1"]["blocks"].as_array().unwrap();
+        let ids: Vec<&str> = blocks.iter().map(|b| b["id"].as_str().unwrap()).collect();
+        assert_eq!(ids.iter().filter(|x| **x == "b_same").count(), 1, "同 id 块必须去重为一条");
+        assert_eq!(ids.iter().filter(|x| **x == "b_local").count(), 1, "本机独有块不能丢");
+        assert_eq!(ids.iter().filter(|x| **x == "b_cloud").count(), 1, "云端独有块不能丢");
+        let same = blocks.iter().find(|b| b["id"] == "b_same").unwrap();
+        assert_eq!(same["html"], "a much longer updated html version with formatting");
+        assert_eq!(merged["prefs"]["theme"], "light", "prefs 以本地设备为准");
+    }
+
+    #[test]
+    fn merge_prefers_upgraded_table_format_version() {
+        let local = json!({ "pages": { "p1": { "id": "p1", "title": "T", "blocks": [
+            { "id": "b_t", "type": "table", "html": "<table>same</table>", "displayFmtVer": 4 },
+            { "id": "b_x", "type": "text", "html": "x" }
+        ] } }, "prefs": {} });
+        let cloud = json!({ "pages": { "p1": { "id": "p1", "title": "T", "blocks": [
+            { "id": "b_t", "type": "table", "html": "<table>same</table>", "displayFmtVer": 3 },
+            { "id": "b_x", "type": "text", "html": "y" }
+        ] } }, "prefs": {} });
+        let merged = from_bytes(&merge_on_pull(&to_bytes(local), &to_bytes(cloud)));
+        assert_eq!(merged["pages"]["p1"]["blocks"][0]["displayFmtVer"], 4, "同长度内容优先保留已升级的表格格式版本");
+    }
+
+    #[test]
+    fn merge_preserves_pages_only_on_one_side() {
+        let local = json!({ "pages": {
+            "p_local": { "id": "p_local", "title": "L", "blocks": [{ "id": "a", "type": "text", "html": "L" }] }
+        }, "prefs": {} });
+        let cloud = json!({ "pages": {
+            "p_cloud": { "id": "p_cloud", "title": "C", "blocks": [{ "id": "b", "type": "text", "html": "C" }] }
+        }, "prefs": {} });
+        let merged = from_bytes(&merge_on_pull(&to_bytes(local), &to_bytes(cloud)));
+        assert!(merged["pages"].get("p_local").is_some());
+        assert!(merged["pages"].get("p_cloud").is_some());
     }
 }

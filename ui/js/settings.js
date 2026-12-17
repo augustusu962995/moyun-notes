@@ -154,7 +154,7 @@ for line in sys.stdin:
 `;
 
 function aiCfg() {
-  return S.db.prefs.ai || (S.db.prefs.ai = { baseUrl: "", apiKey: "", model: "", visionModel: "", audioModel: "" });
+  return S.db.prefs.ai || (S.db.prefs.ai = { baseUrl: "", apiKey: "", model: "", visionModel: "", audioModel: "", audioBaseUrl: "", audioApiKey: "" });
 }
 
 function tabHtml(tab) {
@@ -215,6 +215,10 @@ function tabHtml(tab) {
         <input data-ai="visionModel" value="${esc(c.visionModel || "")}" placeholder="gpt-4o / qwen-vl-max / glm-4v（留空沿用上面的模型）"></label>
       <label class="set-field"><span>${tr("语音识别模型")}</span>
         <input data-ai="audioModel" value="${esc(c.audioModel || "")}" placeholder="whisper-1（留空默认 whisper-1）"></label>
+      <label class="set-field"><span>${tr("语音接口地址（可选，独立服务商时填）")}</span>
+        <input data-ai="audioBaseUrl" value="${esc(c.audioBaseUrl || "")}" placeholder="https://api.groq.com/openai/v1（留空沿用上面接口地址）"></label>
+      <label class="set-field"><span>${tr("语音接口 Key（可选）")}</span>
+        <input data-ai="audioApiKey" type="password" value="${esc(c.audioApiKey || "")}" placeholder="sk-...（留空沿用上面的 Key）"></label>
       <div class="set-actions">
         <button class="btn" data-ai-save>${tr("保存")}</button>
         <button class="btn" data-ai-test>${tr("测试连接")}</button>

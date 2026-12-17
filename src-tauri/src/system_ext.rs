@@ -98,6 +98,12 @@ pub struct AiConfig {
     /// 语音识别模型（留空用 whisper-1）
     #[serde(default)]
     pub audio_model: String,
+    /// 语音识别独立接口地址（留空沿用 base_url；用于对话/识图与语音不在同一服务商的情况，如 Groq/本地 whisper）
+    #[serde(default)]
+    pub audio_base_url: String,
+    /// 语音识别独立 API Key（留空沿用 api_key）
+    #[serde(default)]
+    pub audio_api_key: String,
 }
 
 /// 把 base_url 规整成某类端点的完整 URL：base 可能已带 /v1，也可能直接就是完整端点
@@ -234,11 +240,16 @@ pub fn ai_vision(cfg: AiConfig, system: String, prompt: String, images: Vec<Stri
 /// 走 OpenAI 兼容的 /audio/transcriptions（multipart/form-data，模型默认 whisper-1）。
 pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language: String) -> Result<String, String> {
     use base64::Engine;
-    let base = cfg.base_url.trim().trim_end_matches('/');
+    let base = if cfg.audio_base_url.trim().is_empty() {
+        cfg.base_url.trim().trim_end_matches('/').to_string()
+    } else {
+        cfg.audio_base_url.trim().trim_end_matches('/').to_string()
+    };
     if base.is_empty() {
         return Err("还没有配置 AI 接口地址".into());
     }
-    let url = endpoint(base, "/audio/transcriptions");
+    let url = endpoint(&base, "/audio/transcriptions");
+    let audio_key = if cfg.audio_api_key.trim().is_empty() { cfg.api_key.trim() } else { cfg.audio_api_key.trim() };
     let (mime, b64) = match data_url.split_once(',') {
         Some((head, payload)) if head.starts_with("data:") => {
             let mime = head.trim_start_matches("data:").split(';').next().unwrap_or("audio/webm").to_string();
@@ -280,14 +291,19 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
         .post(&url)
         .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .set("User-Agent", "InkNote-AI/1.0");
-    if !cfg.api_key.trim().is_empty() {
-        req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
+    if !audio_key.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", audio_key));
     }
     let resp = req.send(body.as_slice()).map_err(|e| match e {
         ureq::Error::Status(code, r) => {
             let mut buf = Vec::new();
             let _ = std::io::Read::take(&mut r.into_reader(), 4096).read_to_end(&mut buf);
-            format!("语音识别接口返回 {code}: {}", String::from_utf8_lossy(&buf).chars().take(300).collect::<String>())
+            let hint = if code == 404 || code == 400 {
+                "（该服务商可能不提供 /audio/transcriptions 语音转写：可在 设置 → AI 与 MCP 填「语音接口地址 / 语音 Key」，例如支持 whisper 的服务）"
+            } else if code == 401 || code == 403 {
+                "（语音接口鉴权失败：检查语音 Key 或接口地址是否有权限）"
+            } else { "" };
+            format!("语音识别接口返回 {code}{hint}: {}", String::from_utf8_lossy(&buf).chars().take(240).collect::<String>())
         }
         ureq::Error::Transport(t) => format!("连接语音识别接口失败: {t}"),
     })?;
@@ -330,7 +346,9 @@ mod ai_tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         thread::spawn(move || {
-            if let Some(Ok(mut s)) = l.incoming().next() {
+            for _ in 0..8 {
+                let Ok((mut s, _)) = l.accept() else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut data = Vec::new();
                 let mut tmp = [0u8; 4096];
                 loop {
@@ -347,15 +365,18 @@ mod ai_tests {
                         Err(_) => break,
                     }
                 }
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status_body.len(), status_body);
-                let _ = s.write_all(resp.as_bytes());
+                if data.starts_with(b"POST") {
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status_body.len(), status_body);
+                    let _ = s.write_all(resp.as_bytes());
+                    break;
+                }
             }
         });
         format!("http://{}", addr)
     }
 
     fn cfg(base: String) -> AiConfig {
-        AiConfig { base_url: base, api_key: "k".into(), model: "m".into(), vision_model: String::new(), audio_model: String::new() }
+        AiConfig { base_url: base, api_key: "k".into(), model: "m".into(), vision_model: String::new(), audio_model: String::new(), audio_base_url: String::new(), audio_api_key: String::new() }
     }
 
     #[test]

@@ -24,6 +24,8 @@ function cfg() {
     model: String(c.model || "").trim(),
     visionModel: String(c.visionModel || "").trim(),
     audioModel: String(c.audioModel || "").trim(),
+    audioBaseUrl: String(c.audioBaseUrl || "").trim(),
+    audioApiKey: String(c.audioApiKey || "").trim(),
   };
 }
 function ensureCfg() {

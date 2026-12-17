@@ -123,10 +123,20 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 
 本项目以 [MIT License](LICENSE) 开源。欢迎提交 Issue / Pull Request。
 
+
+## 十、已知限制（如实说明）
+
+- **平台**：官方安装包目前只提供 Windows 与 Android；macOS / Linux / iOS 需要自行用 Tauri 构建（源码与跨平台构建配置在仓库内）。
+- **同步**：采用腾讯云 COS / 坚果云 WebDAV 的文件级同步 + 页面级合并（按内容指纹与内容丰富度判定），**不是**多人实时协作；没有端到端加密，请把同步桶设置为私有并保护云账号。`prefs.ai` 与 `prefs.sync`（含 API Key / 云密钥）**不会上传到云端**，每台设备的凭据需各自填写。
+- **AI**：语音转文字 / 识图依赖用户自备的 OpenAI 兼容接口（可用独立语音地址/Key），未做内置离线模型；接口是否可用取决于服务商是否支持 `/audio/transcriptions` 与视觉模型。
+- **OneNote 兼容**：不能直接解析 `.one` 文件；请在 OneNote 中导出 Markdown / PDF 后导入（或直接复制粘贴内容）。
+- **工程成熟度**：个人维护的开源项目，测试与 CI 正在补齐（见 `.github/workflows/ci.yml` / `tests`），发版前会在本机做界面与数据验证；生产环境使用前请保留数据备份（`backups/` 自动滚动备份 20 份，也可导出 JSON）。
+- **安全**：应用数据保存在 `%APPDATA%\com.inknote.app\`，未对本地数据做整盘加密；共享电脑请使用系统账户权限或加密磁盘。
+
 ## 九、仓库与下载
 
-- GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/inknote>
+- GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/moyun-notes>
 - 下载安装包：
-  - GitHub Releases v1.3.49：<https://github.com/augustusu962995/inknote/releases/tag/v1.3.49>（`inknote-1.3.49.exe` / `inknote-1.3.49.apk`）
+  - GitHub Releases v1.3.49：<https://github.com/augustusu962995/moyun-notes/releases/tag/v1.3.49>（`inknote-1.3.49.exe` / `inknote-1.3.49.apk`）
   - Gitee Releases：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）
 - 软件内置自动更新走 Gitee 更新清单；GitHub 为公开源码与镜像下载。
