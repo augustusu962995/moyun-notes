@@ -122,3 +122,11 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 ## 八、开源与许可
 
 本项目以 [MIT License](LICENSE) 开源。欢迎提交 Issue / Pull Request。
+
+## 九、仓库与下载
+
+- GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/inknote>
+- 下载安装包：
+  - GitHub Releases v1.3.49：<https://github.com/augustusu962995/inknote/releases/tag/v1.3.49>（`inknote-1.3.49.exe` / `inknote-1.3.49.apk`）
+  - Gitee Releases：<https://gitee.com/one1eno/inknote/releases>（只保留最新版本）
+- 软件内置自动更新走 Gitee 更新清单；GitHub 为公开源码与镜像下载。
