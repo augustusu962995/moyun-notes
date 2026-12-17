@@ -1,0 +1,1804 @@
+/* 自由画布：内容块的渲染、拖拽、缩放、编辑 */
+
+import { S, currentPage, markDirty, pushUndo, emit, touchPage } from "./store.js";
+import { $, icon, esc, clamp, debounce, toast, showMenu, menuJustClosed, openModal, closeModal, stripHtml, suggestTitle } from "./util.js";
+import * as api from "./api.js";
+import * as rf from "./richfmt.js";
+import { renderTableBlock, renderChartSvg, tableSelectedRange, reparseEmbeddedTable, tableBlockFromData } from "./table.js";
+import { renderGridBlock, gridCommand, makeGrid } from "./grid.js";
+import { startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
+import { renderPageList, renderPanel } from "./ui.js";
+import * as Ink from "./ink.js";
+
+const BLOCK_DEFAULTS = {
+  text: {},
+  todo: { w: 560 },
+  code: { w: 600 },
+  table: { w: 720, h: 320 },
+  grid: { w: 640 },
+  image: { w: 420 },
+  file: { w: 150, h: 128 },
+  ink: { w: 520, h: 240 },
+  chart: { w: 520, h: 300 },
+  doc: { w: 150, h: 128 },
+  combo: { w: 460 },
+};
+
+const assetCache = new Map();
+/* 最近一次块操作（拖动/点击块）的时间，用来抑制紧接着双击空白误建新块 */
+let lastBlockActionAt = 0;
+/* 最近一次“按下发生在某个块里面”的时间。
+   本地表格切 sheet 会当场重建 DOM，等 click 派发时 target 已脱离文档，
+   closest('.block') 会失效——用按下时记录的状态兜底，避免误建文字块。 */
+let lastBlockPointerDownAt = 0;
+export async function assetUrl(asset) {
+  if (!asset) return "";
+  if (assetCache.has(asset)) return assetCache.get(asset);
+  try {
+    const url = await api.assetData(asset);
+    assetCache.set(asset, url);
+    return url;
+  } catch {
+    return "";
+  }
+}
+
+/* ---------------- 画布渲染 ---------------- */
+
+// 供表格块头部按钮调用（避免循环依赖）
+if (typeof window !== "undefined") {
+  window.__toggleExpand = (id) => toggleExpandBlock(id);
+  window.__autoTitle = () => maybeAutoTitle();
+}
+
+/* 块尺寸变化（字号/内容增减）后重新撑高纸张。
+   已取消顶部抓手，不再需要同步手柄宽度与抬升量。 */
+let blockObserver = null;
+
+function observeBlocks() {
+  if (!window.ResizeObserver) return;
+  blockObserver ||= new ResizeObserver(() => growSheet());
+  document.querySelectorAll("#blocks .block").forEach((el) => {
+    blockObserver.unobserve(el);
+    blockObserver.observe(el);
+  });
+}
+
+export function renderCanvas() {
+  const page = currentPage();
+  if (!page) {
+    // 切到空分区：把上一个页面的内容清掉，别让它残留在画布上
+    const t = $("#page-title");
+    if (t && document.activeElement !== t) t.value = "";
+    const meta = $("#page-meta");
+    if (meta) meta.innerHTML = "";
+    const box = $("#blocks");
+    if (box) box.innerHTML = `<div class="canvas-empty">这个分区还没有页面<br><span>点左上角「+」新建一个</span></div>`;
+    if (typeof growSheet === "function") growSheet();
+    return;
+  }
+  const titleEl = $("#page-title");
+  if (document.activeElement !== titleEl) titleEl.value = page.title || "";
+  const tags = (page.tags || []).map((t) => `#${t}`).join("  ");
+  $("#page-meta").innerHTML = `<span>更新于 ${new Date(page.updated || Date.now()).toLocaleString("zh-CN")}</span>${tags ? `<span>${esc(tags)}</span>` : ""}<span>${(page.blocks || []).length} 个内容块</span>`;
+
+  const box = $("#blocks");
+  box.innerHTML = "";
+  // 页面变窄（窗口缩放、换设备）时只在渲染层收窄，绝不改写数据里的宽度
+  const scrollW = (document.getElementById("canvas-scroll")?.clientWidth || 0) - 24;
+  const avail = scrollW > 0 ? Math.min(box.clientWidth || scrollW, scrollW) : box.clientWidth || 0;
+  for (const b of page.blocks || []) {
+    const el = renderBlock(b);
+    if (avail && b.w && b.w > avail) {
+      el.style.width = `${avail}px`;
+      if ((b.x || 0) + avail > avail) el.style.left = "0px";
+    } else if (avail && b.w && (b.x || 0) + b.w > avail) {
+      el.style.left = `${Math.max(0, avail - b.w)}px`;
+    }
+    box.appendChild(el);
+  }
+  observeBlocks();
+  $("#sheet-hint").style.display = (page.blocks || []).length ? "none" : "block";
+  // 在线表格的单元格也跟随默认文字格式
+  const d = S.db?.prefs?.defaults || {};
+  const sheet = $("#sheet");
+  sheet.style.setProperty("--note-font", d.fontFamily ? `"${String(d.fontFamily).replace(/["'<>;]/g, "")}",sans-serif` : "");
+  sheet.style.setProperty("--note-size", `${d.fontSize || 14.5}px`);
+  sheet.style.setProperty("--note-line", String(d.lineHeight || 1.6));
+  updateStatus();
+  growSheet();
+}
+
+export function updateStatus() {
+  const page = currentPage();
+  const n = page?.blocks?.length || 0;
+  $("#st-blocks").textContent = `${n} 个内容块`;
+  $("#st-page").textContent = page ? `${page.title}` : "";
+}
+
+/* 附件卡片收起尺寸：关闭预览后一律收成这个"小文件夹" */
+const MINI_CARD_W = 104;
+const MINI_CARD_H = 82;
+
+/* 桌面版文件卡片网格：新增文件找空位、拖动吸附网格、右键一键把散乱卡片排整齐。
+   只管小卡片（preview 关闭的 file/doc），正在预览的大块保持原样。 */
+const FILE_GRID_GAP = 22;
+const FILE_GRID_COLS = 4;
+
+function miniFileBlocks() {
+  const page = currentPage();
+  return ((page?.blocks) || []).filter((b) => (b.type === "file" || b.type === "doc") && !b.preview);
+}
+
+/** 网格几何：原点跟随当前最小 x/y，拖动与整理共用，避免基准漂移 */
+function fileGridGeom() {
+  const files = miniFileBlocks();
+  return {
+    baseX: files.length ? Math.min(...files.map((b) => b.x || 0)) : 0,
+    baseY: files.length ? Math.min(...files.map((b) => b.y || 0)) : 0,
+    stepX: MINI_CARD_W + FILE_GRID_GAP,
+    stepY: MINI_CARD_H + FILE_GRID_GAP,
+  };
+}
+function fileSlotXY(col, row, g) {
+  return { x: g.baseX + col * g.stepX, y: g.baseY + row * g.stepY };
+}
+/** 两张小卡片是否实质重叠（留 8px 容差，边界贴边不算压住） */
+function fileOverlaps(a, b) {
+  return Math.abs((a.x || 0) - (b.x || 0)) < MINI_CARD_W - 8
+    && Math.abs((a.y || 0) - (b.y || 0)) < MINI_CARD_H - 8;
+}
+/** 从指定格向外找第一个不与 others 重叠的空位 */
+function nearestFreeFileSlot(col, row, g, others) {
+  for (let r = 0; r < 16; r++) {
+    for (let dc = -r; dc <= r; dc++) {
+      for (let dr = -r; dr <= r; dr++) {
+        if (Math.max(Math.abs(dc), Math.abs(dr)) !== r) continue;
+        const c = col + dc, rr = row + dr;
+        if (c < 0 || rr < 0) continue;
+        const pos = fileSlotXY(c, rr, g);
+        if (!others.some((o) => fileOverlaps(o, pos))) return pos;
+      }
+    }
+  }
+  return null;
+}
+
+/** 新增附件时按现有卡片的网格基准找第一个空位，不再堆到同一列或压在旧卡片上 */
+function nextFileSpot() {
+  const files = miniFileBlocks();
+  if (!files.length) return { x: 0, y: 0 };
+  const g = fileGridGeom();
+  const slot = (x, y) =>
+    `${Math.round(((x || 0) - g.baseX) / g.stepX)},${Math.round(((y || 0) - g.baseY) / g.stepY)}`;
+  const taken = new Set(files.map((b) => slot(b.x, b.y)));
+  for (let i = 0; i < 400; i++) {
+    const pos = fileSlotXY(i % FILE_GRID_COLS, Math.floor(i / FILE_GRID_COLS), g);
+    if (!taken.has(slot(pos.x, pos.y))) return pos;
+  }
+  return nextSpot();
+}
+
+/** 右键菜单：把当前页所有小文件卡片按原顺序排成整齐网格 */
+export function arrangeFilesGrid() {
+  const files = miniFileBlocks();
+  if (files.length < 2) return files.length;
+  pushUndo();
+  files.sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0));
+  const g = fileGridGeom();
+  files.forEach((b, i) => {
+    const pos = fileSlotXY(i % FILE_GRID_COLS, Math.floor(i / FILE_GRID_COLS), g);
+    b.x = pos.x;
+    b.y = pos.y;
+    b.w = MINI_CARD_W;
+    b.h = MINI_CARD_H;
+  });
+  markDirty();
+  renderCanvas();
+  growSheet();
+  return files.length;
+}
+
+function compactMiniBlock(b, mini) {
+  if (!mini) return;
+  // 关闭预览 = 无条件收成小卡片。手动缩放过（b.resized）也一样，
+  // 之前那个豁免会让放大过的文件块关掉预览后依然占一大块画布。
+  // 收起前记住用户调过的尺寸，重新开启预览时还给他
+  if ((b.w || 0) > MINI_CARD_W + 20 && (b.h || 0) > MINI_CARD_H + 20) b._cardSize = { w: b.w, h: b.h };
+  if (b.w !== MINI_CARD_W || b.h !== MINI_CARD_H) {
+    b.w = MINI_CARD_W;
+    b.h = MINI_CARD_H;
+    b.autoSized = true;
+    markDirty();
+  }
+}
+
+function hasPreviewData(b) {
+  if (b.type === "table") return (b.sheets || []).length > 0;
+  if (b.type === "doc") return !!b.html;
+  return false;
+}
+
+function previewEnabled(b) {
+  return b.preview !== false && hasPreviewData(b);
+}
+
+function blockEl(b, inner) {
+  const el = document.createElement("div");
+  el.className = `block b-${b.type}`;
+  el.dataset.id = b.id;
+  el.dataset.type = b.type;
+  el.style.left = `${b.x || 0}px`;
+  el.style.top = `${b.y || 0}px`;
+  if (b.w) el.style.width = `${b.w}px`;
+  if (b.h) el.style.height = `${b.h}px`;
+  // 缩放：四边与四角全部等比锁定宽高比，不再用小圆球
+  const edges = ["n", "s", "e", "w"]
+    .map((d) => `<div class="block-edge" data-dir="${d}" title="拖动边线等比缩放"></div>`)
+    .join("");
+  const corners = ["nw", "ne", "sw", "se"]
+    .map((d) => `<div class="block-corner" data-dir="${d}" title="拖动角等比缩放"></div>`)
+    .join("");
+  el.innerHTML = `${inner}${edges}${corners}`;
+  return el;
+}
+
+function renderBlock(b) {
+  switch (b.type) {
+    case "text": return renderText(b);
+    case "todo": return renderTodo(b);
+    case "code": return renderCode(b);
+    case "table": return renderTable(b);
+    case "grid": return renderGrid(b);
+    case "image": return renderImage(b);
+    case "file": return renderFile(b);
+    case "ink": return renderInk(b);
+    case "chart": return renderChart(b);
+    case "doc": return renderDoc(b);
+    case "combo": return renderCombo(b);
+    default: return renderText({ ...b, type: "text", html: "" });
+  }
+}
+
+/* ---------------- 文本 ---------------- */
+
+export function decorate(html) {
+  const d = document.createElement("div");
+  d.innerHTML = html || "";
+  const walk = (node) => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === 3) {
+        const text = child.nodeValue;
+        if (!/\[\[|#[\w\u4e00-\u9fa5]/.test(text)) continue;
+        const frag = document.createElement("span");
+        frag.innerHTML = esc(text)
+          .replace(/\[\[([^\]\n]{1,40})\]\]/g, (_, name) => `<span class="pg-link" data-page="${esc(name)}">${esc(name)}</span>`)
+          .replace(/(^|[\s(（])#([\w\u4e00-\u9fa5-]{1,20})/g, (_, pre, tag) => `${pre}<span class="tag">#${esc(tag)}</span>`);
+        child.replaceWith(...frag.childNodes);
+      } else if (child.nodeType === 1 && !/^(A|CODE|PRE)$/.test(child.tagName)) {
+        walk(child);
+      }
+    }
+  };
+  walk(d);
+  return d.innerHTML;
+}
+
+function renderText(b) {
+  const safeFont = String(b.fontFamily || "").replace(/["'<>;]/g, "");
+  const style = [
+    b.fontFamily ? `font-family:'${safeFont}',sans-serif` : "",
+    `font-size:${b.size || 14.5}px`,
+    b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
+    b.bold ? "font-weight:600" : "",
+  ].filter(Boolean).join(";");
+  const el = blockEl(b, `<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
+  const ed = el.querySelector(".b-text");
+  bindTextEditor(ed, b, el);
+  return el;
+}
+
+/** 文本编辑器绑定：普通文字块与复合块的说明文字共用。
+ *  keepEmpty=true 时，空文字不自动删块（复合块下面还挂着附件，不能因为文字为空就消失）。 */
+function bindTextEditor(ed, b, el, keepEmpty = false) {
+  ed.addEventListener("focus", () => { S.editingBlock = b.id; el.classList.add("is-active", "is-editing"); el.classList.remove("is-object"); });
+  ed.addEventListener("input", () => {
+    b.html = ed.innerHTML;
+    scheduleTextSync();
+  });
+  ed.addEventListener("blur", () => {
+    // 正在点顶部格式栏（字体/颜色/加粗…）：此时 blur 会重建 DOM、把选区变成孤儿节点，
+    // 表现为「选中文字编辑格式会闪跳」。保护窗口内只同步数据，不重建 DOM。
+    if (Date.now() < (window.__fmtBusyUntil || 0)) {
+      b.html = ed.innerHTML;
+      markDirty();
+      return;
+    }
+    S.editingBlock = null;
+    el.classList.remove("is-editing");
+    // 块可能刚在粘贴时被就地升级成 combo（文字+附件）——这类块即使文字为空也不能删，
+    // 否则「空文字块 Ctrl+V 文件」会因重建 DOM 触发的失焦把刚升级的块误删。
+    if (!keepEmpty && b.type !== "combo" && (!b.html || !b.html.replace(/<br\s*\/?>/g, "").replace(/<[^>]+>/g, "").trim())) {
+      // 没有输入任何内容的空块，失焦后自动收起（和 OneNote 一样不留空白框）。
+      // 只摘掉这个块自己，不做整页重绘——否则会把刚点出来的新块焦点一起冲掉。
+      const page = currentPage();
+      if (page && page.blocks.length > 1) {
+        page.blocks = page.blocks.filter((x) => x.id !== b.id);
+        if (S.selBlock === b.id) S.selBlock = null;
+        markDirty();
+        const kill = () => document.querySelector(`.block[data-id="${b.id}"]`)?.remove();
+        kill();
+        setTimeout(() => { kill(); growSheet(); }, 0);
+        return;
+      }
+    }
+    // 只保留纯文本标签，[[链接]] 与 #标签 在失焦后转成富文本外观
+    b.html = normalizeHtml(ed.innerHTML);
+    ed.innerHTML = decorate(b.html);
+    syncTagsFromText(b);
+    markDirty();
+    renderPageList();
+  });
+  ed.addEventListener("paste", (e) => {
+    const cd = e.clipboardData || window.clipboardData;
+    const types = Array.from(cd?.types || []);
+    // 图片 / 文件 / 富文本（含表格）交给浏览器原样粘贴：文字、表格、图片可以混排
+    if (types.some((t) => t === "Files" || t.startsWith("image/"))) return;
+    if (cd?.getData("text/html")) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, cd?.getData("text/plain") || "");
+  });
+  ed.addEventListener("click", (e) => {
+    const link = e.target.closest(".pg-link");
+    if (link) {
+      e.preventDefault();
+      emit("open-link", link.dataset.page);
+    }
+  });
+  el.addEventListener("pointerdown", (e) => {
+    selectBlock(b.id);
+  });
+}
+
+/** 内容变化后：标题还是空的就自动起一个（用户手动改过的不动） */
+export function maybeAutoTitle() {
+  const page = currentPage();
+  if (!page) return;
+  const t = (page.title || "").trim();
+  if (t && t !== "无标题页面") return;            // 已有标题，尊重用户
+  // 从首个文字块抽取（短到 2 个字也算，手机上随手记一句话也能变成标题）。
+  // 待办/代码块/表格也纳入，避免第一块非文本时完全不生成标题。
+  const texts = (page.blocks || [])
+    .map((x) => {
+      if (x.type === "text" || x.type === "combo") return stripHtml(x.html || "");
+      if (x.type === "todo") return (x.items || []).map((i) => i.text || "").filter(Boolean).join(" ");
+      if (x.type === "code") return x.code || "";
+      return "";
+    })
+    .filter((s) => s.trim().length >= 2);
+  if (!texts.length) return;
+  const title = suggestTitle(texts);
+  if (!title || title.length < 2) return;
+  page.title = title;
+  page.titleAuto = true;
+  markDirty();
+  // 更新页头与列表，不重绘画布（避免打断输入）
+  const input = document.getElementById("page-title");
+  if (input && document.activeElement !== input) input.value = title;
+  emit("page");
+  emit("structure");
+}
+
+const scheduleTextSync = debounce(() => {
+  markDirty();
+  renderPanel();
+  maybeAutoTitle();
+  growSheet();
+}, 500);
+
+function normalizeHtml(html) {
+  const d = document.createElement("div");
+  d.innerHTML = html.replace(/\u200b/g, "");
+  // 链接 span 还原成 [[名称]]，标签 span 还原成 #标签
+  d.querySelectorAll(".pg-link").forEach((s) => s.replaceWith(document.createTextNode(`[[${s.dataset.page}]]`)));
+  d.querySelectorAll(".tag").forEach((s) => s.replaceWith(document.createTextNode(s.textContent)));
+  return d.innerHTML;
+}
+
+function syncTagsFromText(b) {
+  const page = currentPage();
+  if (!page) return;
+  const plain = b.html.replace(/<[^>]+>/g, " ");
+  const found = [...plain.matchAll(/(^|[\s(（])#([\w\u4e00-\u9fa5-]{1,20})/g)].map((m) => m[2]);
+  if (!found.length) return;
+  page.tags = page.tags || [];
+  let changed = false;
+  for (const t of found) if (!page.tags.includes(t)) { page.tags.push(t); changed = true; }
+  if (changed) { renderPanel(); renderSidebarTags(); }
+}
+
+function renderSidebarTags() {
+  /* 标签变化时右侧面板已刷新，页面列表里的标签也需要更新 */
+  renderPageList();
+}
+
+/* ---------------- 待办 ---------------- */
+
+function renderTodo(b) {
+  b.items ||= [];
+  const inner = `<div class="b-todo">${b.items
+    .map(
+      (it, i) => `<div class="todo-item ${it.done ? "done" : ""}" data-i="${i}">
+        <div class="todo-box">${icon("check")}</div>
+        <div class="todo-text" contenteditable="true" data-ph="待办事项">${esc(it.text)}</div>
+        <button class="icon-btn todo-del">${icon("close")}</button>
+      </div>`
+    )
+    .join("")}<div class="todo-add">+ 添加待办</div></div>`;
+  const el = blockEl(b, inner);
+  el.querySelectorAll(".todo-item").forEach((row) => {
+    const i = Number(row.dataset.i);
+    row.querySelector(".todo-box").onclick = () => {
+      pushUndo();
+      b.items[i].done = !b.items[i].done;
+      markDirty();
+      const itemEl = row;
+      itemEl.classList.toggle("done", b.items[i].done);
+    };
+    const textEl = row.querySelector(".todo-text");
+    textEl.addEventListener("input", () => { b.items[i].text = textEl.textContent; scheduleTextSync(); });
+    textEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); pushUndo(); b.items.splice(i + 1, 0, { text: "", done: false }); markDirty(); renderCanvas(); focusTodoItem(b.id, i + 1); }
+    });
+    row.querySelector(".todo-del").onclick = () => {
+      pushUndo();
+      b.items.splice(i, 1);
+      markDirty();
+      renderCanvas();
+    };
+  });
+  el.querySelector(".todo-add").onclick = () => {
+    pushUndo();
+    b.items.push({ text: "", done: false });
+    markDirty();
+    renderCanvas();
+    focusTodoItem(b.id, b.items.length - 1);
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("[contenteditable]")) return;
+    selectBlock(b.id);
+  });
+  return el;
+}
+
+function focusTodoItem(blockId, index) {
+  const el = document.querySelector(`.block[data-id="${blockId}"] .todo-item[data-i="${index}"] .todo-text`);
+  if (el) { el.focus(); }
+}
+
+/* ---------------- 代码 ---------------- */
+
+function renderCode(b) {
+  const el = blockEl(
+    b,
+    `<div class="b-code"><div class="code-head"><span>${esc(b.lang || "代码")}</span><span>${(b.code || "").split("\n").length} 行</span></div><pre contenteditable="true" spellcheck="false">${esc(b.code || "")}</pre></div>`
+  );
+  const pre = el.querySelector("pre");
+  pre.addEventListener("input", () => {
+    b.code = pre.textContent;
+    scheduleTextSync();
+  });
+  el.addEventListener("pointerdown", (e) => {
+    selectBlock(b.id);
+  });
+  return el;
+}
+
+/* ---------------- 图片 / 附件 ---------------- */
+
+function renderImage(b) {
+  const el = blockEl(b, `<img alt="${esc(b.caption || "")}" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" /><div class="img-cap" contenteditable="true" data-ph="添加说明">${esc(b.caption || "")}</div>`);
+  const img = el.querySelector("img");
+  img.draggable = false; // 浏览器自带的图片拖拽会打断方块的拖动
+  if (b.dataUrl) img.src = b.dataUrl;
+  else assetUrl(b.asset).then((u) => { if (u) img.src = u; });
+  img.onload = () => {
+    if (!b.h && img.naturalWidth) {
+      b.h = Math.round((b.w * img.naturalHeight) / img.naturalWidth);
+      el.style.height = `${b.h}px`;
+      img.style.height = `${b.h}px`;
+      img.style.objectFit = "cover";
+    }
+  };
+  el.querySelector(".img-cap").addEventListener("input", (e) => { b.caption = e.target.textContent; scheduleTextSync(); });
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+function renderFile(b) {
+  compactMiniBlock(b, true);
+  const el = blockEl(
+    b,
+    miniBlockHtml(b)
+  );
+  bindMiniPreview(b, el);
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+/* ---------------- 复合块：文字 + 图片 / 文件 / 任意附件 ---------------- */
+
+const COMBO_KIND_EXT = {
+  image: ["png", "jpg", "jpeg", "gif", "webp", "bmp"],
+  table: ["xlsx", "xls", "xlsm", "ods", "csv", "tsv"],
+  doc: ["docx"],
+};
+
+function comboKindOf(name = "") {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (COMBO_KIND_EXT.image.includes(ext)) return "image";
+  if (COMBO_KIND_EXT.table.includes(ext)) return "table";
+  if (COMBO_KIND_EXT.doc.includes(ext)) return "doc";
+  return "file";
+}
+
+/** 把一个本地路径 / File 转成复合块条目；和主程序插入文件的分流规则保持一致 */
+export async function comboItemFrom(source, fromPath = true) {
+  const name = fromPath ? (source.split(/[\\/]/).pop() || source) : (source.name || "未命名文件");
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const kind = comboKindOf(name);
+  try {
+    if (kind === "table") {
+      const data = fromPath ? await api.importTable(source) : await api.importTableBytes(name, source);
+      const item = { kind: "table", name, ...tableBlockFromData(data, { mode: "embed" }) };
+      try {
+        const meta = fromPath ? await api.importAsset(source) : await api.importAssetFile(source);
+        item.asset = meta.asset;
+      } catch {}
+      return item;
+    }
+    const meta = fromPath ? await api.importAsset(source) : await api.importAssetFile(source);
+    const base = { kind, asset: meta.asset, name: meta.name || name, size: meta.size || source.size || 0 };
+    if (kind === "image") {
+      base.dataUrl = meta.data_url || "";
+      base.caption = "";
+    } else if (kind === "doc") {
+      try {
+        const doc = await api.readDocx(await api.assetPath(meta.asset));
+        base.html = doc.html;
+        base.plain = doc.plain;
+        base.source = { path: fromPath ? source : "", asset: meta.asset, ext };
+      } catch {}
+    }
+    return base;
+  } catch (err) {
+    throw new Error(`「${name}」导入失败：${String(err)}`);
+  }
+}
+
+/** 供拖放 / 粘贴调用：把一批文件挂到指定块里。
+ *  普通文字块会就地升级成「文字 + 附件」块——用户正在写字时 Ctrl+V / 拖入文件，
+ *  文件直接挂在文字下面，不需要先去点什么专门的按钮。 */
+export async function addComboItems(id, sources, fromPath = true) {
+  let b = findBlock(id);
+  if (!b || (b.type !== "combo" && b.type !== "text")) return false;
+  // 记住焦点是否本来就在这块里——挂载后 DOM 会重建，需要把焦点还给文字区，方便连续粘贴。
+  const wasFocused = !!document.activeElement?.closest?.(`.block[data-id="${id}"]`);
+  pushUndo();
+  if (b.type === "text") {
+    b.type = "combo";
+    b.items = [];
+    if (!b.w || b.w < 240) b.w = 460;
+    markDirty();
+    renderCanvas();
+    b = findBlock(id) || b;
+  }
+  b.items ||= [];
+  let ok = 0;
+  for (const src of sources) {
+    try { b.items.push(await comboItemFrom(src, fromPath)); ok++; }
+    catch (e) { toast(String(e), "err"); }
+  }
+  if (ok) {
+    markDirty();
+    renderCanvas();
+    growSheet();
+    if (wasFocused) {
+      const ed = document.querySelector(`.block[data-id="${id}"] .combo-text`);
+      ed?.focus();
+      if (ed && getSelection()?.anchorNode === null) {
+        const r = document.createRange();
+        r.selectNodeContents(ed);
+        r.collapse(false);
+        const s = getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+      }
+    }
+    toast(`已把 ${ok} 个文件挂到这段文字下面`, "ok");
+  }
+  return ok > 0;
+}
+
+export async function pickComboItems(id) {
+  const paths = await api.pickFile({ multiple: true, filters: [{ name: "所有文件", extensions: ["*"] }] });
+  const list = Array.isArray(paths) ? paths : paths ? [paths] : [];
+  if (list.length) await addComboItems(id, list, true);
+}
+
+/** 把页面上已有的文件 / 图片 / 表格 / Word 块，直接转成复合块条目挂进去。
+ *  这些块本来就已导入过 asset，不需要重新读文件，所以纯同步即可。
+ *  cut=true 时把源块从页面移除（相当于「剪切」到图文块里）。 */
+export function addComboItemsFromBlocks(targetId, srcIds, cut = false) {
+  const page = currentPage();
+  const target = findBlock(targetId);
+  if (!page || !target || (target.type !== "combo" && target.type !== "text")) return false;
+  const ids = [...new Set(srcIds || [])].filter((id) => id && id !== targetId);
+  if (!ids.length) return false;
+  const items = [];
+  for (const id of ids) {
+    const b = page.blocks.find((x) => x.id === id);
+    if (!b) continue;
+    if (b.type === "combo" || b.type === "text") continue; // 文字内容不转成附件
+    if (["image", "table", "doc", "file"].includes(b.type)) {
+      const it = { ...b, kind: b.type };
+      delete it.id; delete it.x; delete it.y; delete it.type;
+      delete it.w; delete it.h;
+      items.push(it);
+    }
+  }
+  if (!items.length) return false;
+  pushUndo();
+  if (target.type === "text") {
+    target.type = "combo";
+    target.items = [];
+    if (!target.w || target.w < 240) target.w = 460;
+  }
+  target.items ||= [];
+  target.items.push(...items);
+  if (cut) page.blocks = page.blocks.filter((b) => !ids.includes(b.id));
+  markDirty();
+  renderCanvas();
+  growSheet();
+  toast(`已把 ${items.length} 个文件挂进这段文字${cut ? "（原块已移走）" : ""}`, "ok");
+  return true;
+}
+
+function comboItemHtml(it, i) {
+  const name = esc(it.name || (it.kind === "image" ? "图片" : "附件"));
+  if (it.kind === "image") {
+    const src = esc(it.dataUrl || "");
+    return `<div class="combo-item combo-img" data-i="${i}" title="双击查看大图">
+      <img src="${src}" data-asset="${esc(it.asset || "")}" alt="${name}" draggable="false" />
+      <span class="combo-item-name">${name}</span>
+      <button class="combo-item-del" title="从本块移除">${icon("close")}</button>
+    </div>`;
+  }
+  const badge = it.kind === "table"
+    ? { letter: "X", color: "#217346", label: "表格" }
+    : fileBadge(it.name || "", it.kind);
+  return `<div class="combo-item" data-i="${i}" title="双击预览 / 打开">
+    <svg class="combo-item-ico" viewBox="0 0 40 48" aria-hidden="true">
+      <path d="M5 4a3 3 0 0 1 3-3h17l10 10v33a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z" fill="#fff" stroke="#c8cdd4"/>
+      <path d="M25 1l10 10h-8a2 2 0 0 1-2-2z" fill="#dfe3e8"/>
+      <rect x="1.5" y="22" width="26" height="20" rx="3" fill="${badge.color}"/>
+      <text x="14.5" y="37" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${badge.letter}</text>
+    </svg>
+    <span class="combo-item-name">${name}</span>
+    <button class="combo-item-del" title="从本块移除">${icon("close")}</button>
+  </div>`;
+}
+
+function renderCombo(b) {
+  b.items ||= [];
+  const safeFont = String(b.fontFamily || "").replace(/["'<>;]/g, "");
+  const style = [
+    b.fontFamily ? `font-family:'${safeFont}',sans-serif` : "",
+    `font-size:${b.size || 14.5}px`,
+    b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
+    b.bold ? "font-weight:600" : "",
+  ].filter(Boolean).join(";");
+  const el = blockEl(
+    b,
+    `<div class="combo-host">
+      <div class="combo-top">
+        <span class="combo-tag">文字 + 附件</span>
+        <button class="icon-btn combo-add" title="添加文件 / 图片（可多选）">${icon("plus")}</button>
+      </div>
+      <div class="b-text combo-text" contenteditable="true" spellcheck="false" data-ph="写点文字…然后直接 Ctrl+V 粘贴文件，或拖进来" style="${style}">${decorate(b.html || "")}</div>
+      <div class="combo-items">${b.items.map(comboItemHtml).join("")}</div>
+      <div class="combo-empty">在这里 Ctrl+V 粘贴或拖入图片、文件、表格，它们会和文字一起移动</div>
+    </div>`
+  );
+  el.classList.add("combo-host-block");
+  bindTextEditor(el.querySelector(".combo-text"), b, el, true);
+  el.querySelector(".combo-add").addEventListener("click", (e) => {
+    e.stopPropagation();
+    pickComboItems(b.id).catch((err) => toast(String(err), "err"));
+  });
+  el.querySelectorAll(".combo-item").forEach((card) => {
+    const i = Number(card.dataset.i);
+    const it = b.items[i];
+    if (!it) return;
+    card.querySelector(".combo-item-del").addEventListener("click", (e) => {
+      e.stopPropagation();
+      pushUndo();
+      b.items.splice(i, 1);
+      markDirty();
+      renderCanvas();
+      growSheet();
+    });
+    card.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      openComboItem(b, it);
+    });
+    const img = card.querySelector("img[data-asset]");
+    if (img && !it.dataUrl) assetUrl(it.asset).then((u) => { if (u) img.src = u; });
+  });
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+function openComboItem(b, it) {
+  if (it.kind === "image") {
+    const url = it.dataUrl && String(it.dataUrl).startsWith("data:") ? it.dataUrl : "";
+    openModal({
+      title: it.name || "图片",
+      wide: true,
+      body: url
+        ? `<div style="text-align:center"><img src="${esc(url)}" style="max-width:100%;max-height:70vh;object-fit:contain"/></div>`
+        : `<div class="doc-empty">图片正在加载，稍后再双击查看。</div>`,
+      foot: `<button class="btn" data-k="close">关闭</button>`,
+      onMount: (body, foot) => { foot.querySelector('[data-k="close"]').onclick = () => closeModal(); },
+    });
+    return;
+  }
+  if (it.kind === "table" && (it.sheets || []).length) {
+    openModal({
+      title: it.name || "表格",
+      wide: true,
+      body: `<div class="combo-table-preview"></div>`,
+      foot: `<button class="btn" data-k="close">关闭</button>`,
+      onMount: (body, foot) => {
+        renderTableBlock({ ...it }, body.querySelector(".combo-table-preview"));
+        foot.querySelector('[data-k="close"]').onclick = () => closeModal();
+      },
+    });
+    return;
+  }
+  const badge = fileBadge(it.name || "", it.kind);
+  const body = it.html
+    ? `<div class="doc-body doc-preview-modal">${it.html}</div>`
+    : `<div class="doc-empty">${esc(it.name || badge.label)}${it.size ? ` · ${fmtBytes(it.size)}` : ""}<br>这个文件没有可预览的内容，可点下方用系统程序打开。</div>`;
+  openModal({
+    title: it.name || badge.label,
+    wide: true,
+    body,
+    foot: `<button class="btn" data-k="close">关闭</button><button class="btn primary" data-k="open">用系统程序打开</button>`,
+    onMount: (bd, ft) => {
+      ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      ft.querySelector('[data-k="open"]').onclick = async () => {
+        try {
+          const path = await api.assetPath(it.asset);
+          if (!path) throw new Error("找不到附件文件");
+          await api.openExternal(path);
+        } catch (e) { toast(String(e), "err"); }
+      };
+    },
+  });
+}
+
+function fmtBytes(n) {
+  if (!n) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+/* ---------------- 手写 ---------------- */
+
+function renderInk(b) {
+  // 带文字的拖动标签：画布整个是手写交互区，给一个明确的把手才能直接拖整块。
+  // 不是空白小条——它写着块类型与用途，一看见就知道能拖。
+  const el = blockEl(b, `<div class="block-dragtag" title="按住这里拖动整块（画布上按 Alt 也能拖）">✍ 手写 · 拖动移动</div><canvas tabindex="0"></canvas>`);
+  const canvas = el.querySelector("canvas");
+  const dpr = window.devicePixelRatio || 1;
+  const w = b.w || 520, h = b.h || 240;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  const ctx = canvas.getContext("2d");
+  b.strokes ||= [];
+
+  const paint = () => Ink.paintAll(ctx, b, w, h, dpr);
+  paint();
+
+  // 工具条跟随：选中手写块时显示；颜色改动即时重绘当前块
+  const placeBar = () => {
+    if (S.selBlock === b.id) Ink.showInkBar(canvas, () => paint());
+  };
+  canvas.addEventListener("pointerdown", () => {
+    selectBlock(b.id);
+    setTimeout(placeBar, 0);
+  });
+  canvas.addEventListener("focus", placeBar);
+  el.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest("canvas")) selectBlock(b.id);
+  });
+
+  let drawing = null;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (S.inkMode === false) return;
+    if (e.button !== 0) return;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const st = Ink.penState();
+    if (st.tool === "eraser") {
+      // 橡皮：命中整笔删除
+      const idx = Ink.hitStroke(b, x, y, 10);
+      if (idx >= 0) { pushUndo(); b.strokes.splice(idx, 1); paint(); markDirty(); }
+      return;
+    }
+    const pressure = Ink.pressureOf(e);
+    drawing = {
+      pts: [[x, y, pressure]],
+      tool: st.tool,
+      color: st.color,
+      width: st.width,
+    };
+    b.strokes.push(drawing);
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    const r = canvas.getBoundingClientRect();
+    drawing.pts.push([e.clientX - r.left, e.clientY - r.top, Ink.pressureOf(e)]);
+    paint();
+  });
+  const end = () => {
+    if (drawing) { markDirty(); drawing = null; }
+  };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  el._inkRepaint = paint;
+  return el;
+}
+
+/* 插入的表格 / 文档可以选择不预览：只留一个桌面图标样式的小卡片 */
+/** 放大到整页 / 还原（按钮在块头部右上角） */
+export function toggleExpandBlock(id) {
+  const b = findBlock(id);
+  if (!b) return;
+  const view = document.getElementById("canvas");
+  if (!b.expanded) {
+    b._saved = { w: b.w || 640, h: b.h || 320, x: b.x || 0, y: b.y || 0 };
+    const zoom = S.zoom || 1;
+    const vw = (view?.clientWidth || 1200) - 48;
+    const vh = (view?.clientHeight || 800) - 48;
+    b.w = Math.max(520, Math.round(vw / zoom));
+    b.h = Math.max(360, Math.round(vh / zoom));
+    b.x = 24;
+    b.y = 24;
+    b.expanded = true;
+  } else {
+    const sv = b._saved || { w: 640, h: 320, x: 0, y: 0 };
+    b.w = sv.w; b.h = sv.h; b.x = sv.x; b.y = sv.y;
+    b.expanded = false;
+    delete b._saved;
+  }
+  markDirty();
+  renderCanvas();
+}
+
+/** 文件类型 → 图标字母与配色（对齐 Office / OneNote 的观感） */
+function fileBadge(name = "", type = "") {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (type === "doc" || ext === "docx" || ext === "doc") return { letter: "W", color: "#2b579a", label: "Word" };
+  if (ext === "xlsx" || ext === "xls" || ext === "csv") return { letter: "X", color: "#217346", label: "Excel" };
+  if (ext === "pptx" || ext === "ppt") return { letter: "P", color: "#c43e1c", label: "PPT" };
+  if (ext === "pdf") return { letter: "P", color: "#d93025", label: "PDF" };
+  return { letter: "•", color: "#5f6b7a", label: "文件" };
+}
+
+function miniBlockHtml(b) {
+  const badge = fileBadge(b.name || "", b.type);
+  return `<div class="b-card" title="${esc(b.name || "")}（双击查看）">
+    <svg class="b-card-ico" viewBox="0 0 40 48" aria-hidden="true">
+      <path d="M5 4a3 3 0 0 1 3-3h17l10 10v33a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z" fill="#fff" stroke="#c8cdd4"/>
+      <path d="M25 1l10 10h-8a2 2 0 0 1-2-2z" fill="#dfe3e8"/>
+      <rect x="1.5" y="22" width="26" height="20" rx="3" fill="${badge.color}"/>
+      <text x="14.5" y="37" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${badge.letter}</text>
+    </svg>
+    <div class="b-card-name">${esc(b.name || badge.label)}</div>
+  </div>`;
+}
+function bindMiniPreview(b, el) {
+  const card = el.querySelector(".b-card");
+  if (!card) return;
+  card.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    openFilePreview(b);
+  });
+}
+
+/** 卡片双击：弹窗里只读预览文件内容（不占画布） */
+function openFilePreview(b) {
+  const badge = fileBadge(b.name || "", b.type);
+  const body = b.html
+    ? `<div class="doc-body doc-preview-modal">${b.html}</div>`
+    : `<div class="doc-empty">这个文件还没有可预览的内容。<br>点下方「用 Word / WPS 打开」查看。</div>`;
+  openModal({
+    title: b.name || badge.label,
+    wide: true,
+    body,
+    foot: `<button class="btn" data-k="close">关闭</button>
+           <button class="btn primary" data-k="open">用 Word / WPS 打开</button>`,
+    onMount: (bd, ft) => {
+      ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      ft.querySelector('[data-k="open"]').onclick = () => {
+        openDocExternal(b, document.querySelector(`.block[data-id="${b.id}"]`));
+      };
+    },
+  });
+}
+
+/* ---------------- Word 文档（只读预览） ---------------- */
+
+function renderDoc(b) {
+  const mini = !previewEnabled(b);
+  compactMiniBlock(b, mini);
+  const el = blockEl(
+    b,
+    mini ? miniBlockHtml(b, "page") :
+    `<div class="b-doc">
+      <div class="doc-head">
+        <span class="doc-name" title="${esc(b.name || "")}">${icon("page")}${esc(b.name || "Word 文档")}</span>
+        <span class="tbl-badge-ro" title="预览只读；用 Word / WPS 打开可编辑">只读</span>
+        <div class="doc-tools">
+          <button class="icon-btn" data-d="expand" title="${b.expanded ? "还原大小" : "放大到整页"}">${icon(b.expanded ? "collapse" : "expand")}</button>
+          <button class="icon-btn" data-d="open" title="用 Word / WPS 打开编辑（保存后自动同步）">${icon("file")}</button>
+          <button class="icon-btn" data-d="refresh" title="重新读取内容">${icon("refresh")}</button>
+        </div>
+      </div>
+      <div class="doc-body">${b.html || `<div class="doc-empty">正在读取…</div>`}</div>
+    </div>`
+  );
+  if (mini) bindMiniPreview(b, el);
+  else {
+    el.querySelector('[data-d="expand"]').onclick = (e) => { e.stopPropagation(); toggleExpandBlock(b.id); };
+    el.querySelector('[data-d="open"]').onclick = (e) => { e.stopPropagation(); openDocExternal(b, el); };
+    el.querySelector('[data-d="refresh"]').onclick = async (e) => {
+      e.stopPropagation();
+      await reloadDoc(b, el);
+      toast("已重新读取文档", "ok");
+    };
+  }
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+async function reloadDoc(b, el) {
+  try {
+    let path = b.source?.path && b.mode === "link" ? b.source.path : "";
+    if (!path && b.source?.asset) path = await api.assetPath(b.source.asset);
+    if (!path) return false;
+    const doc = await api.readDocx(path);
+    b.html = doc.html;
+    b.plain = doc.plain;
+    const body = el.querySelector(".doc-body");
+    if (body) body.innerHTML = doc.html || `<div class="doc-empty">（文档是空的）</div>`;
+    markDirty();
+    return true;
+  } catch (err) {
+    toast(String(err), "err");
+    return false;
+  }
+}
+
+async function openDocExternal(b, el) {
+  try {
+    let path = await resolveOpenPath(b);
+    if (!path) throw new Error("找不到文档文件");
+    await api.openExternal(path);
+    startWatch(b.id, path, async (changed) => {
+      const doc = await api.readDocx(changed);
+      b.html = doc.html;
+      b.plain = doc.plain;
+      if (b.source?.asset) api.copyIntoAsset(b.source.asset, changed).catch(() => {});
+      const body = el.querySelector(".doc-body");
+      if (body) body.innerHTML = doc.html || `<div class="doc-empty">（文档是空的）</div>`;
+      b.syncedAt = Date.now();
+      markDirty();
+      return true;
+    });
+    toast(`已用 Word / WPS 打开「${path.split(/[\\/]/).pop()}」，保存后笔记自动更新`, "ok");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+/* ---------------- 图表 ---------------- */
+
+function renderChart(b) {
+  const el = blockEl(b, `<div class="b-chart"><div class="chart-title">${esc(b.title || "图表")}<span>${b.kind === "pie" ? "饼图" : b.kind === "line" ? "折线图" : "柱状图"} · 双击空白处编辑数据源</span></div><div class="chart-body" style="height:${(b.h || 300) - 56}px">${renderChartSvg(b)}</div></div>`);
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+/* ---------------- 表格 ---------------- */
+
+function renderTable(b) {
+  // 导入 xlsx 时已经把 sheet 数据解析进笔记，默认直接显示只读预览；
+  // 只有解析失败（没有 sheets）或用户手动关闭时才退回小文件卡。
+  const mini = !previewEnabled(b);
+  compactMiniBlock(b, mini);
+  const el = blockEl(b, mini ? miniBlockHtml(b, "table") : `<div class="tbl-inner"></div>`);
+  el.classList.add("table-host");
+  if (b.h) el.classList.add("sized-h");
+  if (mini) bindMiniPreview(b, el);
+  else renderTableBlock(b, el.querySelector(".tbl-inner"));
+  return el;
+}
+
+/* ---------------- 在线表格（可编辑） ---------------- */
+
+function renderGrid(b) {
+  b.rows ||= makeGrid(3, 3).rows;
+  const el = blockEl(b, `<div class="grid-inner"></div>`);
+  el.classList.add("grid-host");
+  // 手动拉高过块时，让行高跟着块高走（四角绿点缩放不再是空白）
+  if (b.h) el.classList.add("sized-h");
+  renderGridBlock(b, el.querySelector(".grid-inner"));
+  el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
+  return el;
+}
+
+/* ---------------- 选中 / 拖拽 / 缩放 ---------------- */
+
+export function selectBlock(id) {
+  if (S.selBlock === id) return;
+  S.selBlock = id;
+  document.querySelectorAll(".block.is-active").forEach((el) => el.classList.remove("is-active"));
+  document.querySelectorAll(".block.is-object").forEach((el) => el.classList.remove("is-object"));
+  const el = document.querySelector(`.block[data-id="${id}"]`);
+  el?.classList.add("is-active");
+  document.querySelectorAll(".tbl-wrap td.sel").forEach((td) => td.classList.remove("sel"));
+  // 手写工具条：仅选中手写块时显示
+  if (el && el.classList.contains("b-ink")) {
+    const canvas = el.querySelector("canvas");
+    if (canvas) Ink.showInkBar(canvas, () => el._inkRepaint?.());
+  } else {
+    Ink.hideInkBar();
+  }
+}
+
+export function bindCanvas() {
+  const scroll = $("#canvas-scroll");
+
+  // 单击空白 → 取消选中（不新建块）
+  $("#sheet").addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".block")) { lastBlockPointerDownAt = Date.now(); return; }
+    if (e.target.closest("#page-title")) return;
+    selectBlock(null);
+  }, true);
+
+  // 单击页面空白处 → 就地新建文本块（OneNote 式）。
+  // 刚拖过/缩放过块时 700ms 内不新建；新建的空块失焦后会自动消失，不会留下空白框。
+  $("#sheet").addEventListener("click", (e) => {
+    if (Date.now() - lastBlockActionAt < 700) return;
+    if (Date.now() - lastBlockPointerDownAt < 600) return;
+    if (e.target.closest(".block")) return;
+    if (e.target.closest(".sheet-head, #page-title")) return;
+    if (menuJustClosed()) return;
+    const rect = $("#blocks").getBoundingClientRect();
+    const x = Math.max(0, (e.clientX - rect.left) / S.zoom);
+    const y = Math.max(0, (e.clientY - rect.top) / S.zoom - 14);
+    const block = addBlock("text", { x, y }, { focus: true, html: "", fresh: true });
+    if (block) {
+      const el = document.querySelector(`.block[data-id="${block.id}"] .b-text`);
+      el?.focus();
+    }
+  });
+
+  // 拖动块：不再用顶部小横条，直接按住块体就能拖。
+  // 正在编辑的文字/代码/说明用 Alt + 拖，避免抢走文字选区；
+  // 表格单元格拖选、手写画布、缩放边角、各类按钮一律让位。
+  $("#blocks").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.pointerType === "touch" || spaceDown) return;
+    // 缩放手柄 / 列宽手柄 / 可点元素优先
+    if (e.target.closest(".block-edge, .block-corner, .col-grip")) return;
+    if (e.target.closest("button, a, input, select, textarea, .icon-btn, .pg-link, .todo-box")) return;
+    // 单元格拖选 / 手写画布：默认让位给内部交互；按住 Alt 则强制拖整块。
+    // 这样表格、绘图、图表等「交互型块」既能照常用选区/手写，也能移动位置。
+    if (e.target.closest("[data-r], canvas") && !e.altKey) return;
+    const el = e.target.closest(".block");
+    if (!el?.dataset.id) return;
+    const b = findBlock(el.dataset.id);
+    if (!b) return;
+    const editing = e.target.closest("[contenteditable='true']");
+    // 文字块：正在编辑的块保留 Alt+拖（不抢文字选区）；
+    // 没在编辑的块直接按住就能拖，单击才进入编辑。
+    // 用 activeElement 判断，比 S.editingBlock（靠 focus 事件）更即时可靠。
+    const inEdit = !!editing && (document.activeElement === editing || S.editingBlock === b.id);
+    if (inEdit && !e.altKey) return;
+    if (editing) {
+      e.preventDefault(); // 阻止浏览器默认聚焦/选区，拖动与单击由这里控制
+      try { getSelection()?.removeAllRanges(); } catch {}
+    }
+    // 按下即选中；真正开始移动后才露出四角缩放点，避免单击也弹出手柄
+    selectBlock(b.id);
+    if (document.activeElement?.isContentEditable) document.activeElement.blur();
+
+    const sx = e.clientX, sy = e.clientY;
+    const start = { bx: b.x || 0, by: b.y || 0 };
+    // 小文件卡片拖动吸附网格，落点被占则与对方交换；其它块照旧自由拖动
+    const isMiniFile = (b.type === "file" || b.type === "doc") && !b.preview;
+    const g = isMiniFile ? fileGridGeom() : null;
+    const origCol = g ? Math.max(0, Math.round((start.bx - g.baseX) / g.stepX)) : 0;
+    const origRow = g ? Math.max(0, Math.round((start.by - g.baseY) / g.stepY)) : 0;
+    let slot = { col: origCol, row: origRow };
+    let started = false;
+    let moved = false;
+
+    const begin = () => {
+      if (started) return;
+      started = true;
+      pushUndo();
+      document.querySelectorAll(".block.is-object").forEach((x) => x.classList.remove("is-object"));
+      el.classList.add("is-object", "is-dragging");
+      try { getSelection()?.removeAllRanges(); } catch {}
+    };
+    const move = (ev) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!started) {
+        if (Math.abs(dx) + Math.abs(dy) < 4) return;
+        moved = true;
+        begin();
+      }
+      if (g) {
+        // 文件卡片拖动时实时跟随鼠标，松手才吸附网格——拖一点点也能看见移动，
+        // 不会像之前那样不足半格就弹回原位、看起来"拖不动"。
+        b.x = Math.max(0, start.bx + dx / S.zoom);
+        b.y = Math.max(0, start.by + dy / S.zoom);
+        // 吸附到"拖动方向上的格"：只要真的拖了（>8px），哪怕不足半格也至少走一格，
+        // 否则小幅拖动会弹回原位、看起来像拖不动。拖得远则按距离跨多格。
+        const ddx = dx / S.zoom, ddy = dy / S.zoom;
+        const cstep = Math.round(ddx / g.stepX), rstep = Math.round(ddy / g.stepY);
+        slot = {
+          col: Math.max(0, origCol + (Math.abs(ddx) > 8 ? (cstep || Math.sign(ddx)) : cstep)),
+          row: Math.max(0, origRow + (Math.abs(ddy) > 8 ? (rstep || Math.sign(ddy)) : rstep)),
+        };
+      } else {
+        b.x = Math.max(0, Math.round((start.bx + dx / S.zoom) / 2) * 2);
+        b.y = Math.max(0, Math.round((start.by + dy / S.zoom) / 2) * 2);
+      }
+      el.style.left = `${b.x}px`;
+      el.style.top = `${b.y}px`;
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      el.classList.remove("is-dragging");
+      lastBlockActionAt = Date.now();
+      if (moved && g) {
+        // 松手吸附到最近网格点
+        const pos = fileSlotXY(slot.col, slot.row, g);
+        b.x = pos.x;
+        b.y = pos.y;
+        el.style.left = `${b.x}px`;
+        el.style.top = `${b.y}px`;
+        // 落到别人格子：把对方换到原格子（若原格子也有卡片则再找最近空位）
+        const others = miniFileBlocks().filter((x) => x !== b);
+        const hit = others.find((o) => fileOverlaps(o, { x: b.x, y: b.y }));
+        if (hit) {
+          // 被拖块已落在新格，必须算进占用，否则被撞卡片会被挪回同一格继续重叠
+          const occupied = miniFileBlocks().filter((o) => o !== hit);
+          const free = nearestFreeFileSlot(origCol, origRow, g, occupied);
+          if (free) {
+            hit.x = free.x;
+            hit.y = free.y;
+            const hitEl = document.querySelector(`.block[data-id="${hit.id}"]`);
+            if (hitEl) { hitEl.style.left = `${hit.x}px`; hitEl.style.top = `${hit.y}px`; }
+          }
+        }
+      }
+      if (moved) { markDirty(); growSheet(); }
+      // 没拖动=单击：未编辑的文字块进入编辑（拖动态已 preventDefault，需手动聚焦）
+      if (!moved && editing && !inEdit) {
+        try { editing.focus(); } catch {}
+        // focus 事件在部分 WebView 上不触发，主动补上编辑态标记
+        S.editingBlock = b.id;
+        el.classList.add("is-active", "is-editing");
+        el.classList.remove("is-object");
+      }
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+
+  // 缩放块：四个角都能拖
+  $("#blocks").addEventListener("pointerdown", (e) => {
+    const handle = e.target.closest(".block-edge, .block-corner");
+    if (!handle) return;
+    const el = handle.closest(".block");
+    const b = findBlock(el.dataset.id);
+    if (!b) return;
+    pushUndo();
+    const dir = handle.dataset.dir || "se";
+    const isCorner = dir.length === 2;
+    const rect = { x: b.x || 0, y: b.y || 0, w: el.offsetWidth, h: el.offsetHeight };
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const movableH = b.type !== "text" && b.type !== "todo";
+    const move = (ev) => {
+      const dx = (ev.clientX - sx) / S.zoom;
+      const dy = (ev.clientY - sy) / S.zoom;
+      let { x, y, w, h } = rect;
+      if (movableH) {
+        // 所有手柄一律等比：任何方向都不能把块拉变形。
+        // 角取变化更明显的轴；边线只取该边对应的轴。
+        const horizontal = !isCorner && (dir === "e" || dir === "w");
+        let k;
+        if (isCorner) {
+          const wTry = dir.includes("e") ? rect.w + dx : rect.w - dx;
+          const hTry = dir.includes("s") ? rect.h + dy : rect.h - dy;
+          k = Math.abs(wTry - rect.w) >= Math.abs(hTry - rect.h)
+            ? wTry / Math.max(1, rect.w)
+            : hTry / Math.max(1, rect.h);
+        } else if (horizontal) {
+          k = (dir === "e" ? rect.w + dx : rect.w - dx) / Math.max(1, rect.w);
+        } else {
+          k = (dir === "s" ? rect.h + dy : rect.h - dy) / Math.max(1, rect.h);
+        }
+        // 最小尺寸也按比例一起夹，避免触底时比例悄悄跑掉
+        const kk = Math.max(0.25, 120 / Math.max(1, rect.w), 80 / Math.max(1, rect.h), Math.min(6, k));
+        w = rect.w * kk;
+        h = rect.h * kk;
+        if (horizontal) {
+          // 拖左右边：被拖的对边固定，另一轴居中，块不会上下乱跳
+          if (dir === "w") x = rect.x + (rect.w - w);
+          y = rect.y + (rect.h - h) / 2;
+        } else if (isCorner) {
+          if (dir.includes("w")) x = rect.x + (rect.w - w);
+          if (dir.includes("n")) y = rect.y + (rect.h - h);
+        } else {
+          // 拖上下边：被拖的对边固定，另一轴居中
+          if (dir === "n") y = rect.y + (rect.h - h);
+          x = rect.x + (rect.w - w) / 2;
+        }
+      } else {
+        // 文字/待办块高度随内容走，仍只改宽（保持原行为）
+        if (dir.includes("e")) w = Math.max(120, rect.w + dx);
+        if (dir.includes("w")) {
+          w = Math.max(120, rect.w - dx);
+          x = rect.x + (rect.w - w);
+        }
+      }
+      b.w = Math.round(w);
+      b.resized = true;          // 用户手动缩放过，之后不再自动压缩成小卡片
+      b.autoSized = false;
+      b.x = Math.round(Math.max(0, x));
+      b.y = Math.round(Math.max(0, y));
+      if (movableH) {
+        b.h = Math.round(h);
+        el.classList.toggle("sized-h", !!b.h);
+      }
+      el.style.width = `${b.w}px`;
+      el.style.left = `${b.x}px`;
+      el.style.top = `${b.y}px`;
+      if (movableH) {
+        el.style.height = `${b.h}px`;
+        const body = el.querySelector(".chart-body");
+        if (body) body.style.height = `${b.h - 56}px`;
+        const canvas = el.querySelector("canvas");
+        if (canvas) {
+          const dpr = window.devicePixelRatio || 1;
+          canvas.width = b.w * dpr;
+          canvas.height = b.h * dpr;
+          canvas.style.width = `${b.w}px`;
+          canvas.style.height = `${b.h}px`;
+          canvas.getContext("2d").scale(dpr, dpr);
+        }
+      }
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      lastBlockActionAt = Date.now();
+      markDirty();
+      if (b.type === "table") {
+        const inner = el.querySelector(".tbl-inner");
+        if (inner) renderTableBlock(b, inner);
+      }
+      if (b.type === "ink" || b.type === "chart") renderCanvas();
+      growSheet();
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
+  // 空白 + 空格拖动平移
+  let pan = null;
+  let spaceDown = false;
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !isEditing()) { spaceDown = true; scroll.style.cursor = "grab"; }
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code === "Space") { spaceDown = false; scroll.style.cursor = ""; }
+  });
+  scroll.addEventListener("pointerdown", (e) => {
+    if (!spaceDown) return;
+    e.preventDefault();
+    pan = { x: e.clientX, y: e.clientY, sl: scroll.scrollLeft, st: scroll.scrollTop };
+    scroll.style.cursor = "grabbing";
+    const move = (ev) => {
+      scroll.scrollLeft = pan.sl - (ev.clientX - pan.x);
+      scroll.scrollTop = pan.st - (ev.clientY - pan.y);
+    };
+    const up = () => {
+      scroll.style.cursor = spaceDown ? "grab" : "";
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+
+  // Ctrl + 滚轮缩放（以鼠标位置为锚点）
+  scroll.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const r = scroll.getBoundingClientRect();
+    applyZoom(S.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), { x: e.clientX - r.left, y: e.clientY - r.top });
+  }, { passive: false });
+
+  // 选中整块后按 Delete / Backspace 删除（正在编辑文字或输入框里时不拦）
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Delete" && e.key !== "Backspace") return;
+    if (isEditing()) return;
+    if (!$("#modal-overlay")?.hidden || !$("#menu")?.hidden) return;
+    if (!S.selBlock) return;
+    const b = findBlock(S.selBlock);
+    if (!b) return;
+    e.preventDefault();
+    deleteBlock(b.id);
+  });
+
+  // 页面标题
+  $("#page-title").addEventListener("input", (e) => {
+    const page = currentPage();
+    if (!page) return;
+    page.title = e.target.value;
+    markDirty();
+    renderPageList();
+    updateStatus();
+  });
+  $("#page-title").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("#blocks .b-text")?.focus(); }
+  });
+  // 手动清空标题后失焦：按正文自动补一个，避免留下"无标题页面"
+  $("#page-title").addEventListener("blur", () => {
+    setTimeout(() => { try { maybeAutoTitle(); } catch {} }, 60);
+  });
+
+  // 点击文本里的链接
+  document.addEventListener("click", async (e) => {
+    const link = e.target.closest(".pg-link");
+    if (!link) return;
+    const name = link.dataset.page;
+    const page = currentPage();
+    if (document.activeElement?.isContentEditable) {
+      // 编辑态下不跳转，避免打断输入
+      return;
+    }
+    emit("open-link", name);
+  });
+}
+
+/* 缩放：工具栏 +/- 以纸张左上角为锚点（页面不整体滑动），
+   滚轮缩放以鼠标位置为锚点，保证该点在屏幕上原地不动。 */
+/** 手机/触摸屏：双指捏合缩放画布 */
+export function initPinchZoom() {
+  const scroll = $("#canvas-scroll");
+  if (!scroll || scroll.dataset.pinch) return;
+  scroll.dataset.pinch = "1";
+  let startDist = 0;
+  let startZoom = 1;
+  let anchor = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  scroll.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 2) return;
+    startDist = dist(e.touches);
+    startZoom = S.zoom || 1;
+    const r = scroll.getBoundingClientRect();
+    anchor = {
+      x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
+      y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
+    };
+  }, { passive: true });
+  scroll.addEventListener("touchmove", (e) => {
+    if (e.touches.length !== 2 || !startDist) return;
+    e.preventDefault();
+    const ratio = dist(e.touches) / startDist;
+    applyZoom(startZoom * ratio, anchor);
+  }, { passive: false });
+  scroll.addEventListener("touchend", () => { startDist = 0; }, { passive: true });
+}
+
+export function applyZoom(z, anchor = null) {
+  const world = $("#canvas-world");
+  const scroll = $("#canvas-scroll");
+  if (!world || !scroll) return;
+  const z0 = S.zoom || 1;
+  const z1 = clamp(z, 0.5, 2);
+  if (Math.abs(z1 - z0) < 0.0005) {
+    $("#zoom-label").textContent = `${Math.round(z1 * 100)}%`;
+    return;
+  }
+  const cw = scroll.clientWidth;
+  const worldW = world.offsetWidth || cw;
+  // 缩小到比可视区窄时水平居中，避免整张纸贴在左边
+  const padOf = (zz) => Math.max(0, (cw - worldW * zz) / 2);
+  const pad0 = padOf(z0);
+  const pad = padOf(z1);
+
+  // 工具栏 +/- 缩放（没有鼠标锚点）时，以纸张左上角为锚点：
+  // 页面不会因为居中补偿而整体滑动，视觉上“方块待在原地不动”。
+  const sheetRect = $("#sheet").getBoundingClientRect();
+  const scrollRect = scroll.getBoundingClientRect();
+  const ax = anchor ? anchor.x : clamp(sheetRect.left - scrollRect.left, 0, cw);
+  const ay = anchor ? anchor.y : clamp(sheetRect.top - scrollRect.top, 0, scroll.clientHeight);
+  // 锚点对应的未缩放坐标（以 #canvas-world 左上角为原点）
+  const wx = (scroll.scrollLeft + ax - pad0) / z0;
+  const wy = (scroll.scrollTop + ay) / z0;
+
+  S.zoom = z1;
+  world.style.transformOrigin = "0 0";
+  world.style.transform = pad > 0.5 ? `translateX(${pad.toFixed(1)}px) scale(${z1})` : `scale(${z1})`;
+  $("#zoom-label").textContent = `${Math.round(z1 * 100)}%`;
+
+  // 回填滚动，让锚点仍落在同一屏幕位置
+  scroll.scrollLeft = Math.round(pad + wx * z1 - ax);
+  scroll.scrollTop = Math.round(wy * z1 - ay);
+}
+
+export function isEditing() {
+  const a = document.activeElement;
+  return !!(a && (a.isContentEditable || a.tagName === "INPUT" || a.tagName === "TEXTAREA"));
+}
+
+export function findBlock(id) {
+  const page = currentPage();
+  return page?.blocks?.find((b) => b.id === id);
+}
+
+/* ---------------- 新增 / 删除块 ---------------- */
+
+export function nextSpot(h = 120) {
+  const page = currentPage();
+  const blocks = page?.blocks || [];
+  let bottom = 0;
+  for (const b of blocks) {
+    const el = document.querySelector(`.block[data-id="${b.id}"]`);
+    bottom = Math.max(bottom, (b.y || 0) + (el?.offsetHeight || b.h || 60));
+  }
+  return { x: 0, y: blocks.length ? bottom + 22 : 0 };
+}
+
+export function addBlock(type, opts = {}, extra = {}) {
+  const page = currentPage();
+  if (!page) return null;
+  pushUndo();
+  // 新建文字块时套用「默认文字格式」；已有的块不受影响
+  if (type === "text") {
+    const d = S.db?.prefs?.defaults || {};
+    if (d.fontFamily) extra.fontFamily = d.fontFamily;
+    if (d.fontSize) extra.size = d.fontSize;
+    if (d.lineHeight) extra.lineHeight = d.lineHeight;
+    if (d.bold) extra.bold = true;
+  }
+  const spot = opts.y === undefined
+    ? ((type === "file" || type === "doc") && !extra.preview ? nextFileSpot() : nextSpot())
+    : { x: opts.x || 0, y: opts.y || 0 };
+  const def = BLOCK_DEFAULTS[type] || {};
+  const block = {
+    id: `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    type,
+    x: spot.x,
+    y: spot.y,
+    ...(opts.w || def.w ? { w: opts.w || def.w } : {}),
+    ...(def.h ? { h: opts.h || def.h } : {}),
+    ...extra,
+  };
+  page.blocks ||= [];
+  page.blocks.push(block);
+  markDirty();
+  renderCanvas();
+  const el = document.querySelector(`.block[data-id="${block.id}"]`);
+  if (el) {
+    growSheet();
+    selectBlock(block.id);
+    if (extra.focus) {
+      const editor = el.querySelector("[contenteditable]");
+      editor?.focus();
+    }
+  }
+  return block;
+}
+
+export function deleteBlock(id) {
+  const page = currentPage();
+  if (!page) return;
+  stopWatch(id);
+  pushUndo();
+  // 只删第一处命中：即使有历史残留的同 id 块，也不会一次删掉多个
+  const at = page.blocks.findIndex((b) => b.id === id);
+  if (at >= 0) page.blocks.splice(at, 1);
+  S.selBlock = null;
+  markDirty();
+  renderCanvas();
+}
+
+export function duplicateBlock(id) {
+  const page = currentPage();
+  const b = findBlock(id);
+  if (!b) return;
+  pushUndo();
+  const copy = JSON.parse(JSON.stringify(b));
+  copy.id = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  copy.y = (b.y || 0) + 30;
+  copy.x = (b.x || 0) + 30;
+  page.blocks.push(copy);
+  markDirty();
+  renderCanvas();
+}
+
+/* 右键文字时的格式菜单：
+   只用 richfmt 的「文本偏移快照」套格式，绝不把脱离文档的旧 Range 塞回 selection ——
+   那正是 Android WebView 上「右键编辑闪退 / 闪跳」的根因。 */
+let menuTextRange = null;
+/** 右键菜单从弹出到点项可能停留较久，把 blur 保护窗口放宽，避免 decorate 重建 DOM。 */
+function markMenuBusy() { window.__fmtBusyUntil = Date.now() + 10000; }
+
+function captureTextSelection() {
+  markMenuBusy();
+  const sel = getSelection();
+  if (!sel.rangeCount || sel.isCollapsed) { menuTextRange = null; rf.clear(); return; }
+  const node = sel.anchorNode;
+  const el = (node.nodeType === 1 ? node : node.parentElement)?.closest?.(".b-text[contenteditable]");
+  menuTextRange = el ? sel.getRangeAt(0).cloneRange() : null;
+  // 偏移快照：即使 blur 后 decorate() 重建了 DOM，仍能按字符位置定位选区
+  if (menuTextRange) rf.capture(menuTextRange);
+  else rf.clear();
+}
+function menuEditor() {
+  // 优先用格式引擎快照里的编辑器（DOM 重建后按偏移仍可定位）
+  const viaRf = rf.currentEditor();
+  if (viaRf && viaRf.isConnected) return viaRf;
+  if (!menuTextRange) return null;
+  const c = menuTextRange.commonAncestorContainer;
+  return (c.nodeType === 1 ? c : c.parentElement)?.closest?.(".b-text") || null;
+}
+function fmtDirty() {
+  const ed = menuEditor();
+  if (ed && ed.isConnected) ed.dispatchEvent(new Event("input", { bubbles: true }));
+}
+/** 统一右键格式入口：全程走偏移快照，不碰真实 selection，避免孤儿 range 闪退 */
+function fmtApply(name, val) {
+  if (!rf.active()) return;
+  markMenuBusy();
+  try { rf.apply(name, val); } catch (e) { try { console.warn("fmt skipped:", name, e?.message || e); } catch {} }
+  fmtDirty();
+}
+/** 把 "font-size:48px" 之类的样式串解析后交给纯 DOM 引擎 */
+function fmtWrap(style) {
+  if (!rf.active()) return;
+  markMenuBusy();
+  const css = {};
+  String(style || "").split(";").forEach((p) => {
+    const kv = p.split(":");
+    if (kv.length === 2 && kv[0].trim()) {
+      css[kv[0].trim().replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = kv[1].trim();
+    }
+  });
+  if (Object.keys(css).length) rf.inline(css);
+  fmtDirty();
+}
+function fmtCmd(name, val) { fmtApply(name, val); }
+
+/** 全色盘选择弹窗：预设色板 + 系统原生取色器，选完对快照选区套色 */
+function pickColorDialog(kind, cb) {
+  const isInk = kind === "ink";
+  const presets = isInk
+    ? ["#1c1c1e", "#ffffff", "#0a84ff", "#007aff", "#ff3b30", "#ff9500", "#ffcc00", "#30d158", "#34c759", "#5e5ce6", "#af52de", "#8e8e93"]
+    : ["#fff3a3", "#ffd9a8", "#ffc9c9", "#b8f0cf", "#c3e6ff", "#e0d8ff", "#f8d4e8", "#d1d1d6", "transparent"];
+  markMenuBusy();
+  openModal({
+    title: isInk ? "文字颜色" : "高亮颜色",
+    body: `<div class="color-picker">
+      <div class="cp-presets">${presets.map((c) => {
+        const bg = c === "transparent" ? "repeating-conic-gradient(#ccc 0% 25%, #fff 0% 50%) 50% / 12px 12px" : c;
+        return `<button class="cp-preset" data-c="${c}" style="background:${bg}" title="${c}"></button>`;
+      }).join("")}</div>
+      <label class="cp-custom">自定义颜色
+        <input type="color" id="cp-native" value="${isInk ? "#0a84ff" : "#fff3a3"}" />
+      </label>
+      <div class="cp-hint">点色块立即应用，或用下方取色器选任意颜色</div>
+    </div>`,
+    foot: `<button class="btn" data-k="cancel">取消</button>`,
+    onMount: (body, foot) => {
+      let done = false;
+      const apply = (c) => {
+        if (done) return;
+        done = true;
+        closeModal();
+        cb(c);
+      };
+      body.querySelectorAll(".cp-preset").forEach((b) => { b.onclick = () => apply(b.dataset.c); });
+      const native = body.querySelector("#cp-native");
+      if (native) native.onchange = () => apply(native.value);
+      foot.querySelector('[data-k="cancel"]').onclick = () => { done = true; closeModal(); };
+    },
+  });
+}
+
+export function blockMenu(id, x, y) {
+  const b = findBlock(id);
+  if (!b) return;
+  const items = [];
+  if (b.type === "combo") {
+    items.push(
+      { label: "添加文件 / 图片到本块…", icon: "plus", run: () => pickComboItems(id) },
+      "-"
+    );
+  }
+  if (b.type === "text" || b.type === "combo") {
+    captureTextSelection();
+    if (menuTextRange) {
+      items.push(
+        { label: "加粗", run: () => fmtApply("bold") },
+        { label: "斜体", run: () => fmtApply("italic") },
+        { label: "下划线", run: () => fmtApply("underline") },
+        { label: "删除线", run: () => fmtApply("strikeThrough") },
+        "-",
+        { label: "文字颜色…", run: () => pickColorDialog("ink", (c) => fmtApply("foreColor", c)) },
+        { label: "高亮颜色…", run: () => pickColorDialog("hi", (c) => fmtApply("hiliteColor", c)) },
+        { label: "清除格式", run: () => fmtCmd("removeFormat") },
+        "-",
+        ...[12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72].map((sz) => ({ label: `字号 ${sz}`, run: () => fmtWrap(`font-size:${sz}px`) })),
+        "-",
+        { label: "正文", run: () => fmtApply("formatBlock", "p") },
+        { label: "标题 1", run: () => fmtApply("formatBlock", "<h1>") },
+        { label: "标题 2", run: () => fmtApply("formatBlock", "<h2>") },
+        { label: "标题 3", run: () => fmtApply("formatBlock", "<h3>") },
+        "-",
+        { label: "上标 x²", run: () => fmtApply("superscript") },
+        { label: "下标 x₂", run: () => fmtApply("subscript") },
+        { label: "左对齐", run: () => fmtApply("justifyLeft") },
+        { label: "居中", run: () => fmtApply("justifyCenter") },
+        { label: "右对齐", run: () => fmtApply("justifyRight") },
+        { label: "项目符号", run: () => fmtApply("insertUnorderedList") },
+        { label: "编号列表", run: () => fmtApply("insertOrderedList") },
+        "-",
+      );
+    }
+  }
+  items.push(
+    { label: "上移一层", icon: "chevron", run: () => reorder(b, 1) },
+    { label: "下移一层", icon: "chevron", run: () => reorder(b, -1) },
+    { label: "创建副本", icon: "plus", run: () => duplicateBlock(id) },
+  );
+  if (b.type === "table") {
+    items.push(
+      "-",
+      { label: "导出为 CSV", icon: "download", run: () => emit("table-export", { block: b, kind: "csv" }) },
+      { label: "导出为 Excel", icon: "download", run: () => emit("table-export", { block: b, kind: "xlsx" }) },
+      { label: "重新选择源文件", icon: "refresh", run: () => emit("table-rebind", b) },
+      { label: "重新解析（恢复格式/隐藏行列/日期）", icon: "refresh", run: async () => { if (await reparseEmbeddedTable(b)) renderCanvas(); } }
+    );
+    if ((b.sheets || []).length > 1) {
+      items.push("-", { label: "显示全部工作表", icon: "table", run: () => { b.sheetMode = "all"; markDirty(); renderCanvas(); } });
+      b.sheets.forEach((s, i) => {
+        items.push({ label: `只显示：${s.name}`, run: () => { b.sheetMode = "single"; b.active = i; markDirty(); renderCanvas(); } });
+      });
+    }
+  }
+  if (b.type === "file" || b.type === "doc") {
+    items.push(
+      "-",
+      { label: "整理文件为网格", icon: "grid", run: () => arrangeFilesGrid() }
+    );
+  }
+  if (b.type === "table" || b.type === "doc") {
+    const on = previewEnabled(b);
+    items.push(
+      "-",
+      {
+        label: on ? "关闭预览（收成小卡片）" : "开启预览（显示内容）",
+        icon: on ? "eyeoff" : "file",
+        run: () => {
+          if (on) {
+            if (b.w > 124 && b.h > 102) b._cardSize = { w: b.w, h: b.h };
+            b.preview = false;
+          } else {
+            b.preview = true;
+            const saved = b._cardSize;
+            if (saved && saved.w > 124) {
+              b.w = saved.w;
+              b.h = saved.h;
+            } else {
+              b.w = b.type === "doc" ? 620 : 860;
+              b.h = b.type === "doc" ? 460 : 520;
+            }
+            delete b._cardSize;
+            b.autoSized = false;
+          }
+          markDirty();
+          renderCanvas();
+        },
+      }
+    );
+  }
+  if (b.type === "grid") {
+    const run = (act) => () => { if (gridCommand(b, act)) renderCanvas(); };
+    items.push(
+      "-",
+      { label: "在上方插入文字", icon: "text", run: () => insertTextNear(b, "above") },
+      { label: "在下方插入文字", icon: "text", run: () => insertTextNear(b, "below") },
+      "-",
+      { label: "末尾加一行", icon: "plus", run: run("add-row") },
+      { label: "右侧加一列", icon: "plus", run: run("add-col") },
+      { label: "删除最后一行", icon: "trash", run: run("del-row") },
+      { label: "删除最后一列", icon: "trash", run: run("del-col") }
+    );
+  }
+  items.push("-", { label: "删除块", icon: "trash", danger: true, run: () => deleteBlock(id) });
+  showMenu(x, y, items);
+}
+
+/* 在某个块的上方/下方补一个文字块（表格块专用：表格铺满版心后，上下不容易点到空白） */
+function insertTextNear(b, where) {
+  const el = document.querySelector(`.block[data-id="${b.id}"]`);
+  const h = el?.offsetHeight || b.h || 120;
+  const x = b.x || 0;
+  const y = where === "above" ? Math.max(0, (b.y || 0) - 56) : (b.y || 0) + h + 16;
+  const nb = addBlock("text", { x, y }, { focus: true, html: "", fresh: true });
+  if (nb) {
+    const ed = document.querySelector(`.block[data-id="${nb.id}"] .b-text`);
+    ed?.focus();
+  }
+}
+
+function reorder(b, dir) {  const page = currentPage();
+  const arr = page.blocks;
+  const i = arr.indexOf(b);
+  const j = clamp(i + dir, 0, arr.length - 1);
+  if (i === j) return;
+  pushUndo();
+  arr.splice(i, 1);
+  arr.splice(j, 0, b);
+  markDirty();
+  renderCanvas();
+}
+
+/* 页面高度随内容增长 */
+export function growSheet() {
+  const page = currentPage();
+  if (!page) return;
+  let bottom = 0;
+  for (const b of page.blocks || []) {
+    const el = document.querySelector(`.block[data-id="${b.id}"]`);
+    const h = Math.max(el?.offsetHeight || 0, el?.scrollHeight || 0, b.h || 0);
+    bottom = Math.max(bottom, (b.y || 0) + h);
+  }
+  const box = $("#blocks");
+  if (box) bottom = Math.max(bottom, box.offsetTop + box.scrollHeight);
+  const sheet = $("#sheet");
+  // sheet 是 border-box：min-height 含底部内边距，得把它补回来，否则末尾的块会被纸张裁掉
+  const padB = parseFloat(getComputedStyle(sheet).paddingBottom) || 0;
+  const base = window.innerHeight - 76;
+  sheet.style.minHeight = `${Math.max(base, bottom + padB + 40)}px`;
+}

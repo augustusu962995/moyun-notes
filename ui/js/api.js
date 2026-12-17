@@ -1,0 +1,272 @@
+/* Tauri 桥接层：桌面版走 Rust 命令；浏览器里自动降级到 localStorage（便于界面调试） */
+
+const T = window.__TAURI__ || null;
+export const isTauri = !!T;
+const invoke = T ? T.core.invoke : null;
+export const dialog = T ? T.dialog : null;
+
+const LS_KEY = "inknote.dev.db";
+const b64 = (buf) => {
+  let s = "";
+  const bytes = new Uint8Array(buf);
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
+};
+
+async function fileToB64(file) {
+  return b64(await file.arrayBuffer());
+}
+
+/* ---------- 工作区 ---------- */
+export async function wsInfo() {
+  if (isTauri) return invoke("ws_info");
+  return { dir: "（浏览器预览模式：数据存在 localStorage）", data_file: LS_KEY, asset_dir: "-" };
+}
+
+export async function loadDb() {
+  if (isTauri) return invoke("load_db");
+  return localStorage.getItem(LS_KEY) || "null";
+}
+
+export async function saveDb(json) {
+  if (isTauri) return invoke("save_db", { json });
+  localStorage.setItem(LS_KEY, json);
+  return { saved_at: Date.now() };
+}
+
+/* ---------- 表格解析 ---------- */
+export async function importTable(path) {
+  return invoke("import_table", { path });
+}
+
+export async function importTableBytes(name, file) {
+  if (isTauri) {
+    return invoke("import_table_bytes", { name, b64: await fileToB64(file) });
+  }
+  const text = await file.text();
+  const rows = parseCsvJs(text);
+  return { path: name, name, ext: (name.split(".").pop() || "").toLowerCase(), sheets: [{ name: "Sheet1", rows, cols: Math.max(...rows.map(r => r.length), 0) }], truncated: false, merged: [] };
+}
+
+export async function parseTableText(text) {
+  if (isTauri) return invoke("parse_table_text", { text });
+  return parseCsvJs(text);
+}
+
+function parseCsvJs(text) {
+  const delim = text.includes("\t") ? "\t" : text.includes(";") ? ";" : ",";
+  return text.split(/\r?\n/).filter((l) => l.length).map((l) => {
+    if (delim !== ",") return l.split(delim);
+    const out = []; let cur = ""; let q = false;
+    for (let i = 0; i < l.length; i++) {
+      const c = l[i];
+      if (q) { if (c === '"' && l[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+      else if (c === '"') q = true;
+      else if (c === ",") { out.push(cur); cur = ""; }
+      else cur += c;
+    }
+    out.push(cur);
+    return out;
+  });
+}
+
+/* ---------- 附件 ---------- */
+export async function importAsset(path) {
+  return invoke("import_asset", { path });
+}
+
+export async function importAssetFile(file) {
+  if (isTauri) return invoke("import_asset_bytes", { name: file.name, b64: await fileToB64(file) });
+  const dataUrl = await new Promise((res) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result);
+    fr.readAsDataURL(file);
+  });
+  return { asset: file.name, name: file.name, size: file.size, mime: file.type, data_url: dataUrl };
+}
+
+export async function assetData(asset) {
+  if (isTauri) return invoke("asset_data", { asset });
+  return "";
+}
+
+export async function copyAssetOut(asset, dest) {
+  return invoke("copy_asset_out", { asset, dest });
+}
+
+/* ---------- 版本 ---------- */
+export async function saveVersion(pageId, json) {
+  if (isTauri) return invoke("save_version", { pageId, json });
+  const key = `inknote.ver.${pageId}`;
+  const list = JSON.parse(localStorage.getItem(key) || "[]");
+  list.unshift({ ts: String(Date.now()), json });
+  localStorage.setItem(key, JSON.stringify(list.slice(0, 20)));
+}
+
+export async function listVersions(pageId) {
+  if (isTauri) return invoke("list_versions", { pageId });
+  const key = `inknote.ver.${pageId}`;
+  return JSON.parse(localStorage.getItem(key) || "[]").map((v) => ({ ts: v.ts, size: v.json.length, label: new Date(Number(v.ts)).toLocaleString("zh-CN") }));
+}
+
+export async function readVersion(pageId, ts) {
+  if (isTauri) return invoke("read_version", { pageId, ts });
+  const key = `inknote.ver.${pageId}`;
+  const item = JSON.parse(localStorage.getItem(key) || "[]").find((v) => v.ts === ts);
+  return item ? item.json : "null";
+}
+
+/* ---------- 文件 ---------- */
+export async function writeTextFile(path, content) {
+  return invoke("write_text_file", { path, content });
+}
+
+export async function appVersion() {
+  return invoke("app_version");
+}
+
+/* ---------- 系统扩展：开机自启 / AI ---------- */
+export async function getAutostart() {
+  if (!isTauri) return { enabled: false, supported: false };
+  return invoke("get_autostart");
+}
+export async function setAutostart(enabled) {
+  if (!isTauri) return { enabled: false, supported: false };
+  return invoke("set_autostart", { enabled });
+}
+export async function aiTest(cfg) {
+  return invoke("ai_test", { cfg });
+}
+export async function aiChat(cfg, system, user, maxTokens = 800) {
+  return invoke("ai_chat", { cfg, system, user, maxTokens });
+}
+export async function aiVision(cfg, system, prompt, images, maxTokens = 1400) {
+  return invoke("ai_vision", { cfg, system, prompt, images, maxTokens });
+}
+export async function aiTranscribe(cfg, dataUrl, filename, language = "zh") {
+  return invoke("ai_transcribe", { cfg, dataUrl, filename, language });
+}
+
+export async function checkUpdate(source) {
+  return invoke("check_update", { source });
+}
+
+export async function downloadUpdate(url, size, sha256) {
+  return invoke("download_update", { url, size, sha256 });
+}
+
+export async function applyUpdate(path) {
+  // Android：走专用安装插件（FileProvider content:// URI + APK MIME + 读取授权），
+  // 通用 apply_update 的 file:// + ACTION_VIEW 系统安装器不认。
+  if (isAndroid()) {
+    return invoke("install_apk", { path });
+  }
+  return invoke("apply_update", { path });
+}
+
+function isAndroid() {
+  return /android/i.test(navigator.userAgent);
+}
+
+export function onUpdateProgress(cb) {
+  if (!window.__TAURI__?.event) return () => {};
+  return window.__TAURI__.event.listen("update-progress", (e) => cb(e.payload));
+}
+
+export async function cosTest(cfg) {
+  return invoke("cos_test", { cfg });
+}
+
+export async function cosPush(dir, cfg, device, rev, since, baseHash) {
+  return invoke("cos_push", { dir, cfg, device, rev, since, baseHash });
+}
+
+export async function cosCheck(cfg) {
+  return invoke("cos_check", { cfg });
+}
+
+export async function cosPull(dir, cfg, rev, assets, updatedAt) {
+  return invoke("cos_pull", { dir, cfg, rev, assets, updatedAt });
+}
+
+/* ---------- WebDAV（坚果云等）云同步 ---------- */
+export async function webdavTest(cfg) {
+  return invoke("webdav_test", { cfg });
+}
+
+export async function webdavPush(dir, cfg, device, rev, since, baseHash) {
+  return invoke("webdav_push", { dir, cfg, device, rev, since, baseHash });
+}
+
+export async function webdavCheck(cfg) {
+  return invoke("webdav_check", { cfg });
+}
+
+export async function webdavPull(dir, cfg, rev, assets, updatedAt) {
+  return invoke("webdav_pull", { dir, cfg, rev, assets, updatedAt });
+}
+
+export async function readDocx(path) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持 Word 预览");
+  return invoke("read_docx", { path });
+}
+
+export async function readTextFile(path) {
+  if (isTauri) return invoke("read_text_file", { path });
+  return "";
+}
+
+export async function assetPath(asset) {
+  return invoke("asset_path", { asset });
+}
+
+export async function fileMtime(path) {
+  return invoke("file_mtime", { path });
+}
+
+export async function openExternal(path) {
+  return invoke("open_external", { path });
+}
+
+export async function prepareExternal(blockId, asset, name) {
+  return invoke("prepare_external", { blockId, asset, name });
+}
+
+export async function prepareExternalFrom(blockId, src, name, dir) {
+  return invoke("prepare_external_from", { blockId, src, name, dir });
+}
+
+export async function copyIntoAsset(asset, from) {
+  return invoke("copy_into_asset", { asset, from });
+}
+
+export async function tableToTemp(blockId, name, sheets) {
+  return invoke("table_to_temp", { blockId, name, sheets });
+}
+
+export async function syncSheet(path, sheet, edits) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持写回源文件");
+  return invoke("sync_sheet", { path, sheet, edits });
+}
+
+export async function exportXlsx(path, sheets) {
+  return invoke("export_xlsx", { path, sheets });
+}
+
+export async function revealPath(path) {
+  if (isTauri) return invoke("reveal_path", { path });
+}
+
+/* ---------- 对话框 ---------- */
+export async function pickFile({ filters, multiple = false } = {}) {
+  if (!dialog) return null;
+  return dialog.open({ multiple, filters, title: "选择文件" });
+}
+
+export async function pickSave({ defaultPath, filters }) {
+  if (!dialog) return null;
+  return dialog.save({ defaultPath, filters, title: "保存为" });
+}

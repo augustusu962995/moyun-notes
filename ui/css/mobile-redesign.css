@@ -1,0 +1,360 @@
+/* =====================================================================
+   手机端重新设计 —— 参考 Apple 备忘录 / 小米笔记
+   ---------------------------------------------------------------------
+   设计目标：温暖、克制、像一本真正的笔记本。
+    * 暖白纸张底 + 大标题导航 + 单行列表（标题/摘要/日期）
+    * 暖黄强调色（备忘录标志色），选中态一眼可辨
+    * 圆角分组卡片、毛玻璃底栏、克制的分隔线
+   只作用于 <=640px 手机断点；桌面布局完全不受影响。
+   不改任何 DOM id / class，纯覆盖，功能零回归。
+   ===================================================================== */
+
+/* 摘要与日期：桌面端隐藏，手机端才显示 */
+.pg-summary { display: none; }
+
+@media (max-width: 640px) {
+  :root {
+    --nb-bg: #faf8f3;          /* 暖白纸张 */
+    --nb-surface: #ffffff;
+    --nb-text: #1c1c1e;
+    --nb-text-2: #8a8a8e;
+    --nb-sep: rgba(60, 60, 67, .10);
+    --nb-accent: #e8a400;      /* 备忘录暖黄 */
+    --nb-accent-deep: #a97600;
+    --nb-accent-bg: rgba(232, 164, 0, .14);
+    --nb-fill: rgba(120, 120, 128, .10);
+    --nb-radius: 14px;
+  }
+  html[data-theme="dark"] {
+    --nb-bg: #151517;
+    --nb-surface: #1e1e21;
+    --nb-text: #f5f5f7;
+    --nb-text-2: #98989f;
+    --nb-sep: rgba(255, 255, 255, .09);
+    --nb-accent: #ffd60a;
+    --nb-accent-deep: #ffd60a;
+    --nb-accent-bg: rgba(255, 214, 10, .16);
+    --nb-fill: rgba(255, 255, 255, .08);
+  }
+
+  /* ---------- 全局底色：像翻开一本纸质笔记本 ---------- */
+  body, #sidebar, #pagelist, #m-home {
+    background: var(--nb-bg) !important;
+  }
+  body, .b-text, input, textarea, select, button {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif !important;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- 顶部栏：标题主导、图标暖黄、极简分隔 ---------- */
+  #m-topbar {
+    background: color-mix(in srgb, var(--nb-bg) 82%, transparent) !important;
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: .5px solid var(--nb-sep) !important;
+    box-shadow: none !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+  #m-topbar #m-title {
+    font-size: 17px !important;
+    font-weight: 600 !important;
+    letter-spacing: -.3px;
+    color: var(--nb-text) !important;
+  }
+  /* 列表页让内容区大标题主导（备忘录式），顶栏只留返回/操作 */
+  body[data-view="pages"] #m-title,
+  body[data-view="notebooks"] #m-title { display: none !important; }
+  #m-topbar #m-back,
+  #m-topbar .icon-btn {
+    color: var(--nb-accent-deep) !important;
+    border-radius: 50% !important;
+    transition: background .15s, transform .1s;
+  }
+  #m-topbar #m-back:active,
+  #m-topbar .icon-btn:active {
+    background: var(--nb-fill) !important;
+    transform: scale(.9);
+  }
+
+  /* ---------- 大标题区：复用分区/侧栏头，做成备忘录式大标题 ---------- */
+  #pagelist .pl-head,
+  #sidebar .side-head {
+    display: flex !important;
+    align-items: flex-end !important;
+    justify-content: space-between !important;
+    gap: 12px;
+    background: transparent !important;
+    padding: 18px 20px 10px !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  #pagelist .pl-section,
+  #sidebar .side-title {
+    font-size: 30px !important;
+    font-weight: 700 !important;
+    letter-spacing: -.9px !important;
+    line-height: 1.15 !important;
+    color: var(--nb-text) !important;
+  }
+  #pagelist .pl-count {
+    font-size: 13px !important;
+    color: var(--nb-text-2) !important;
+    margin-top: 4px !important;
+  }
+  #pagelist .pl-head .icon-btn,
+  #sidebar .side-head .icon-btn {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 50% !important;
+    background: var(--nb-accent) !important;
+    color: #fff !important;
+    flex: 0 0 auto;
+    box-shadow: 0 3px 10px color-mix(in srgb, var(--nb-accent) 40%, transparent);
+  }
+  #pagelist .pl-head .icon-btn svg,
+  #sidebar .side-head .icon-btn svg { width: 20px; height: 20px; }
+
+  /* ---------- 搜索栏：备忘录灰色药丸 ---------- */
+  #pagelist .pl-filter,
+  .pl-filter {
+    margin: 4px 20px 8px !important;
+    background: var(--nb-fill) !important;
+    border-radius: 10px !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    height: 36px;
+    padding: 0 12px !important;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pl-filter .mini, .pl-filter svg { width: 16px; height: 16px; color: var(--nb-text-2) !important; }
+  .pl-filter input {
+    background: transparent !important;
+    border: 0 !important;
+    outline: none !important;
+    color: var(--nb-text) !important;
+    font-size: 14px;
+    width: 100%;
+  }
+  .pl-filter input::placeholder { color: var(--nb-text-2); }
+
+  /* ---------- 页面列表：备忘录单行卡片（标题 + 摘要 + 日期） ---------- */
+  body[data-view="pages"] #page-list {
+    display: block !important;
+    padding: 0 0 100px !important;
+  }
+  body[data-view="pages"] #page-list .pg {
+    display: block !important;
+    position: relative;
+    margin: 0 !important;
+    padding: 13px 20px !important;
+    min-height: 0 !important;
+    border: 0 !important;
+    border-bottom: .5px solid var(--nb-sep) !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  body[data-view="pages"] #page-list .pg:active {
+    background: var(--nb-fill) !important;
+  }
+  .pg-title {
+    display: flex !important;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .pg-title .pg-name {
+    display: block !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap !important;
+    font-size: 15px !important;
+    font-weight: 600 !important;
+    line-height: 1.35 !important;
+    color: var(--nb-text) !important;
+    flex: 1 1 auto;
+  }
+  /* 页数角标（分区里的页面数） */
+  .pg-title .pg-count,
+  .pg-title .pg-num {
+    font-size: 12px;
+    color: var(--nb-text-2);
+    flex: 0 0 auto;
+  }
+  .pg-title .pg-time {
+    font-size: 12px !important;
+    font-weight: 400 !important;
+    color: var(--nb-text-2) !important;
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+  .pg-summary {
+    display: block;
+    margin: 3px 0 0 0;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--nb-text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 有子页（带展开箭头）时不缩进摘要到箭头下 */
+  .pg-title .pg-caret { width: 16px; height: 16px; color: var(--nb-text-2) !important; flex: 0 0 auto; }
+  .pg-title .pg-caret.is-empty { display: inline-block; }
+  .pg-meta { margin: 5px 0 0 calc(var(--depth, 0) * 0px + 30px); }
+  .pg-tag {
+    font-size: 11px !important;
+    padding: 2px 8px !important;
+    border-radius: 6px !important;
+    background: var(--nb-fill) !important;
+    color: var(--nb-text-2) !important;
+  }
+
+  /* ---------- 笔记本列表：分组卡片，彩色图标 + 名称 ---------- */
+  #notebook-list {
+    display: block !important;
+    padding: 4px 16px 100px !important;
+  }
+  #notebook-list .nb {
+    display: block !important;
+    margin: 0 0 12px !important;
+    padding: 12px 14px !important;
+    border: .5px solid var(--nb-sep) !important;
+    border-radius: var(--nb-radius) !important;
+    background: var(--nb-surface) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .04);
+    overflow: hidden;
+  }
+  #notebook-list .nb-head {
+    height: 44px !important;
+    padding: 0 !important;
+    gap: 10px !important;
+  }
+  #notebook-list .nb-icon {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    background: var(--nb-accent-bg) !important;
+  }
+  #notebook-list .nb-icon svg { width: 19px; height: 21px; }
+  #notebook-list .nb-name {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: var(--nb-text) !important;
+    flex: 1 1 auto;
+  }
+  #notebook-list .nb-caret { display: none !important; }
+  #notebook-list .nb-actions { position: static !important; transform: none !important; }
+  #notebook-list .nb-actions .icon-btn {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 50% !important;
+    color: var(--nb-text-2) !important;
+  }
+  /* 分区行：卡片内的浅色小行 */
+  #notebook-list .sec {
+    height: 38px !important;
+    margin: 3px 0 !important;
+    padding: 0 8px !important;
+    gap: 8px !important;
+    font-size: 14px !important;
+    border: 0 !important;
+    border-radius: 9px !important;
+    background: var(--nb-fill) !important;
+  }
+  #notebook-list .sec-name { font-size: 14px !important; color: var(--nb-text) !important; }
+  #notebook-list .sec-count { font-size: 12px !important; color: var(--nb-text-2) !important; }
+  #notebook-list .sec-new {
+    padding: 8px !important;
+    font-size: 13px !important;
+    color: var(--nb-accent-deep) !important;
+  }
+
+  /* ---------- 选中态：暖黄高亮，替代刺眼的蓝色 ---------- */
+  #page-list .pg.is-on,
+  .nb-list .nb.is-on,
+  #notebook-list .sec.is-on,
+  .sec.is-on, .nb.is-on {
+    background: var(--nb-accent-bg) !important;
+    box-shadow: inset 3px 0 0 var(--nb-accent) !important;
+    border-color: transparent !important;
+    color: var(--nb-accent-deep) !important;
+    border-radius: 10px !important;
+  }
+  #page-list .pg.is-on .pg-name,
+  .nb-list .nb.is-on .nb-name,
+  #notebook-list .sec.is-on .sec-name,
+  .sec.is-on .sec-name {
+    color: var(--nb-accent-deep) !important;
+    font-weight: 700 !important;
+  }
+
+  /* ---------- 底部 Tab Bar：毛玻璃 + 暖黄选中 ---------- */
+  #m-navbar {
+    background: color-mix(in srgb, var(--nb-bg) 78%, transparent) !important;
+    -webkit-backdrop-filter: saturate(180%) blur(22px);
+    backdrop-filter: saturate(180%) blur(22px);
+    border-top: .5px solid var(--nb-sep) !important;
+    box-shadow: 0 -1px 16px rgba(0, 0, 0, .04) !important;
+  }
+  #m-navbar .mnav { color: var(--nb-text-2) !important; border-radius: 12px !important; }
+  #m-navbar .mnav.is-on { color: var(--nb-accent-deep) !important; background: transparent !important; }
+  #m-navbar .mnav.is-on .mnav-ico svg { transform: scale(1.12); }
+  #m-navbar .mnav-label { font-size: 10px !important; font-weight: 500 !important; }
+
+  /* ---------- FAB：暖黄圆形新建键 ---------- */
+  #fab {
+    border-radius: 50% !important;
+    background: var(--nb-accent) !important;
+    color: #fff !important;
+    box-shadow: 0 6px 22px color-mix(in srgb, var(--nb-accent) 45%, transparent), 0 1px 3px rgba(0, 0, 0, .18) !important;
+    transition: transform .15s;
+  }
+  #fab:active { transform: scale(.92); }
+
+  /* ---------- 云同步引导条：柔和提示卡片 ---------- */
+  #m-sync-tip {
+    border-radius: 12px !important;
+    background: var(--nb-accent-bg) !important;
+    color: var(--nb-accent-deep) !important;
+    margin: 8px 20px !important;
+    border: 0 !important;
+    padding: 12px 14px !important;
+  }
+
+  /* ---------- 首页：精致的纸张卡片 + 暖黄按钮 ---------- */
+  #m-home { background: var(--nb-bg) !important; }
+  .home-glow {
+    background: radial-gradient(circle, color-mix(in srgb, var(--nb-accent) 22%, transparent), transparent 70%) !important;
+  }
+  .home-logo {
+    background: var(--nb-accent) !important;
+    border-radius: 24px !important;
+    box-shadow: 0 12px 32px color-mix(in srgb, var(--nb-accent) 42%, transparent) !important;
+  }
+  .home-title { color: var(--nb-text) !important; font-weight: 700 !important; }
+  .home-sub { color: var(--nb-text-2) !important; }
+  .home-enter {
+    background: var(--nb-accent) !important;
+    color: #fff !important;
+    border-radius: 14px !important;
+    font-weight: 600 !important;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--nb-accent) 38%, transparent) !important;
+  }
+  .home-hint { color: var(--nb-text-2) !important; }
+
+  /* ---------- 弹窗 / 菜单：iOS 圆角卡片 ---------- */
+  #modal, .sheet, .ctx-menu, #menu {
+    border-radius: 18px !important;
+    background: var(--nb-surface) !important;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, .28) !important;
+  }
+  .ctx-item { border-radius: 8px !important; }
+  .ctx-item:active { background: var(--nb-accent-bg) !important; }
+}

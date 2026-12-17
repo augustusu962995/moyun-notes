@@ -1,0 +1,752 @@
+//! 墨云笔记 InkNote —— Rust 后端
+//!
+//! 职责边界（前端只负责渲染与交互）：
+//!  * 工作区与数据持久化（原子写入 + 自动备份）
+//!  * 本地表格文件解析（xlsx / xls / ods / csv / tsv，含 GBK 编码兜底）
+//!  * 附件资源入库（按内容哈希去重）
+//!  * 页面历史版本
+//!  * 导入导出所需的文件读写
+
+pub mod cos;
+pub mod webdav;
+pub mod apk_install;
+mod docx;
+mod updater;
+mod store;
+mod tables;
+mod system_ext;
+
+use base64::Engine;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+
+#[derive(Serialize)]
+pub struct WorkspaceInfo {
+    pub dir: String,
+    pub data_file: String,
+    pub asset_dir: String,
+}
+
+pub(crate) fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法定位应用数据目录: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+    Ok(dir)
+}
+
+#[tauri::command]
+fn ws_info(app: AppHandle) -> Result<WorkspaceInfo, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    Ok(WorkspaceInfo {
+        data_file: dir.join("inknote.json").to_string_lossy().to_string(),
+        asset_dir: dir.join("assets").to_string_lossy().to_string(),
+        dir: dir.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+fn load_db(app: AppHandle) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    store::load(&dir)
+}
+
+#[tauri::command]
+fn save_db(app: AppHandle, json: String) -> Result<serde_json::Value, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    // 防止前端把半成品写进磁盘
+    serde_json::from_str::<serde_json::Value>(&json).map_err(|e| format!("数据格式非法: {e}"))?;
+    store::save(&dir, &json)?;
+    Ok(serde_json::json!({ "saved_at": chrono::Local::now().timestamp_millis() }))
+}
+
+#[tauri::command]
+fn import_table(path: String) -> Result<tables::TableImport, String> {
+    tables::import(Path::new(&path))
+}
+
+#[tauri::command]
+fn import_table_bytes(name: String, b64: String) -> Result<tables::TableImport, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("文件解码失败: {e}"))?;
+    tables::import_from_bytes(&name, bytes)
+}
+
+#[tauri::command]
+fn parse_table_text(text: String) -> Vec<Vec<String>> {
+    tables::parse_delimited(&text)
+}
+
+#[derive(serde::Deserialize)]
+struct XlsxSheet {
+    name: String,
+    rows: Vec<Vec<String>>,
+}
+
+#[tauri::command]
+fn export_xlsx(path: String, sheets: Vec<XlsxSheet>) -> Result<(), String> {
+    use rust_xlsxwriter::{Format, Workbook};
+    let mut wb = Workbook::new();
+    let head = Format::new()
+        .set_bold()
+        .set_background_color("#E8F1EE")
+        .set_border(rust_xlsxwriter::FormatBorder::Thin);
+    for s in sheets {
+        let ws = wb.add_worksheet();
+        ws.set_name(&s.name).map_err(|e| format!("工作表命名失败: {e}"))?;
+        for (r, row) in s.rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                if v.is_empty() {
+                    continue;
+                }
+                let (r, c) = (r as u32, c as u16);
+                let num = v.trim().parse::<f64>();
+                match num {
+                    Ok(n) if r > 0 => {
+                        ws.write_number(r, c, n).map_err(|e| format!("写入失败: {e}"))?;
+                    }
+                    _ => {
+                        if r == 0 {
+                            ws.write_string_with_format(r, c, v, &head)
+                                .map_err(|e| format!("写入失败: {e}"))?;
+                        } else {
+                            ws.write_string(r, c, v).map_err(|e| format!("写入失败: {e}"))?;
+                        }
+                    }
+                }
+            }
+        }
+        let widest = s.rows.first().map(|r| r.len()).unwrap_or(0).min(12) as u16;
+        for c in 0..widest {
+            ws.set_column_width(c, 14).map_err(|e| format!("设置列宽失败: {e}"))?;
+        }
+    }
+    wb.save(&path).map_err(|e| format!("导出 Excel 失败: {e}"))
+}
+
+
+
+
+fn sanitize_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 把内嵌的表格原件复制到一个以原文件名命名的位置，供 Excel/WPS 打开
+#[tauri::command]
+fn prepare_external(app: AppHandle, block_id: String, asset: String, name: String) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    let src = dir.join("assets").join(&asset);
+    if !src.exists() {
+        return Err("找不到这张表的内嵌原件".into());
+    }
+    let safe_id: String = block_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let out_dir = dir.join("external").join(if safe_id.is_empty() { "t".into() } else { safe_id });
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+    let fname = sanitize_file_name(&name);
+    let fname = if fname.is_empty() { "table.xlsx".to_string() } else { fname };
+    let dest = out_dir.join(fname);
+    if !dest.exists() {
+        std::fs::copy(&src, &dest).map_err(|e| format!("复制文件失败: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 从指定路径（比如用户桌面的原件）复制一份到 external，供外部程序打开
+#[tauri::command]
+fn prepare_external_from(_app: AppHandle, block_id: String, src: String, name: String, dir: String) -> Result<String, String> {
+    let out_dir = std::path::Path::new(&dir).join("external").join({
+        let safe: String = block_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        if safe.is_empty() { "t".to_string() } else { safe }
+    });
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+    let fname = sanitize_file_name(&name);
+    let fname = if fname.is_empty() { "table.xlsx".to_string() } else { fname };
+    let dest = out_dir.join(fname);
+    if !dest.exists() {
+        std::fs::copy(&src, &dest).map_err(|e| format!("复制文件失败: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 外部编辑保存后，把最新内容回写到内嵌原件，保证下次打开还是最新的
+#[tauri::command]
+fn copy_into_asset(app: AppHandle, asset: String, from: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let dest = dir.join("assets").join(&asset);
+    std::fs::copy(&from, &dest).map_err(|e| format!("回写内嵌原件失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn asset_path(app: AppHandle, asset: String) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    let path = dir.join("assets").join(&asset);
+    if !path.exists() {
+        return Err(format!("找不到内嵌文件：{asset}"));
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn file_mtime(path: String) -> Result<i64, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    let t = meta.modified().map_err(|e| format!("读取修改时间失败: {e}"))?;
+    let ms = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok(ms)
+}
+
+/// 用系统默认程序（Excel / WPS）打开文件
+#[tauri::command]
+fn open_external(app: AppHandle, path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("文件不存在：{path}"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // start 走的是 ShellExecute，WPS / Office 的启动器都认
+        let r = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .creation_flags(0x08000000)
+            .spawn();
+        if r.is_ok() {
+            return Ok(());
+        }
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| format!("打开失败（可能没有装 Excel/WPS）: {e}"))
+}
+
+/// 把表格块导出成临时 xlsx（用于没有原始文件的表格）
+#[tauri::command]
+fn table_to_temp(app: AppHandle, block_id: String, name: String, sheets: Vec<XlsxSheet>) -> Result<String, String> {
+    let dir = data_dir(&app)?.join("external");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {e}"))?;
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    let safe = if safe.trim().is_empty() { "table.xlsx".to_string() } else { safe };
+    let path = dir.join(format!("{}-{}.xlsx", block_id, safe.trim_end_matches(".xlsx")));
+    write_xlsx(&path, &sheets)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn write_xlsx(path: &std::path::Path, sheets: &[XlsxSheet]) -> Result<(), String> {
+    use rust_xlsxwriter::{Format, FormatBorder, Workbook};
+    let mut wb = Workbook::new();
+    let head = Format::new()
+        .set_bold()
+        .set_background_color("#E8F1EE")
+        .set_border(FormatBorder::Thin);
+    for s in sheets {
+        let ws = wb.add_worksheet();
+        let name = if s.name.trim().is_empty() { "Sheet1".to_string() } else { s.name.clone() };
+        ws.set_name(&name).map_err(|e| format!("工作表命名失败: {e}"))?;
+        for (r, row) in s.rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                if v.is_empty() {
+                    continue;
+                }
+                let (r, c) = (r as u32, c as u16);
+                match v.trim().parse::<f64>() {
+                    Ok(n) if r > 0 => {
+                        ws.write_number(r, c, n).map_err(|e| format!("写入失败: {e}"))?;
+                    }
+                    _ => {
+                        if r == 0 {
+                            ws.write_string_with_format(r, c, v, &head).map_err(|e| format!("写入失败: {e}"))?;
+                        } else {
+                            ws.write_string(r, c, v).map_err(|e| format!("写入失败: {e}"))?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    wb.save(path).map_err(|e| format!("导出临时文件失败: {e}"))
+}
+
+#[derive(serde::Deserialize)]
+struct CellEdit {
+    r: u32,
+    c: u32,
+    v: String,
+}
+
+/// 把表格块里改过的单元格写回源文件（先备份，再写临时文件替换）
+#[tauri::command]
+fn sync_sheet(path: String, sheet: String, edits: Vec<CellEdit>) -> Result<String, String> {
+    let src = std::path::Path::new(&path);
+    if !src.exists() {
+        return Err(format!("源文件不存在：{path}"));
+    }
+    if edits.is_empty() {
+        return Ok(String::new());
+    }
+    let backup = src.with_file_name(format!(
+        "{}.inknote-{}.bak",
+        src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "backup".into()),
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    std::fs::copy(src, &backup).map_err(|e| format!("备份源文件失败: {e}"))?;
+
+    let mut book = umya_spreadsheet::reader::xlsx::read(src)
+        .map_err(|e| format!("打开源文件失败: {e}"))?;
+    let ws = book
+        .get_sheet_by_name_mut(&sheet)
+        .map_err(|e| format!("找不到工作表 {sheet}: {e}"))?;
+    for e in &edits {
+        let cell = ws.get_cell_mut((e.c + 1, e.r + 1));
+        if e.v.trim_start().starts_with('=') {
+            cell.set_value(e.v.clone());
+        } else if let Ok(n) = e.v.trim().replace(',', "").parse::<f64>() {
+            cell.set_value_number(n);
+        } else {
+            cell.set_value_string(e.v.clone());
+        }
+    }
+    let tmp = src.with_extension("inknote-tmp.xlsx");
+    umya_spreadsheet::writer::xlsx::write(&book, &tmp).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    // 就地覆盖，避免 remove+rename 在文件被占用时把原文件弄丢
+    match std::fs::copy(&tmp, src) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(backup.to_string_lossy().to_string())
+        }
+        Err(e) => {
+            let alt = src.with_file_name(format!(
+                "{}.已同步.xlsx",
+                src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "表格".into())
+            ));
+            let _ = std::fs::copy(&tmp, &alt);
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!(
+                "源文件正被其他程序占用（{}）。已把改好的版本另存为：{}",
+                e,
+                alt.to_string_lossy()
+            ))
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct AssetMeta {
+    pub asset: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub data_url: String,
+}
+
+#[tauri::command]
+fn import_asset(app: AppHandle, path: String) -> Result<AssetMeta, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    let src = Path::new(&path);
+    let bytes = std::fs::read(src).map_err(|e| format!("读取文件失败: {e}"))?;
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "未命名".into());
+    let ext = src
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let asset = store::put_asset(&dir, &bytes, &ext)?;
+    let mime = mime_of(&ext);
+    let data_url = if mime.starts_with("image/") || mime.starts_with("audio/") || mime.starts_with("video/") {
+        format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(&bytes))
+    } else {
+        String::new()
+    };
+    Ok(AssetMeta {
+        asset,
+        name,
+        size: bytes.len() as u64,
+        mime,
+        data_url,
+    })
+}
+
+/// 粘贴板里的位图（截图 / 复制图片）直接入库
+#[tauri::command]
+fn import_asset_bytes(app: AppHandle, name: String, b64: String) -> Result<AssetMeta, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("图片解码失败: {e}"))?;
+    let ext = Path::new(&name)
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "png".into());
+    let asset = store::put_asset(&dir, &bytes, &ext)?;
+    let mime = mime_of(&ext);
+    Ok(AssetMeta {
+        data_url: format!(
+            "data:{};base64,{}",
+            mime,
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ),
+        asset,
+        name,
+        size: bytes.len() as u64,
+        mime,
+    })
+}
+
+#[tauri::command]
+fn asset_data(app: AppHandle, asset: String) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    let path = dir.join("assets").join(&asset);
+    let bytes = std::fs::read(&path).map_err(|e| format!("附件读取失败: {e}"))?;
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    Ok(format!(
+        "data:{};base64,{}",
+        mime_of(&ext),
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
+#[tauri::command]
+fn save_version(app: AppHandle, page_id: String, json: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    store::save_version(&dir, &page_id, &json)
+}
+
+#[tauri::command]
+fn list_versions(app: AppHandle, page_id: String) -> Result<Vec<store::VersionMeta>, String> {
+    let dir = data_dir(&app)?;
+    store::list_versions(&dir, &page_id)
+}
+
+#[tauri::command]
+fn read_version(app: AppHandle, page_id: String, ts: String) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    store::read_version(&dir, &page_id, &ts)
+}
+
+#[tauri::command]
+fn write_text_file(path: String, content: String) -> Result<(), String> {
+    if let Some(parent) = Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("写入失败: {e}"))
+}
+
+#[derive(serde::Deserialize)]
+struct SyncCfg {
+    bucket: String,
+    region: String,
+    id: String,
+    key: String,
+}
+
+fn to_cos_cfg(c: &SyncCfg) -> cos::CosCfg {
+    cos::CosCfg {
+        bucket: c.bucket.trim().to_string(),
+        region: c.region.trim().to_string(),
+        secret_id: c.id.trim().to_string(),
+        secret_key: c.key.trim().to_string(),
+    }
+}
+
+#[tauri::command]
+fn cos_test(cfg: SyncCfg) -> Result<String, String> {
+    cos::test_config(&to_cos_cfg(&cfg))
+}
+
+#[tauri::command]
+fn cos_push(dir: String, cfg: SyncCfg, device: String, rev: i64, since: i64, base_hash: String) -> Result<cos::PushReport, String> {
+    cos::push_workspace(&to_cos_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash)
+}
+
+#[tauri::command]
+fn cos_check(cfg: SyncCfg) -> Result<Option<cos::Manifest>, String> {
+    cos::check_remote(&to_cos_cfg(&cfg))
+}
+
+#[tauri::command]
+fn cos_pull(dir: String, cfg: SyncCfg, rev: i64, assets: Vec<String>, updated_at: i64) -> Result<cos::PullReport, String> {
+    let c = to_cos_cfg(&cfg);
+    // 以云端真实 manifest 为准（带内容哈希 + 最新附件列表）：
+    // 以前这里把 hash 写成空串，PullReport.hash 永远为空 → 前端 baseHash 无法回填 →
+    // pullCheck 每次启动都判定"云端被别设备改过" → 拉取 → reload → 死循环（手机表现为无限跳回欢迎页）。
+    let m = match cos::check_remote(&c)? {
+        Some(m) => m,
+        None => cos::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new() },
+    };
+    cos::pull_workspace(&c, std::path::Path::new(&dir), &m)
+}
+
+/// Android 应用内更新：调起系统安装器（FileProvider content:// URI + APK MIME）。
+/// 做成顶层命令走默认 ACL；插件命令（plugin:apk_install|install）需要额外权限声明。
+#[tauri::command]
+fn install_apk(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    use apk_install::ApkInstallExt;
+    app.apk_install().install(&path)
+}
+
+// ---------------- WebDAV 云同步（坚果云等） ----------------
+
+#[derive(serde::Deserialize)]
+struct WebDavSyncCfg {
+    url: String,
+    user: String,
+    key: String,
+}
+
+fn to_webdav_cfg(c: &WebDavSyncCfg) -> webdav::WebDavCfg {
+    webdav::WebDavCfg {
+        url: c.url.trim().to_string(),
+        user: c.user.trim().to_string(),
+        key: c.key.clone(),
+    }
+}
+
+#[tauri::command]
+fn webdav_test(cfg: WebDavSyncCfg) -> Result<String, String> {
+    webdav::test_config(&to_webdav_cfg(&cfg))
+}
+
+#[tauri::command]
+fn webdav_push(dir: String, cfg: WebDavSyncCfg, device: String, rev: i64, since: i64, base_hash: String) -> Result<webdav::PushReport, String> {
+    webdav::push_workspace(&to_webdav_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash)
+}
+
+#[tauri::command]
+fn webdav_check(cfg: WebDavSyncCfg) -> Result<Option<webdav::Manifest>, String> {
+    webdav::check_remote(&to_webdav_cfg(&cfg))
+}
+
+#[tauri::command]
+fn webdav_pull(dir: String, cfg: WebDavSyncCfg, rev: i64, assets: Vec<String>, updated_at: i64) -> Result<webdav::PullReport, String> {
+    let c = to_webdav_cfg(&cfg);
+    // 同 cos_pull：取云端真实 manifest（含 hash），否则 baseHash 回填不上 → pull/reload 死循环
+    let m = match webdav::check_remote(&c)? {
+        Some(m) => m,
+        None => webdav::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new() },
+    };
+    webdav::pull_workspace(&c, std::path::Path::new(&dir), &m)
+}
+
+// ---------------- 应用内更新 ----------------
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+// ---------------- 系统扩展：开机自启 / AI ----------------
+
+#[tauri::command]
+fn get_autostart() -> system_ext::AutostartState {
+    system_ext::get_autostart()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<system_ext::AutostartState, String> {
+    system_ext::set_autostart(enabled)
+}
+
+#[tauri::command]
+fn ai_test(cfg: system_ext::AiConfig) -> Result<String, String> {
+    system_ext::ai_test(cfg)
+}
+
+#[tauri::command]
+fn ai_chat(cfg: system_ext::AiConfig, system: String, user: String, max_tokens: u32) -> Result<String, String> {
+    system_ext::ai_chat(cfg, system, user, max_tokens)
+}
+
+#[tauri::command]
+fn ai_vision(cfg: system_ext::AiConfig, system: String, prompt: String, images: Vec<String>, max_tokens: u32) -> Result<String, String> {
+    system_ext::ai_vision(cfg, system, prompt, images, max_tokens)
+}
+
+#[tauri::command]
+fn ai_transcribe(cfg: system_ext::AiConfig, data_url: String, filename: String, language: String) -> Result<String, String> {
+    system_ext::ai_transcribe(cfg, data_url, filename, language)
+}
+
+#[tauri::command]
+fn check_update(source: String) -> Result<Option<updater::UpdateInfo>, String> {
+    updater::check(&source)
+}
+
+#[tauri::command]
+fn download_update(
+    app: AppHandle,
+    url: String,
+    size: i64,
+    sha256: String,
+) -> Result<String, String> {
+    let file = updater::UpdateFile { url, size, sha256 };
+    let name = if updater::platform_key() == "android" {
+        "墨云笔记-update.apk"
+    } else {
+        "墨云笔记-update.exe"
+    };
+    let path = updater::download_and_verify(&app, &file, name)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn apply_update(app: AppHandle, path: String) -> Result<(), String> {
+    updater::apply(&app, std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn read_docx(path: String) -> Result<docx::DocPreview, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取失败: {e}"))?;
+    docx::parse(&bytes)
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取失败: {e}"))?;
+    Ok(tables::decode_text(&bytes))
+}
+
+#[tauri::command]
+fn copy_asset_out(app: AppHandle, asset: String, dest: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    std::fs::copy(dir.join("assets").join(asset), &dest).map_err(|e| format!("导出附件失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = if Path::new(&path).is_dir() {
+        path.clone()
+    } else {
+        Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path.clone())
+    };
+    app.opener()
+        .open_path(target, None::<&str>)
+        .map_err(|e| format!("打开目录失败: {e}"))
+}
+
+fn mime_of(ext: &str) -> String {
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(apk_install::init())
+        .invoke_handler(tauri::generate_handler![
+            ws_info,
+            load_db,
+            save_db,
+            import_table,
+            import_table_bytes,
+            parse_table_text,
+            export_xlsx,
+            sync_sheet,
+            asset_path,
+            file_mtime,
+            open_external,
+            table_to_temp,
+            prepare_external,
+            prepare_external_from,
+            copy_into_asset,
+            import_asset,
+            import_asset_bytes,
+            asset_data,
+            save_version,
+            list_versions,
+            read_version,
+            write_text_file,
+            read_text_file,
+            cos_test,
+            cos_push,
+            cos_check,
+            cos_pull,
+            install_apk,
+            webdav_test,
+            webdav_push,
+            webdav_check,
+            webdav_pull,
+            app_version,
+            get_autostart,
+            set_autostart,
+            ai_test,
+            ai_chat,
+            ai_vision,
+            ai_transcribe,
+            check_update,
+            download_update,
+            apply_update,
+            read_docx,
+            copy_asset_out,
+            reveal_path
+        ])
+        .build(tauri::generate_context!())
+        .expect("墨云笔记启动失败")
+        .run(|app, event| {
+            if let tauri::RunEvent::Ready = event {
+                updater::cleanup_old();
+                // 桌面端：窗口就绪后按屏幕尺寸铺开，避免小窗口在大屏上浪费空间
+                #[cfg(desktop)]
+                if let Some(win) = app.get_webview_window("main") {
+                    if let Ok(Some(mon)) = win.current_monitor() {
+                        let scale = mon.scale_factor();
+                        let w = mon.size().width as f64 / scale * 0.94;
+                        let h = mon.size().height as f64 / scale * 0.92;
+                        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                        let _ = win.center();
+                    }
+                }
+            }
+        });
+}

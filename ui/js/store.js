@@ -1,0 +1,989 @@
+/* 应用状态与持久化：db 全量在内存，改动 600ms 防抖后落盘（Rust 侧原子写入 + 自动备份） */
+
+import * as api from "./api.js";
+import { uid, debounce, fmtTime } from "./util.js";
+
+export const S = {
+  db: null,
+  pageId: null,
+  notebookId: null,
+  sectionId: null,
+  selBlock: null,
+  editingBlock: null,
+  zoom: 1,
+  panelOpen: false,
+  ws: null,
+  dirty: false,
+  saving: false,
+  lastSaved: 0,
+  undo: [],
+  redo: [],
+  searchFilter: "all",
+  listeners: {},
+};
+
+export function on(evt, fn) {
+  (S.listeners[evt] ||= []).push(fn);
+}
+export function emit(evt, payload) {
+  (S.listeners[evt] || []).forEach((fn) => fn(payload));
+}
+
+/* ---------------- 初始化 ---------------- */
+
+export async function init() {
+  S.ws = await api.wsInfo();
+  let raw = await api.loadDb();
+  let db = null;
+  try {
+    db = JSON.parse(raw);
+  } catch {
+    db = null;
+  }
+  if (!db || !db.notebooks || !db.notebooks.length) db = seedDb();
+  S.db = migrate(db);
+  applyTheme(S.db.prefs.theme || "light");
+  // 毛玻璃：默认开。用户可关以换取低端机流畅度 / 省电
+  document.documentElement.dataset.glass = S.db.prefs.glass === false ? "off" : "on";
+  const keep = S.db.prefs.lastPage && getPage(S.db.prefs.lastPage);
+  const first = keep ? S.db.prefs.lastPage : S.db.notebooks[0].sections[0].pages[0];
+  selectPage(first);
+  await saveNow();
+}
+
+/** 检测并修复重复 id（notebook / section / page）。
+ *  症状：点 A 分区的折叠箭头，B 分区跟着收起——因为两者 id 相同。 */
+function fixDuplicateIds(db) {
+  const seen = new Set();
+  let fixed = 0;
+  const uniq = (id, prefix) => {
+    let v = id;
+    while (!v || seen.has(v)) {
+      v = `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
+      fixed++;
+    }
+    seen.add(v);
+    return v;
+  };
+  db.notebooks ||= [];
+  for (const nb of db.notebooks) {
+    const before = nb.id;
+    nb.id = uniq(nb.id, "nb");
+    if (before != null && nb.id !== before) {
+      for (const p of Object.values(db.pages || {})) {
+        if (p.notebookId === before) p.notebookId = nb.id;
+      }
+    }
+    const walkSec = (secs) => {
+      for (const sec of secs || []) {
+        const oldId = sec.id;
+        const newId = uniq(sec.id, "sec");
+        if (newId !== oldId) {
+          sec.id = newId;
+          // 页面引用的 sectionId 需要跟着换
+          for (const pid of sec.pages || []) {
+            const p = db.pages?.[pid];
+            if (p && p.sectionId === oldId) p.sectionId = newId;
+          }
+          // 递归子分区的页面
+          const relink = (list) => {
+            for (const s2 of list || []) {
+              for (const pid of s2.pages || []) {
+                const p = db.pages?.[pid];
+                if (p && p.sectionId === oldId) p.sectionId = newId;
+              }
+              relink(s2.children);
+            }
+          };
+          relink(sec.children);
+        }
+        walkSec(sec.children);
+      }
+    };
+    walkSec(nb.sections);
+  }
+  // 页面 id 去重
+  const pages = db.pages || {};
+  const pageSeen = new Set();
+  for (const [pid, page] of Object.entries(pages)) {
+    if (pageSeen.has(pid)) continue;
+    pageSeen.add(pid);
+  }
+  if (fixed > 0) {
+    db.prefs ||= {};
+    db.prefs.idFixCount = (db.prefs.idFixCount || 0) + fixed;
+  }
+  return fixed;
+}
+
+/** 同一页面里出现 id 相同的多个块（历史拉取合并按 html 去重、把同名块追加成多份）。
+ *  症状：同一段内容在画布上显示两三个重叠的副本；按 id 删除时会把它们一起删光。
+ *  自愈：每个 id 只保留内容最完整的一份。 */
+function fixDuplicateBlocks(db) {
+  let fixed = 0;
+  const score = (b) => {
+    let n = String(b?.html ?? b?.text ?? b?.code ?? "").length;
+    for (const it of b?.items || []) n += String(it?.name ?? it?.text ?? "").length;
+    return n;
+  };
+  for (const p of Object.values(db.pages || {})) {
+    const blocks = p?.blocks;
+    if (!Array.isArray(blocks) || blocks.length < 2) continue;
+    const idx = new Map();
+    const out = [];
+    for (const b of blocks) {
+      const id = b && b.id;
+      if (!id) { out.push(b); continue; }
+      if (idx.has(id)) {
+        const i = idx.get(id);
+        if (score(b) > score(out[i])) out[i] = b;
+        fixed++;
+      } else {
+        idx.set(id, out.length);
+        out.push(b);
+      }
+    }
+    if (out.length !== blocks.length) p.blocks = out;
+  }
+  return fixed;
+}
+
+function migrate(db) {
+  db.version = db.version || 1;
+  // id 唯一性自愈：历史上出现过重复 id（导入/克隆所致），会让折叠等按 id 寻址的功能串台
+  fixDuplicateIds(db);
+  // 块 id 去重：拉取合并的历史 bug 会把同一个块（同 id）追加多份
+  const blkFix = fixDuplicateBlocks(db);
+  if (blkFix > 0) {
+    db.prefs ||= {};
+    db.prefs.blockDupFix = (db.prefs.blockDupFix || 0) + blkFix;
+  }
+  db.trashed ||= [];
+  db.prefs ||= { theme: "light", lastPage: null };
+  // 新页面的默认文字格式（只影响之后新建的块，已有块保持原样）
+  db.prefs.defaults ||= { fontFamily: "", fontSize: 14.5, lineHeight: 1.6, bold: false };
+  for (const nb of db.notebooks) {
+    nb.sections ||= [];
+    nb.color ||= "#1f7a6f";
+    const fix = (sec) => {
+      sec.pages ||= [];
+      sec.children ||= [];
+      for (const pid of sec.pages) {
+        const p = db.pages[pid];
+        if (p) {
+          p.blocks ||= [];
+          p.tags ||= [];
+          p.notebookId = nb.id;
+          p.sectionId = sec.id;
+        }
+      }
+      sec.children.forEach(fix);
+    };
+    nb.sections.forEach(fix);
+  }
+  // 一次性修复：文件类块改成 OneNote 式卡片（早先是 680×460 的大框，占满画布）
+  if (!db.prefs.fileCardFix) {
+    for (const p of Object.values(db.pages || {})) {
+      for (const b of p.blocks || []) {
+        if (b.type === "doc" || b.type === "file") {
+          if (!b.w || b.w > 220) b.w = 150;
+          if (!b.h || b.h > 200) b.h = 128;
+        }
+      }
+    }
+    db.prefs.fileCardFix = true;
+  }
+
+  // 一次性修复：早期版本按窗口宽度压窄过内容块，这里恢复各类型的默认宽度
+  if (!db.prefs.layoutFix) {
+    const DEF = { text: 700, todo: 560, table: 700, code: 560, chart: 520, doc: 700, ink: 620, image: 440, file: 460 };
+    for (const p of Object.values(db.pages)) {
+      for (const b of p.blocks || []) {
+        if (b.w && b.w < 420 && DEF[b.type]) b.w = DEF[b.type];
+      }
+    }
+    db.prefs.layoutFix = true;
+  }
+
+  // 页面层级（子页面/下级笔记本）：补齐 children / parentId，sec.pages 只保留顶层。
+  // 顶层顺序必须沿用原 sec.pages 的顺序，不能按对象遍历顺序重排。
+  for (const nb of db.notebooks) {
+    for (const sec of allSectionsOf(nb)) {
+      const allIds = Object.values(db.pages).filter((p) => p.sectionId === sec.id).map((p) => p.id);
+      const set = new Set(allIds);
+      for (const id of allIds) {
+        const p = db.pages[id];
+        p.children = (p.children || []).filter((cid) => set.has(cid) && cid !== id);
+        if (p.parentId && !set.has(p.parentId)) p.parentId = null;
+      }
+      const tops = [];
+      for (const id of sec.pages) {
+        const p = db.pages[id];
+        if (p && set.has(id) && (!p.parentId || !set.has(p.parentId))) tops.push(id);
+      }
+      for (const id of allIds) if (!tops.includes(id) && !db.pages[id].parentId) tops.push(id);
+      sec.pages = tops;
+      const seen = new Set();
+      const walk = (id) => {
+        if (seen.has(id)) return;
+        seen.add(id);
+        for (const cid of db.pages[id].children || []) {
+          if (!set.has(cid)) continue;
+          db.pages[cid].parentId = id;
+          walk(cid);
+        }
+      };
+      tops.forEach(walk);
+    }
+  }
+  return db;
+}
+
+/* ---------------- 数据访问 ---------------- */
+
+export const getPage = (id) => S.db.pages[id];
+export const currentPage = () => getPage(S.pageId);
+export const allNotebooks = () => S.db.notebooks;
+export const getNotebook = (id) => S.db.notebooks.find((n) => n.id === id);
+
+export function notebookOfSection(secId) {
+  for (const nb of S.db.notebooks) {
+    let hit = false;
+    walkSections(nb.sections, (x) => {
+      if (x.id === secId) hit = true;
+    });
+    if (hit) return nb;
+  }
+  return null;
+}
+function walkSections(list, cb) {
+  for (const s of list || []) {
+    cb(s);
+    if (s.children?.length) walkSections(s.children, cb);
+  }
+}
+
+export function getSection(id) {
+  for (const nb of S.db.notebooks) {
+    let found = null;
+    walkSections(nb.sections, (x) => {
+      if (x.id === id) found = x;
+    });
+    if (found) return found;
+  }
+  return null;
+}
+
+export function sectionPath(secId) {
+  const path = [];
+  for (const nb of S.db.notebooks) {
+    const dfs = (list, trail) => {
+      for (const s of list || []) {
+        if (s.id === secId) {
+          path.push(...trail, s);
+          return true;
+        }
+        if (s.children?.length && dfs(s.children, [...trail, s])) return true;
+      }
+      return false;
+    };
+    if (dfs(nb.sections, [])) return path;
+  }
+  return path;
+}
+export const currentSection = () => getSection(S.sectionId);
+export const currentNotebook = () => getNotebook(S.notebookId);
+
+export function sectionPages(secId) {
+  const sec = getSection(secId);
+  return (sec?.pages || []).map((id) => S.db.pages[id]).filter(Boolean);
+}
+
+export function allPages() {
+  const out = [];
+  for (const nb of S.db.notebooks) {
+    for (const sec of nb.sections) {
+      for (const pid of sec.pages) {
+        const p = S.db.pages[pid];
+        if (p) out.push({ ...p, _nb: nb, _sec: sec });
+      }
+    }
+  }
+  return out;
+}
+
+export function findPageByTitle(title) {
+  const t = title.trim().toLowerCase();
+  return allPages().find((p) => (p.title || "").trim().toLowerCase() === t);
+}
+
+/* ---------------- 选择 ---------------- */
+
+export function selectPage(pageId, opts = {}) {
+  const p = getPage(pageId);
+  if (!p) return;
+  S.pageId = pageId;
+  S.sectionId = p.sectionId;
+  S.notebookId = p.notebookId;
+  S.selBlock = null;
+  S.db.prefs.lastPage = pageId;
+  S.undo = [];
+  S.redo = [];
+  emit("page", { pageId, opts });
+  scheduleSave();
+}
+
+export function selectSection(secId) {
+  const sec = getSection(secId);
+  if (!sec) return;
+  S.sectionId = secId;
+  const nb = notebookOfSection(secId);
+  if (!nb) return;
+  S.notebookId = nb.id;
+  nb.collapsed = false;
+  S.sectionId = secId;
+  const firstPage = sec.pages[0];
+  if (firstPage && getPage(firstPage)) {
+    selectPage(firstPage);
+  } else {
+    // 空分区：明确清掉当前页，界面要显示"这里还没有页面"，而不是留着上一页
+    S.pageId = null;
+    emit("section", { secId });
+    emit("page");
+  }
+  emit("structure");
+}
+
+/* ---------------- 增删 ---------------- */
+
+const now = () => Date.now();
+
+/** 把笔记本移动到目标索引（拖拽排序用） */
+export function moveNotebook(nbId, toIndex) {
+  const list = S.db.notebooks;
+  const from = list.findIndex((n) => n.id === nbId);
+  if (from < 0) return;
+  const [nb] = list.splice(from, 1);
+  list.splice(Math.max(0, Math.min(toIndex, list.length)), 0, nb);
+  markDirty();
+  emit("structure");
+}
+
+/** 把分区拖到指定位置：before/after 作为目标兄弟，child 变成目标的子级 */
+export function moveSectionTo(secId, targetSecId, mode = "child") {
+  if (secId === targetSecId) return false;
+  const nbFrom = notebookOfSection(secId);
+  if (!nbFrom) return false;
+  const find = (list, id) => {
+    const i = list.findIndex((x) => x.id === id);
+    if (i >= 0) return { list, i, sec: list[i] };
+    for (const s of list) {
+      if (s.children?.length) { const r = find(s.children, id); if (r) return r; }
+    }
+    return null;
+  };
+  const from = find(nbFrom.sections, secId);
+  if (!from) return false;
+
+  // 目标可以在**别的笔记本**里（跨本拖动）
+  const nbTo = targetSecId ? notebookOfSection(targetSecId) : nbFrom;
+  const to = targetSecId ? (nbTo ? find(nbTo.sections, targetSecId) : null) : null;
+  if (targetSecId && !to) return false;
+  // 同本内不能把父级拖进自己的后代
+  if (to && nbTo === nbFrom && mode === "child" && find(from.sec.children || [], targetSecId)) return false;
+  // 同本内不能拖到自己前面/后面造成无效移动
+  if (to && nbTo === nbFrom && mode !== "child" && to.sec === from.sec) return false;
+
+  const [moved] = from.list.splice(from.i, 1);
+  const dest = targetSecId ? nbTo : nbFrom;
+
+  // 跨本时，分区下所有页面改挂到目标笔记本
+  if (dest !== nbFrom) {
+    const relink = (sec) => {
+      for (const pid of sec.pages || []) {
+        const pg = S.db.pages?.[pid];
+        if (pg) pg.notebookId = dest.id;
+      }
+      (sec.children || []).forEach(relink);
+    };
+    relink(moved);
+  }
+
+  if (!to) {
+    dest.sections.push(moved);
+  } else if (mode === "child") {
+    (to.sec.children ||= []).push(moved);
+    to.sec.collapsed = false;
+  } else {
+    const idx = to.list.indexOf(to.sec);
+    to.list.splice(mode === "before" ? idx : idx + 1, 0, moved);
+  }
+  markDirty();
+  emit("structure");
+  return true;
+}
+
+/** 分区在兄弟间移动（含跨父级） */
+export function moveSection(secId, delta) {
+  const nb = notebookOfSection(secId);
+  if (!nb) return;
+  const findList = (list) => {
+    const i = list.findIndex((x) => x.id === secId);
+    if (i >= 0) return { list, i };
+    for (const s of list) {
+      if (s.children?.length) {
+        const r = findList(s.children);
+        if (r) return r;
+      }
+    }
+    return null;
+  };
+  const hit = findList(nb.sections);
+  if (!hit) return;
+  const j = hit.i + delta;
+  if (j < 0 || j >= hit.list.length) return;
+  const [x] = hit.list.splice(hit.i, 1);
+  hit.list.splice(j, 0, x);
+  markDirty();
+  emit("structure");
+}
+
+/** 删除笔记本：整本进回收站（含所有页面），可整体恢复 */
+export function trashNotebook(nbId) {
+  const nb = S.db.notebooks.find((n) => n.id === nbId);
+  if (!nb) return null;
+  const pages = {};
+  for (const sec of allSectionsOf(nb)) {
+    for (const pid of sec.pages) {
+      const p = S.db.pages[pid];
+      if (p) { pages[pid] = p; delete S.db.pages[pid]; }
+    }
+  }
+  const entry = { kind: "notebook", notebook: JSON.parse(JSON.stringify(nb)), pages, at: now() };
+  S.db.trashed.unshift(entry);
+  S.db.notebooks = S.db.notebooks.filter((n) => n.id !== nbId);
+  markDirty();
+  emit("structure");
+  return entry;
+}
+
+/** 恢复整本笔记本 */
+export function restoreNotebook(index) {
+  const entry = S.db.trashed[index];
+  if (!entry || entry.kind !== "notebook") return null;
+  const nb = entry.notebook;
+  for (const [pid, p] of Object.entries(entry.pages || {})) S.db.pages[pid] = p;
+  S.db.notebooks.push(nb);
+  S.db.trashed.splice(index, 1);
+  markDirty();
+  emit("structure");
+  return nb;
+}
+
+export function createNotebook(name = "新笔记本", color = "#1f7a6f") {
+  const nb = { id: uid("nb"), name, color, collapsed: false, sections: [] };
+  S.db.notebooks.push(nb);
+  const sec = { id: uid("sec"), name: "新分区", pages: [] };
+  nb.sections.push(sec);
+  markDirty();
+  emit("structure");
+  return nb;
+}
+
+export function createSection(targetId, name = "新分区") {
+  const sec = { id: uid("sec"), name, pages: [], children: [] };
+  const parentSection = getSection(targetId);
+  if (parentSection) {
+    (parentSection.children ||= []).push(sec);
+    markDirty();
+    emit("structure");
+    return sec;
+  }
+  const nb = getNotebook(targetId);
+  if (!nb) return null;
+  nb.sections.push(sec);
+  markDirty();
+  emit("structure");
+  return sec;
+}
+
+export function allSectionsOf(nb) {
+  const out = [];
+  walkSections(nb.sections, (x) => out.push(x));
+  return out;
+}
+
+export function collectSectionPages(sec) {
+  const out = [...(sec.pages || [])];
+  for (const child of sec.children || []) out.push(...collectSectionPages(child));
+  return out;
+}
+
+export function removeSectionDeep(secId) {
+  const prune = (list) =>
+    list.filter((x) => {
+      if (x.id === secId) return false;
+      if (x.children?.length) x.children = prune(x.children);
+      return true;
+    });
+  for (const nb of S.db.notebooks) nb.sections = prune(nb.sections);
+}
+
+export function createPage(sectionId, data = {}) {
+  const sec = getSection(sectionId);
+  if (!sec) return null;
+  const page = {
+    id: uid("pg"),
+    title: data.title || "无标题页面",
+    tags: data.tags || [],
+    created: now(),
+    updated: now(),
+    blocks: data.blocks || [],
+    children: [],
+    parentId: data.parentId || null,
+    _v: 0,
+  };
+  S.db.pages[page.id] = page;
+  const nb = notebookOfSection(sectionId);
+  page.notebookId = nb ? nb.id : S.notebookId;
+  page.sectionId = sectionId;
+  const parent = page.parentId ? getPage(page.parentId) : null;
+  if (parent) {
+    parent.children ||= [];
+    parent.children.push(page.id);
+    if (data.top) {
+      parent.children.pop();
+      parent.children.unshift(page.id);
+    }
+  } else if (data.top) sec.pages.unshift(page.id);
+  else sec.pages.push(page.id);
+  markDirty();
+  emit("structure");
+  selectPage(page.id);
+  return page;
+}
+
+/** 页面所在的兄弟列表（顶层页面在 sec.pages，子页面在 parent.children） */
+export function pageSiblings(pageId) {
+  const p = getPage(pageId);
+  if (!p) return [];
+  if (p.parentId) {
+    const parent = getPage(p.parentId);
+    return parent?.children || [];
+  }
+  return getSection(p.sectionId)?.pages || [];
+}
+
+/** 拖动页面：before/after 做兄弟，child 变成目标的下级页面 */
+export function movePageTo(pageId, targetId, mode = "child") {
+  const page = getPage(pageId);
+  const target = getPage(targetId);
+  if (!page || !target || pageId === targetId) return false;
+  const inSubtree = (id, rootId) => {
+    if (id === rootId) return true;
+    const p = getPage(id);
+    return !!(p && (p.children || []).some((c) => inSubtree(c, rootId)));
+  };
+  if (mode === "child" && inSubtree(targetId, pageId)) return false;
+  const from = pageSiblings(pageId);
+  const fi = from.indexOf(pageId);
+  if (fi >= 0) from.splice(fi, 1);
+  if (mode === "child") {
+    target.children ||= [];
+    target.children.push(pageId);
+    page.parentId = target.id;
+  } else {
+    const list = pageSiblings(targetId);
+    const ti = list.indexOf(targetId);
+    list.splice(mode === "before" ? ti : ti + 1, 0, pageId);
+    page.parentId = target.parentId || null;
+  }
+  const syncSec = (id) => {
+    const p = getPage(id);
+    if (!p) return;
+    p.sectionId = target.sectionId;
+    (p.children || []).forEach(syncSec);
+  };
+  syncSec(pageId);
+  markDirty();
+  emit("structure");
+  return true;
+}
+
+export function deletePage(pageId, { toTrash = true } = {}) {
+  const page = getPage(pageId);
+  if (!page) return;
+  const sec = getSection(page.sectionId);
+  // 连同所有下级页面一起进最近删除
+  const collect = (id, out = []) => {
+    const p = S.db.pages[id];
+    if (!p) return out;
+    out.push(p);
+    for (const cid of p.children || []) collect(cid, out);
+    return out;
+  };
+  const all = collect(pageId);
+  if (sec) sec.pages = sec.pages.filter((id) => id !== pageId);
+  if (page.parentId) {
+    const parent = getPage(page.parentId);
+    if (parent) parent.children = (parent.children || []).filter((id) => id !== pageId);
+  }
+  for (const p of all) {
+    if (toTrash) {
+      p.deletedAt = now();
+      S.db.trashed.unshift({ page: p, at: now() });
+    }
+    delete S.db.pages[p.id];
+  }
+  let next = null;
+  if (sec) next = sec.pages[0] || null;
+  if (!next) {
+    const nb = notebookOfSection(page.sectionId);
+    const other = nb ? allSectionsOf(nb).find((s) => s.pages.length) : null;
+    next = other?.pages[0] || null;
+  }
+  markDirty();
+  emit("structure");
+  if (next) selectPage(next);
+  else {
+    const p = createPage(sectionId0() || ensureAnySection(), { title: "无标题页面" });
+    if (p) selectPage(p.id);
+  }
+}
+
+function sectionId0() {
+  return getSection(S.sectionId) ? S.sectionId : null;
+}
+function ensureAnySection() {
+  for (const nb of S.db.notebooks) if (nb.sections.length) return nb.sections[0].id;
+  const nb = createNotebook("我的笔记本");
+  return nb.sections[0].id;
+}
+
+export function restorePage(trashIdx) {
+  const entry = S.db.trashed[trashIdx];
+  if (!entry) return;
+  S.db.trashed.splice(trashIdx, 1);
+  const page = entry.page;
+  delete page.deletedAt;
+  S.db.pages[page.id] = page;
+  const sec = getSection(page.sectionId) || ensureSectionFor(page);
+  sec.pages.push(page.id);
+  markDirty();
+  emit("structure");
+  selectPage(page.id);
+}
+
+function ensureSectionFor(page) {
+  const nb = getNotebook(page.notebookId) || S.db.notebooks[0];
+  let sec = nb.sections.find((s) => s.id === page.sectionId);
+  if (!sec) {
+    sec = { id: page.sectionId || uid("sec"), name: "已恢复", pages: [] };
+    nb.sections.push(sec);
+  }
+  return sec;
+}
+
+export function duplicatePage(pageId) {
+  const p = getPage(pageId);
+  if (!p) return;
+  const copy = JSON.parse(JSON.stringify(p));
+  copy.id = uid("pg");
+  copy.title = `${p.title} 副本`;
+  copy.created = copy.updated = now();
+  S.db.pages[copy.id] = copy;
+  const sec = getSection(p.sectionId);
+  if (sec) {
+    const i = sec.pages.indexOf(pageId);
+    sec.pages.splice(i + 1, 0, copy.id);
+  }
+  markDirty();
+  emit("structure");
+  selectPage(copy.id);
+}
+
+/* ---------------- 保存 ---------------- */
+
+export function markDirty() {
+  S.dirty = true;
+  emit("dirty", true);
+  scheduleSave();
+}
+
+export const scheduleSave = debounce(() => saveNow(), 600);
+
+export async function saveNow() {
+  if (!S.db) return;
+  S.saving = true;
+  emit("saving", true);
+  const page = currentPage();
+  if (page) page.updated = now();
+  S.db.updatedAt = now();
+  try {
+    await api.saveDb(JSON.stringify(S.db));
+    S.dirty = false;
+    S.lastSaved = Date.now();
+    emit("saved", S.lastSaved);
+    if (page) maybeVersion(page);
+  } catch (e) {
+    emit("save-error", String(e));
+  } finally {
+    S.saving = false;
+  }
+}
+
+const versionAt = {};
+function maybeVersion(page) {
+  const last = versionAt[page.id] || 0;
+  if (Date.now() - last < 120000) return;
+  versionAt[page.id] = Date.now();
+  api.saveVersion(page.id, JSON.stringify(page)).catch(() => {});
+}
+
+export function touchPage(page = currentPage()) {
+  if (!page) return;
+  page.updated = now();
+  markDirty();
+}
+
+/* ---------------- 撤销 / 重做 ---------------- */
+
+export function pushUndo(page = currentPage(), label = "") {
+  if (!page) return;
+  const snap = JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags });
+  const top = S.undo[S.undo.length - 1];
+  if (top && top.pageId === page.id && top.snap === snap) return;
+  S.undo.push({ pageId: page.id, snap, label });
+  if (S.undo.length > 60) S.undo.shift();
+  S.redo.length = 0;
+  emit("undo-state");
+}
+
+export function undo() {
+  const item = S.undo.pop();
+  if (!item) return false;
+  const page = getPage(item.pageId);
+  if (!page) return false;
+  S.redo.push({ ...item, snap: JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags }) });
+  const snap = JSON.parse(item.snap);
+  page.title = snap.title;
+  page.blocks = snap.blocks;
+  page.tags = snap.tags;
+  page.updated = now();
+  markDirty();
+  emit("page", { pageId: page.id, keepZoom: true });
+  emit("undo-state");
+  return true;
+}
+
+export function redo() {
+  const item = S.redo.pop();
+  if (!item) return false;
+  const page = getPage(item.pageId);
+  if (!page) return false;
+  S.undo.push({ ...item, snap: JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags }) });
+  const snap = JSON.parse(item.snap);
+  page.title = snap.title;
+  page.blocks = snap.blocks;
+  page.tags = snap.tags;
+  page.updated = now();
+  markDirty();
+  emit("page", { pageId: page.id, keepZoom: true });
+  emit("undo-state");
+  return true;
+}
+
+/* ---------------- 主题（浅色 / 深色 / 自动跟随系统） ---------------- */
+
+const mql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+/** 把三档设置解析成实际生效的 light / dark */
+function resolveTheme(mode) {
+  if (mode === "auto") return mql && mql.matches ? "dark" : "light";
+  return mode === "dark" ? "dark" : "light";
+}
+
+export function applyTheme(mode) {
+  if (!mode || !["light", "dark", "auto"].includes(mode)) mode = "light";
+  const actual = resolveTheme(mode);
+  document.documentElement.dataset.theme = actual;
+  document.documentElement.dataset.themeMode = mode;
+  if (S.db) S.db.prefs.theme = mode;
+}
+
+/** 毛玻璃开关：写 data-glass，CSS 据此切换模糊 / 纯色 */
+export function applyGlass(on) {
+  const glass = on !== false;
+  document.documentElement.dataset.glass = glass ? "on" : "off";
+  if (S.db) S.db.prefs.glass = glass;
+}
+
+// 自动模式下跟随系统深浅切换（只监听一次）
+if (mql && !mql.__inkBound) {
+  mql.__inkBound = true;
+  const onChange = () => {
+    if (S.db && S.db.prefs.theme === "auto") applyTheme("auto");
+  };
+  if (mql.addEventListener) mql.addEventListener("change", onChange);
+  else if (mql.addListener) mql.addListener(onChange);
+}
+
+/* ---------------- 首次运行的示例内容 ---------------- */
+
+function seedDb() {
+  const nbId = uid("nb");
+  const secMeet = uid("sec");
+  const secProj = uid("sec");
+  const pgWelcome = uid("pg");
+  const pgMeeting = uid("pg");
+  const pgPlan = uid("pg");
+
+  const demoRows = [
+    ["季度", "铜火锅", "电碳两用锅", "配件", "合计"],
+    ["Q1", "128400", "86200", "23100", ""],
+    ["Q2", "156800", "104500", "28900", ""],
+    ["Q3", "142300", "121900", "31400", ""],
+    ["Q4", "189600", "148700", "39800", ""],
+    ["合计", "", "", "", ""],
+  ];
+  const demoFormulas = {
+    "1:4": "=SUM(B2:D2)",
+    "2:4": "=SUM(B3:D3)",
+    "3:4": "=SUM(B4:D4)",
+    "4:4": "=SUM(B5:D5)",
+    "5:1": "=SUM(B2:B5)",
+    "5:2": "=SUM(C2:C5)",
+    "5:3": "=SUM(D2:D5)",
+    "5:4": "=SUM(E2:E5)",
+  };
+
+  const pages = {};
+  pages[pgWelcome] = {
+    id: pgWelcome,
+    notebookId: nbId,
+    sectionId: secMeet,
+    title: "欢迎使用墨云笔记",
+    tags: ["入门", "重要"],
+    created: Date.now() - 86400000 * 3,
+    updated: Date.now() - 3600000,
+    blocks: [
+      {
+        id: uid("b"),
+        type: "text",
+        x: 0, y: 0, w: 700,
+        html:
+          "像纸一样自由，像文件夹一样有序。<br>这里是你的第一页：双击页面空白处即可写字，也可以从上方工具栏插入表格、图片、手写与待办。",
+        size: 17,
+      },
+      {
+        id: uid("b"),
+        type: "text",
+        x: 0, y: 106, w: 690,
+        html:
+          "<b>三步上手</b><br>1. 左侧新建笔记本 → 分区 → 页面；<br>2. 把 Excel 文件拖进页面，表格会直接渲染成可用预览；<br>3. Ctrl+F 全局搜索，连单元格里的文字也能搜到。",
+        size: 14.5,
+      },
+      {
+        id: uid("b"),
+        type: "todo",
+        x: 0, y: 236, w: 560,
+        items: [
+          { text: "拖一个 .xlsx 到页面，试试表格预览", done: false },
+          { text: "给页面打上 #重要 标签", done: false },
+          { text: "用 [[项目复盘]] 建立页面链接", done: false },
+        ],
+      },
+      {
+        id: uid("b"),
+        type: "table",
+        x: 0, y: 372, w: 700, h: 262,
+        name: "季度销售示例.xlsx",
+        mode: "embed",
+        source: { path: "", ext: "xlsx" },
+        sheets: [{ name: "销售", rows: demoRows, cols: 5 }],
+        active: 0,
+        density: "comfortable",
+        headerRow: true,
+        showRowNo: true,
+        formulas: demoFormulas,
+        truncated: false,
+      },
+      {
+        id: uid("b"),
+        type: "code",
+        x: 0, y: 660, w: 560,
+        lang: "快捷键",
+        code: "Ctrl + N   新建页面\nCtrl + T   插入本地表格\nCtrl + F   全局搜索\nCtrl + Shift + M   手写模式",
+      },
+    ],
+  };
+
+  pages[pgMeeting] = {
+    id: pgMeeting,
+    notebookId: nbId,
+    sectionId: secMeet,
+    title: "11 月经营例会",
+    tags: ["会议"],
+    created: Date.now() - 86400000 * 2,
+    updated: Date.now() - 7200000,
+    blocks: [
+      { id: uid("b"), type: "text", x: 0, y: 0, w: 700, html: "<b>时间</b>：11 月 28 日 10:00　<b>参与</b>：运营 / 客服 / 视觉", size: 14 },
+      {
+        id: uid("b"),
+        type: "todo",
+        x: 0, y: 52, w: 620,
+        items: [
+          { text: "主推三款锅的详情页换上新的场景图", done: true },
+          { text: "双店价格表统一，以副店数据为准", done: true },
+          { text: "48 小时内发货承诺写进详情首屏", done: false },
+          { text: "整理 12 月大促排期，提前锁定库存", done: false },
+        ],
+      },
+      { id: uid("b"), type: "text", x: 0, y: 216, w: 700, html: "<b>结论</b>：先把转化率拉起来，再谈投放。详情页的「锅体厚度 / 适用场景」需要一眼可见。", size: 14 },
+    ],
+  };
+
+  pages[pgPlan] = {
+    id: pgPlan,
+    notebookId: nbId,
+    sectionId: secProj,
+    title: "产品路线图",
+    tags: ["规划"],
+    created: Date.now() - 86400000,
+    updated: Date.now() - 1800000,
+    blocks: [
+      { id: uid("b"), type: "text", x: 0, y: 0, w: 700, html: "<b>Q4 目标</b>：把三款主推锅做成店铺搜索词的第一联想。", size: 15 },
+      {
+        id: uid("b"),
+        type: "todo",
+        x: 0, y: 62, w: 640,
+        items: [
+          { text: "黄铜一人一锅：主打「一人食也讲究」", done: false },
+          { text: "老北京紫铜加厚锅：主打「铜的厚度」", done: false },
+          { text: "插电电碳两用锅：主打「室内也能炭火感」", done: false },
+        ],
+      },
+    ],
+  };
+
+  return {
+    version: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    notebooks: [
+      {
+        id: nbId,
+        name: "工作笔记",
+        color: "#1f7a6f",
+        collapsed: false,
+        sections: [
+          { id: secMeet, name: "入门与会议", pages: [pgWelcome, pgMeeting] },
+          { id: secProj, name: "项目 A", pages: [pgPlan] },
+        ],
+      },
+    ],
+    pages,
+    trashed: [],
+    prefs: { theme: "light", lastPage: pgWelcome },
+  };
+}

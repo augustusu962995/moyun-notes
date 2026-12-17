@@ -1,0 +1,34 @@
+# 构建产物与依赖
+/src-tauri/target/
+/src-tauri/gen/
+node_modules/
+*.pdb
+*.rlib
+*.dll
+*.so
+*.dylib
+*.iml
+.gradle/
+.DS_Store
+Thumbs.db
+
+# 本地凭据（绝不入库）
+tools/.gitee_token
+tools/.github_token
+*.pem
+*.key
+*.keystore
+*.jks
+/src-tauri/gen/android/keystore.properties
+
+# 本地调试/临时产物
+chrome-cdp*/
+vidframes/
+httpd.log
+chrome.log
+cloud-*.json
+manifest-*.json
+*.tmp
+*.log
+.bak-*/
+tools/__pycache__/

@@ -1,0 +1,242 @@
+# -*- coding: utf-8 -*-
+"""发布新版到 Gitee：创建 release → 上传 exe 附件 → 更新 update/latest.json → 校验。
+
+用法：
+  python tools/release_gitee.py --version 1.3.3 --notes "说明" [--token xxx] [--skip-release]
+
+为什么这样发：
+  Gitee 的 raw 直链对脚本下载有反爬（403），而 **release 附件匿名可下且走 CDN**；
+  清单放在仓库 update/latest.json，客户端用 contents API（匿名可读）取回。
+  所以 latest.json 里的 url 永远指向 release 附件地址。
+  附件放在 inknote-dist 独立仓库：主库 1GB 附件配额已耗尽，清单仍在 inknote。
+"""
+import argparse, base64, hashlib, io, json, os, re, shutil, subprocess, sys, time
+import urllib.parse, urllib.request
+
+OWNER = "one1eno"
+REPO = "inknote"          # 清单仓库（客户端固定从这里读 update/latest.json）
+DIST_REPO = "inknote"  # 安装包与清单同放主库：旧版本已清理、1GB 配额已释放，2026-12-09 起合并回单仓库
+TAG_PREFIX = "v"
+KEEP_RELEASES = 1   # 每个仓库只保留最新 1 个版本，其余 release 全部删除（含附件）
+REPO_DIR = r"D:/inknote-release"
+EXE_SRC = r"D:/迅雷下载/墨云笔记.exe"
+APK_SRC = r"D:/迅雷下载/墨云笔记-安卓版.apk"
+API = "https://gitee.com/api/v5"
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def api(path, token, method="GET", data=None, files=None):
+    url = f"{API}{path}"
+    sep = "&" if "?" in url else "?"
+    if token:
+        url = f"{url}{sep}access_token={token}"
+    if method == "GET":
+        req = urllib.request.Request(url, headers={"User-Agent": "InkNote-Release/1.0"})
+    elif files is not None:
+        boundary = "----inknote" + str(int(time.time() * 1000))
+        body = io.BytesIO()
+        for k, v in (data or {}).items():
+            body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+        for field, (fname, content) in files.items():
+            body.write(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{fname}\"\r\n"
+                f"Content-Type: application/octet-stream\r\n\r\n".encode()
+            )
+            body.write(content)
+            body.write(b"\r\n")
+        body.write(f"--{boundary}--\r\n".encode())
+        req = urllib.request.Request(
+            url, data=body.getvalue(), method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": "InkNote-Release/1.0"},
+        )
+    else:
+        payload = dict(data or {})
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode(), method=method,
+            headers={"Content-Type": "application/json", "User-Agent": "InkNote-Release/1.0"},
+        )
+    with urllib.request.urlopen(req, timeout=120) as r:
+        txt = r.read().decode("utf-8", "replace")
+    try:
+        return json.loads(txt)
+    except Exception:
+        return {"raw": txt[:400]}
+
+
+def version_key(tag):
+    """把 v1.3.35 这样的 tag 转成可比较的数字元组，非数字段按 0 处理。"""
+    nums = re.findall(r"\d+", tag or "")
+    return tuple(int(n) for n in nums) if nums else (0,)
+
+
+def prune_releases(repo, token, keep=KEEP_RELEASES):
+    """只保留版本号最高的 keep 个 release，删除其余（自动连带删除附件）。
+    对清单仓库和分发仓库都生效；发布完成后自动调用。"""
+    try:
+        rels = api(f"/repos/{OWNER}/{repo}/releases?per_page=100", token)
+    except Exception as e:
+        print("⚠ 读取 release 列表失败，跳过清理：", str(e)[:160])
+        return
+    if not isinstance(rels, list):
+        print("⚠ release 列表格式异常，跳过清理")
+        return
+    ordered = sorted(rels, key=lambda r: version_key(r.get("tag_name")))
+    to_delete = ordered[:-keep] if len(ordered) > keep else []
+    if not to_delete:
+        print(f"✔ {repo}  release 数 {len(ordered)} ≤ {keep}，无需清理")
+        return
+    for r in to_delete:
+        tag, rid = r.get("tag_name"), r.get("id")
+        try:
+            api(f"/repos/{OWNER}/{repo}/releases/{rid}", token, "DELETE")
+            print(f"  🗑 已删除 {repo} {tag} (id={rid})")
+        except Exception as e:
+            print(f"  ⚠ 删除 {repo} {tag} 失败：{str(e)[:120]}")
+    print(f"✔ {repo} 已清理，保留最近 {keep} 个版本")
+
+
+def git(args, cwd=REPO_DIR):
+    r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("git", " ".join(args), "->", r.stderr.strip()[:300])
+    return r.returncode == 0
+
+
+def _files(version, exe_size, exe_sha):
+    files = {"windows": {
+        "url": f"https://gitee.com/{OWNER}/{DIST_REPO}/releases/download/v{version}/inknote-{version}.exe",
+        "size": exe_size, "sha256": exe_sha,
+    }}
+    if os.path.exists(APK_SRC):
+        files["android"] = {
+            "url": f"https://gitee.com/{OWNER}/{DIST_REPO}/releases/download/v{version}/inknote-{version}.apk",
+            "size": os.path.getsize(APK_SRC), "sha256": sha256_of(APK_SRC),
+        }
+    return files
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--notes", default="常规更新与问题修复")
+    ap.add_argument("--token", default=os.environ.get("GITEE_TOKEN", ""))
+    ap.add_argument("--skip-release", action="store_true", help="只更新清单，不建 release")
+    a = ap.parse_args()
+
+    token = a.token
+    if not token:
+        tf = r"D:/inknote/tools/.gitee_token"
+        if os.path.exists(tf):
+            token = io.open(tf, encoding="utf-8").read().strip()
+    if not token:
+        print("缺少令牌：用 --token 或写 tools/.gitee_token")
+        return 1
+    if not os.path.exists(EXE_SRC):
+        print("找不到 exe:", EXE_SRC)
+        return 1
+
+    tag = TAG_PREFIX + a.version
+    size = os.path.getsize(EXE_SRC)
+    digest = sha256_of(EXE_SRC)
+    print(f"exe {size/1048576:.1f} MB  sha256={digest[:16]}…")
+
+    attach_name = f"inknote-{a.version}.exe"
+    exe_url = f"https://gitee.com/{OWNER}/{DIST_REPO}/releases/download/{tag}/{attach_name}"
+    if not a.skip_release:
+        rel = api(f"/repos/{OWNER}/{DIST_REPO}/releases", token, "POST",
+                  {"tag_name": tag, "name": f"墨云笔记 {tag}", "body": a.notes, "target_commitish": "master"})
+        rid = rel.get("id")
+        if not rid:
+            print("创建 release 失败：", str(rel)[:300])
+            return 1
+        print("release id:", rid)
+        content = open(EXE_SRC, "rb").read()
+        up = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
+                 {"access_token": token}, {"file": (attach_name, content)})
+        if not up.get("browser_download_url"):
+            print("附件上传失败：", str(up)[:300])
+            return 1
+        print("附件:", up.get("browser_download_url"))
+
+        if os.path.exists(APK_SRC):
+            apk_name = f"inknote-{a.version}.apk"
+            apk = open(APK_SRC, "rb").read()
+            up2 = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
+                      {"access_token": token}, {"file": (apk_name, apk)})
+            if up2.get("browser_download_url"):
+                print("APK:", up2.get("browser_download_url"))
+            else:
+                print("APK 上传失败：", str(up2)[:200])
+
+    # 清单（客户端走 contents API 读这个文件）
+    os.makedirs(os.path.join(REPO_DIR, "update"), exist_ok=True)
+    files = _files(a.version, size, digest)
+    manifest = {
+        "version": a.version,
+        "notes": a.notes,
+        "publishedAt": int(time.time() * 1000),
+        "files": files,
+    }
+    io.open(os.path.join(REPO_DIR, "update", "latest.json"), "w", encoding="utf-8", newline="\n").write(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    )
+    git(["add", "-A"])
+    git(["commit", "-m", f"release {a.version}"])
+    if not git(["push", "origin", "master"]):
+        print("推送清单失败")
+        return 1
+    print("清单已推送 →", f"{OWNER}/{REPO}/update/latest.json")
+
+    # 只保留最新 1 个版本，释放附件配额（安装包与清单已合并到同一仓库）
+    if not a.skip_release:
+        prune_releases(REPO, token)
+
+    # 客户端内置兜底清单：即使 Gitee API 被限流，软件仍能发现新版本。
+    # 同步回写 ui/js/builtin-update.js 的 version/notes/size/sha256。
+    try:
+        builtin = r"D:/inknote/ui/js/builtin-update.js"
+        if os.path.exists(builtin):
+            src = io.open(builtin, encoding="utf-8").read()
+            src = re.sub(r'version:\s*"[^"]*"', f'version: "{a.version}"', src, count=1)
+            notes_js = json.dumps(a.notes, ensure_ascii=False)
+            src = re.sub(r'notes:\s*"[^"]*"', f'notes: {notes_js}', src, count=1)
+            src = re.sub(r'(windows:\s*\{[^}]*?url:\s*)"[^"]*"', rf'\g<1>"{files["windows"]["url"]}"', src, count=1, flags=re.S)
+            src = re.sub(r'(windows:\s*\{[^}]*?size:)\s*\d+', rf'\g<1> {size}', src, count=1, flags=re.S)
+            src = re.sub(r'(windows:\s*\{[^}]*?sha256:)\s*"[^"]*"', rf'\g<1> "{digest}"', src, count=1, flags=re.S)
+            if os.path.exists(APK_SRC):
+                asize = os.path.getsize(APK_SRC)
+                ash = sha256_of(APK_SRC)
+                src = re.sub(r'(android:\s*\{[^}]*?url:\s*)"[^"]*"', rf'\g<1>"{files["android"]["url"]}"', src, count=1, flags=re.S)
+                src = re.sub(r'(android:\s*\{[^}]*?size:)\s*\d+', rf'\g<1> {asize}', src, count=1, flags=re.S)
+                src = re.sub(r'(android:\s*\{[^}]*?sha256:)\s*"[^"]*"', rf'\g<1> "{ash}"', src, count=1, flags=re.S)
+            io.open(builtin, "w", encoding="utf-8", newline="\n").write(src)
+            print("✔ 内置兜底清单已同步")
+    except Exception as e:
+        print("⚠ 内置清单回写失败：", str(e)[:160])
+
+    # 校验：匿名读清单 + 匿名下载附件头
+    time.sleep(2)
+    chk = api(f"/repos/{OWNER}/{REPO}/contents/update/latest.json?ref=master".replace("&ref", "?ref"), "")
+    try:
+        m = json.loads(base64.b64decode(chk["content"]).decode())
+        print(f"✔ 匿名可读清单：v{m['version']}  {m['files']['windows']['url']}")
+    except Exception as e:
+        print("⚠ 清单回读失败（可能仓库未公开）：", str(chk)[:160], e)
+    try:
+        req = urllib.request.Request(exe_url, headers={"User-Agent": "InkNote-Release/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            print(f"✔ 附件可下载：{r.status}  {r.headers.get('Content-Length')} 字节")
+    except Exception as e:
+        print("⚠ 附件回读失败：", str(e)[:160])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,488 @@
+/* 云同步：腾讯云 COS / 坚果云 WebDAV —— 设置界面 + 保存后自动上传 + 定时拉取 */
+import { $, $$, esc, toast, uid, openModal, closeModal, fmtTime } from "./util.js";
+import { S, markDirty, on } from "./store.js";
+import * as api from "./api.js";
+import { checkForUpdate, currentVersion, openUpdateSourceModal } from "./update.js";
+
+let pushTimer = null;
+let pulling = false;
+/* 自动拉取防循环：10 秒内已经因拉取重载过一次、又需要拉取，说明状态在反复变化
+   （旧版 pull 返回空 hash → baseHash 填不上 → firstHashSync 每次启动都拉取→reload），
+   暂停自动拉取 60 秒，打断「无限刷新 + 刷新打断更新安装」的死循环。 */
+let autoPullPausedUntil = 0;
+const LAST_AUTO_PULL = "inknote.lastAutoPullAt";
+function canAutoPullNow() {
+  const now = Date.now();
+  if (now < autoPullPausedUntil) return false;
+  try {
+    const last = Number(sessionStorage.getItem(LAST_AUTO_PULL) || 0);
+    if (last && now - last < 10000) {
+      autoPullPausedUntil = now + 60000;
+      try { sessionStorage.setItem(LAST_AUTO_PULL, String(now)); } catch {}
+      return false;
+    }
+    sessionStorage.setItem(LAST_AUTO_PULL, String(now));
+  } catch {}
+  return true;
+}
+function resetAutoPullGuard() {
+  autoPullPausedUntil = 0;
+  try { sessionStorage.removeItem(LAST_AUTO_PULL); } catch {}
+}
+// 启动门闩：首次同步核对完成前，禁止保存触发的自动上传。
+// 防止开机瞬间任何保存动作（如切页更新 updated）抢在拉取前把本地旧数据推上云。
+// 用 sessionStorage 持久化：applyPull 会 reload，重载后仍需保持「已核对」状态，
+// 这样重载时的 saveNow → saved → pushSoon 才能把合并后的内容推上云。
+const BOOT_KEY = "inknote.bootPullDone";
+let bootPullDone = sessionStorage.getItem(BOOT_KEY) === "1";
+function openBootGate() {
+  bootPullDone = true;
+  try { sessionStorage.setItem(BOOT_KEY, "1"); } catch {}
+}
+
+function cfg() {
+  const p = S.db?.prefs;
+  if (!p) return null;
+  p.sync ||= {
+    enabled: false,
+    provider: "cos", // cos | webdav
+    // 腾讯云 COS
+    bucket: "",
+    region: "ap-guangzhou",
+    id: "",
+    key: "",
+    // 坚果云 / WebDAV
+    davUrl: "https://dav.jianguoyun.com/dav/",
+    davUser: "",
+    davKey: "",
+    rev: 0,
+    device: uid("dev"),
+    lastPush: 0,
+    // 上次成功同步后，云端主数据的内容指纹（Rust 用脱敏后的内容算 SHA256）。
+    // 跨设备一致可比，用作乐观锁基线：云端当前 hash 与它不符 = 别的设备改过云端。
+    baseHash: "",
+  };
+  const s = p.sync;
+  s.provider ||= "cos"; // 旧配置无 provider，按 COS 处理
+  s.davUrl ||= "https://dav.jianguoyun.com/dav/";
+  return s;
+}
+
+function isWebdav() {
+  return cfg()?.provider === "webdav";
+}
+
+function providerName() {
+  return isWebdav() ? "坚果云 WebDAV" : "腾讯云 COS";
+}
+
+function apiCfg() {
+  const s = cfg();
+  if (!s) return null;
+  if (s.provider === "webdav") {
+    const url = (s.davUrl || "").trim() || "https://dav.jianguoyun.com/dav/";
+    if (!url || !s.davUser || !s.davKey) return null;
+    return { url, user: s.davUser.trim(), key: s.davKey };
+  }
+  if (!s.bucket || !s.region || !s.id || !s.key) return null;
+  return { bucket: s.bucket, region: s.region, id: s.id, key: s.key };
+}
+
+/* 按当前 provider 分派到对应后端；两者返回结构完全一致 */
+function cloudTest(c) { return isWebdav() ? api.webdavTest(c) : api.cosTest(c); }
+function cloudCheck(c) { return isWebdav() ? api.webdavCheck(c) : api.cosCheck(c); }
+function cloudPush(dir, c, device, rev, since, baseHash) {
+  return isWebdav()
+    ? api.webdavPush(dir, c, device, rev, since, baseHash)
+    : api.cosPush(dir, c, device, rev, since, baseHash);
+}
+function cloudPull(dir, c, rev, assets, updatedAt) {
+  return isWebdav() ? api.webdavPull(dir, c, rev, assets, updatedAt) : api.cosPull(dir, c, rev, assets, updatedAt);
+}
+
+function needMsg() {
+  return isWebdav()
+    ? "请先填写 WebDAV 地址、账号和应用密码"
+    : "请先填写 Bucket、地域、SecretId 和 SecretKey";
+}
+
+/* 只落盘同步元数据（rev/lastPush），不发 saved 事件。
+   否则 saved → pushSoon → pushNow → markDirty 会形成每 4 秒一次的上传死循环。 */
+async function saveSyncMeta() {
+  try {
+    await api.saveDb(JSON.stringify(S.db));
+    S.lastSaved = Date.now();
+  } catch {}
+}
+
+/* 拉取后必须立刻刷新：Rust 已把云端数据写盘，但内存里的 S.db 还是旧的。
+   若此时 saveSyncMeta() 落盘或 markDirty() 触发保存，会把刚拉下来的数据覆盖掉。
+   这里直接读回磁盘上的新数据、保留本机同步配置（避免云端配置覆盖本机 device/rev），
+   写盘后立刻 reload，全程不碰内存中的 S.db。 */
+async function applyPull(rev, hash, text) {
+  const savedCfg = JSON.stringify(cfg());
+  // AI 接口配置（含 API Key）是本机私有、上云时被脱敏剔除，
+  // 拉取后必须从内存里的本机配置恢复，否则会被云端数据覆盖丢失。
+  const savedAi = S.db?.prefs?.ai ? JSON.stringify(S.db.prefs.ai) : null;
+  const raw = await api.loadDb();
+  const db = JSON.parse(raw);
+  const sc = JSON.parse(savedCfg);
+  sc.rev = rev;
+  // 记下云端当前内容指纹作为下次上传的乐观锁基线。
+  // 合并后的本地内容可能与云端不同，但基线必须对齐「云端当前是什么」，
+  // 这样下次上传前比对能识别这期间有没有别的设备改过云端。
+  if (hash) sc.baseHash = hash;
+  db.prefs ||= {};
+  db.prefs.sync = sc;
+  if (savedAi) db.prefs.ai = JSON.parse(savedAi);
+  await api.saveDb(JSON.stringify(db));
+  toast(text, "ok");
+  // 拉取已完成首次核对，开放上传门闩并持久化，供 reload 后把合并结果推上云
+  openBootGate();
+  // reload 不是冷启动：记住当前视图（手机端不动会让用户被甩回欢迎页），
+  // 并标记「重载后把合并结果推回云端」——否则合并出来修好的内容只留在本机，别的设备永远看不到。
+  try {
+    sessionStorage.setItem("inknote.resumeView", document.body.dataset.view || "");
+    sessionStorage.setItem("inknote.pushAfterPull", "1");
+  } catch {}
+  setTimeout(() => location.reload(), 120);
+}
+
+/* ---------- 保存后自动上传 ---------- */
+
+export function pushSoon() {
+  const s = cfg();
+  if (!s?.enabled || !apiCfg()) return;
+  // 首次启动核对未完成：先不上传，由 pullCheck 完成后补推。
+  // 否则开机时的保存会把本地数据抢先推上云，覆盖别的设备刚上传的内容。
+  if (!bootPullDone) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => pushNow().catch(() => {}), 3500);
+}
+
+export async function pushNow() {
+  const s = cfg();
+  const c = apiCfg();
+  if (!s.enabled || !c) return false;
+  try {
+    // 安全闸（内容哈希乐观锁）：云端当前内容指纹 != 本地上次同步的基线，
+    // 说明这期间别的设备改过云端——直接覆盖会丢对方数据，必须先合并拉取。
+    // 彻底弃用「remote.rev > 本地 rev」判断：rev 是每台设备各自 +1 的计数器，
+    // 两台设备数字不可比（公司的 rev 可能数值更高但内容更旧），正是覆盖的根因。
+    const remote = await cloudCheck(c);
+    const localLen = new Blob([JSON.stringify(S.db)]).size;
+    const contentBehind = remote?.dbBytes > 0 && localLen * 1.6 < remote.dbBytes;
+    const cloudChanged = !!(remote?.hash && s.baseHash && remote.hash !== s.baseHash);
+    if (cloudChanged) {
+      if (!canAutoPullNow()) {
+        setStatus("同步状态反复变化，已暂停自动拉取 60 秒；稍后手动点「立即下载」即可", true);
+        return false;
+      }
+      setStatus(`云端已被其它设备更新（指纹 ${remote.hash.slice(0, 10)}），正在合并后再上传…`);
+      try {
+        const r = await cloudPull(S.ws.dir, c, remote.rev, remote.assets || [], remote.updatedAt || 0);
+        await applyPull(r.rev, r.hash || remote.hash, "已合并云端新内容，正在重新上传…");
+        return true; // applyPull 会 reload，重载后的保存流程会再推合并后的数据
+      } catch (e) {
+        setStatus(`合并云端内容失败，已暂停上传以免覆盖：${e}`, true);
+        return false;
+      }
+    }
+    if (contentBehind) {
+      setStatus(`本地数据明显少于云端，拒绝覆盖；请先点「立即下载」拉取最新数据`, true);
+      return false;
+    }
+    if (!S.db?.notebooks?.length) {
+      setStatus("本地还没有笔记，请先点「立即下载」，不要上传空数据", true);
+      return false;
+    }
+    // 把基线传给 Rust 做服务端乐观锁：若上传前云端 hash 又变了，Rust 会拒绝覆盖。
+    const r = await cloudPush(S.ws.dir, c, s.device, s.rev || 0, s.lastPush || 0, s.baseHash || "");
+    s.rev = r.rev;
+    s.lastPush = Date.now();
+    s.baseHash = r.hash; // 推成功，基线前移到本次内容
+    await saveSyncMeta();
+    setStatus(`已上传 rev ${r.rev}`);
+    return true;
+  } catch (e) {
+    setStatus(`上传失败：${e}`, true);
+    return false;
+  }
+}
+
+/* ---------- 定时拉取 ---------- */
+
+async function pullCheck() {
+  const s = cfg();
+  const c = apiCfg();
+  if (!s?.enabled || !c || pulling) return;
+  try {
+    const m = await cloudCheck(c);
+    if (!m) {
+      // 云端还没有数据，无内容可核对——开放门闩让本机首次上传
+      openBootGate();
+      return;
+    }
+    // 内容指纹判定：云端 hash 与本地基线不同 = 云端内容变了（别的设备推的），
+    // 必须拉取合并。旧 manifest 没有 hash 时回退到「体积明显偏少」+ rev 判断。
+    let contentBehind = false;
+    if (m.dbBytes > 0) {
+      try {
+        const localLen = new Blob([await api.loadDb()]).size;
+        contentBehind = localLen * 1.6 < m.dbBytes;
+      } catch {}
+    }
+    // 首次升级：本机还没有 baseHash，但云端已有指纹 → 拉取一次合并，建立基线。
+    // 这样能补回本机缺失的云端页，且不会误覆盖（合并保两端内容）。
+    const firstHashSync = !!(m.hash && !s.baseHash);
+    const cloudChanged = !!(m.hash && s.baseHash && m.hash !== s.baseHash);
+    const legacyBehind = !m.hash && m.rev > (s.rev || 0); // 兼容旧 manifest
+    if (firstHashSync || cloudChanged || contentBehind || legacyBehind) {
+      if (m.device === s.device && !cloudChanged && !contentBehind && !firstHashSync) {
+        // 自己刚推的回声（旧 manifest 无指纹时用 device 兜底），只对齐版本号和基线
+        s.rev = m.rev;
+        if (m.hash) s.baseHash = m.hash;
+        await saveSyncMeta();
+        openBootGate();
+        return;
+      }
+      if (!canAutoPullNow()) {
+        // 刚因拉取重载过又判定要拉取：暂停自动刷新，避免无限刷新/弹窗并保住更新安装
+        toast("同步状态反复变化，已暂停自动拉取 60 秒；可在云同步设置里手动点「立即下载」", "err");
+        openBootGate();
+        return;
+      }
+      pulling = true;
+      try {
+        const r = await cloudPull(S.ws.dir, c, m.rev, m.assets || [], m.updatedAt || 0);
+        await applyPull(r.rev, r.hash || m.hash, `已从云端拉取新版本（rev ${r.rev}，${r.assets} 个新附件），正在刷新…`);
+      } catch (e) {
+        toast(`拉取失败：${e}`, "err");
+        openBootGate(); // 拉取失败也放行，避免永久卡住上传；上传仍有服务端乐观锁兜底
+      } finally {
+        pulling = false;
+      }
+    } else {
+      // 内容一致：静默对齐 rev / 基线（防止本地基线漂移）
+      if (m.hash && s.baseHash !== m.hash) {
+        s.baseHash = m.hash;
+        await saveSyncMeta();
+      } else if (m.rev !== (s.rev || 0)) {
+        s.rev = m.rev;
+        await saveSyncMeta();
+      }
+      openBootGate();
+    }
+  } catch {
+    openBootGate(); // 网络异常不永久阻塞上传
+  }
+}
+
+/* ---------- 设置界面 ---------- */
+
+function setStatus(text, bad = false) {
+  const el = $("#sync-status");
+  if (el) {
+    el.textContent = text;
+    el.style.color = bad ? "var(--md-error, #b3261e)" : "var(--md-on-surface-variant)";
+  }
+}
+
+export function openSyncModal() {
+  const s = cfg();
+  const webdav = s.provider === "webdav";
+  openModal({
+    title: "云同步设置",
+    wide: true,
+    body: `
+      <div class="sync-form">
+        <p class="sync-tip">多台设备配同一个云端即可互相同步：保存后约 3 秒自动上传，另一端每分钟自动拉取一次（也可以手动点）。密码只保存在本机笔记数据里，请勿分享。</p>
+        <div class="sync-provider-pick">
+          <span class="spp-label">同步方式</span>
+          <div class="spp-tabs">
+            <button type="button" class="spp-tab ${webdav ? "" : "is-on"}" data-provider="cos">腾讯云 COS</button>
+            <button type="button" class="spp-tab ${webdav ? "is-on" : ""}" data-provider="webdav">坚果云 WebDAV</button>
+          </div>
+        </div>
+        <div id="sync-fields-cos" ${webdav ? "hidden" : ""}>
+          <label>Bucket 名称（例如 my-notes-1250000000）<input id="sync-bucket" value="${esc(s.bucket)}" placeholder="bucket-125xxxxxx"></label>
+          <label>地域（Region）<input id="sync-region" value="${esc(s.region)}" placeholder="ap-guangzhou"></label>
+          <label>SecretId<input id="sync-id" value="${esc(s.id)}" placeholder="AKIDxxxxxxxx"></label>
+          <label>SecretKey<input id="sync-key" type="password" value="${esc(s.key)}" placeholder="请粘贴 SecretKey"></label>
+        </div>
+        <div id="sync-fields-webdav" ${webdav ? "" : "hidden"}>
+          <p class="sync-tip">坚果云请填 WebDAV 地址 https://dav.jianguoyun.com/dav/ ，账号为邮箱，密码需在坚果云网页端「安全选项 → 第三方应用」单独生成应用密码（不是登录密码）。其它标准 WebDAV 服务同样可用。</p>
+          <label>WebDAV 地址<input id="sync-dav-url" value="${esc(s.davUrl)}" placeholder="https://dav.jianguoyun.com/dav/"></label>
+          <label>账号（邮箱）<input id="sync-dav-user" value="${esc(s.davUser)}" placeholder="you@example.com"></label>
+          <label>应用密码<input id="sync-dav-key" type="password" value="${esc(s.davKey)}" placeholder="请粘贴应用密码"></label>
+        </div>
+        <div class="sync-row">
+          <button class="btn" data-k="test">测试连接</button>
+          <button class="btn" data-k="checkupd">检查更新</button>
+          <button class="btn" data-k="now">立即上传</button>
+          <button class="btn" data-k="pull">立即下载</button>
+          <label class="sync-enable"><input type="checkbox" id="sync-enabled" ${s.enabled ? "checked" : ""}> 开启自动同步</label>
+        </div>
+        <div id="sync-status"></div>
+        <div class="sync-compare" id="sync-compare">正在比对本地与云端…</div>
+        <p class="sync-tip">怎么判断哪边最新：同步比较的是<b>内容指纹</b>（对数据算的 SHA-256），不是设备时钟或版本号。云端指纹和自己上次同步记录的基线一致 = 云端没被别的设备改过；不一致 = 云端有别的设备的新改动，启动时会自动先下载并逐页合并（双方内容都保留），再上传合并结果。上传前也会再核对一次，防止旧数据覆盖云端新内容。</p>
+        <div class="sync-meta" id="sync-ver">正在获取版本…</div>
+        <div class="sync-meta">本地数据 rev ${s.rev || 0} · 设备 ${esc(s.device)} · ${s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传"}</div>
+      </div>`,
+    foot: `<button class="btn" data-k="cancel">关闭</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      currentVersion().then((v) => {
+        const el = body.querySelector("#sync-ver");
+        if (el) el.textContent = `墨云笔记 v${v}`;
+      });
+
+      let provider = webdav ? "webdav" : "cos";
+      function toggleFields() {
+        const w = provider === "webdav";
+        body.querySelector("#sync-fields-cos").hidden = w;
+        body.querySelector("#sync-fields-webdav").hidden = !w;
+        body.querySelectorAll(".spp-tab").forEach((t) => t.classList.toggle("is-on", t.dataset.provider === provider));
+      }
+      body.querySelectorAll(".spp-tab").forEach((t) => {
+        t.onclick = () => { provider = t.dataset.provider; toggleFields(); };
+      });
+      toggleFields();
+
+      /* 本地 vs 云端 谁最新：用内容指纹（SHA-256）比较，不看设备时钟。
+         - 云端 hash === 本地 baseHash：云端没被别的设备改过
+         - 不一致：云端有别的设备写入的新内容 → 先下载合并
+         - 本机 updatedAt 晚于 lastPush：本机有还没上传的修改 → 上传 */
+      async function refreshCompare() {
+        const box = body.querySelector("#sync-compare");
+        if (!box) return;
+        if (!apiCfg()) {
+          box.textContent = "填写并保存云同步配置后，这里会显示本地与云端哪边更新、该怎么同步。";
+          return;
+        }
+        box.textContent = "正在比对本机与云端的内容指纹…";
+        try {
+          const m = await cloudCheck(apiCfg());
+          if (!m) {
+            box.textContent = "云端还没有笔记数据：本机首次上传后即建立基准，其它设备登录后会自动下载。";
+            return;
+          }
+          const remoteNewer = !!(m.hash && s.baseHash && m.hash !== s.baseHash);
+          const noBase = !s.baseHash && !!m.hash;
+          const localUnsaved = (S.db?.updatedAt || 0) > (s.lastPush || 0) + 1500;
+          const localTime = fmtTime(S.db?.updatedAt || 0);
+          const cloudTime = fmtTime(m.updatedAt || 0);
+          let verdict, bad = false;
+          if (remoteNewer || noBase) {
+            verdict = "云端有别的设备写入的新内容 —— 先点「立即下载」合并（两端内容都会保留），合并结果会自动传回云端";
+          } else if (localUnsaved) {
+            verdict = "本机有尚未上传的修改 —— 点「立即上传」即可（上传前会再核对一次云端有没有被别人改动）";
+          } else {
+            verdict = "本机与云端内容一致，无需操作";
+          }
+          box.innerHTML =
+            `<div><b>本机</b>：最近修改 ${esc(localTime)} · ${localUnsaved ? "有未上传修改" : "已同步"} · 上次上传 ${s.lastPush ? esc(fmtTime(s.lastPush)) : "从未"}</div>` +
+            `<div><b>云端</b>：最近更新 ${esc(cloudTime)} · rev ${m.rev || 0} · 写入设备 ${esc(m.device || "未知")}</div>` +
+            `<div class="sc-verdict" style="color:${bad ? "var(--md-error,#b3261e)" : "var(--md-primary,#006a6a)"}"><b>判定</b>：${esc(verdict)}</div>`;
+        } catch (e) {
+          box.textContent = `比对失败：${e?.message || e}`;
+        }
+      }
+      refreshCompare();
+
+      body.querySelector('[data-k="checkupd"]').onclick = () => {
+        closeModal();
+        checkForUpdate(true); // 未配置更新源时会弹出设置
+      };
+      body.querySelector('[data-k="test"]').onclick = async () => {
+        saveForm(s);
+        if (!apiCfg()) {
+          setStatus(needMsg(), true);
+          return;
+        }
+        setStatus("正在测试…");
+        try {
+          const msg = await cloudTest(apiCfg() || {});
+          s.enabled = body.querySelector("#sync-enabled").checked;
+          await saveSyncMeta(); // 只存配置，不触发 saved → 自动上传
+          // 新设备常见困惑：连接成功但本地是空的。连接通过后直接把云端笔记拉下来。
+          let remote = null;
+          try { remote = await cloudCheck(apiCfg() || {}); } catch {}
+          if (remote && !S.db?.notebooks?.length && (remote.rev || 0) > (s.rev || 0)) {
+            resetAutoPullGuard();
+            setStatus("连接成功，正在下载云端笔记…");
+            const r = await cloudPull(S.ws.dir, apiCfg(), remote.rev, remote.assets || [], remote.updatedAt || 0);
+            await applyPull(r.rev, r.hash, `已下载云端笔记 rev ${r.rev}，正在刷新…`);
+          } else {
+            setStatus(msg + " ✔");
+            refreshCompare();
+          }
+        } catch (e) {
+          setStatus(String(e), true);
+        }
+      };
+      body.querySelector('[data-k="now"]').onclick = async () => {
+        saveForm(s);
+        if (!apiCfg()) {
+          setStatus("请先填写完整配置再上传", true);
+          return;
+        }
+        setStatus("正在上传…");
+        const ok = await pushNow();
+        if (ok) { toast(`已上传到${providerName()}`, "ok"); refreshCompare(); }
+      };
+      body.querySelector('[data-k="pull"]').onclick = async () => {
+        resetAutoPullGuard();
+        saveForm(s);
+        if (!apiCfg()) {
+          setStatus("请先填写完整配置再下载", true);
+          return;
+        }
+        setStatus("正在检查云端…");
+        try {
+          const m = await cloudCheck(apiCfg() || {});
+          if (!m) {
+            setStatus("云端还没有数据，先在别的设备上传");
+            return;
+          }
+          const r = await cloudPull(S.ws.dir, apiCfg(), m.rev, m.assets || [], m.updatedAt || 0);
+          await applyPull(r.rev, r.hash, `已拉取 rev ${r.rev}（${r.assets} 个新附件），正在刷新…`);
+        } catch (e) {
+          setStatus(String(e), true);
+        }
+      };
+      function saveForm(s2) {
+        s2.provider = provider;
+        s2.bucket = body.querySelector("#sync-bucket").value.trim();
+        s2.region = body.querySelector("#sync-region").value.trim() || "ap-guangzhou";
+        s2.id = body.querySelector("#sync-id").value.trim();
+        s2.key = body.querySelector("#sync-key").value.trim();
+        s2.davUrl = body.querySelector("#sync-dav-url").value.trim() || "https://dav.jianguoyun.com/dav/";
+        s2.davUser = body.querySelector("#sync-dav-user").value.trim();
+        s2.davKey = body.querySelector("#sync-dav-key").value.trim();
+        s2.enabled = body.querySelector("#sync-enabled").checked;
+        saveSyncMeta(); // 配置变更静默落盘，避免“测试连接”就触发上传
+      }
+    },
+  });
+}
+
+export function initSync() {
+  cfg(); // 初始化默认值
+  on("saved", () => pushSoon());
+  setInterval(pullCheck, 60000);
+  // 拉取合并后 reload 回来：把合并结果（例如本机修好的格式）推回云端一次。
+  try {
+    if (sessionStorage.getItem("inknote.pushAfterPull") === "1") {
+      sessionStorage.removeItem("inknote.pushAfterPull");
+      setTimeout(() => { pushNow().catch(() => {}); }, 900);
+    }
+  } catch {}
+  // 启动后尽快核对云端（1.2 秒），明显早于保存触发的 3.5 秒上传。
+  // 门闩 bootPullDone 保证在核对完成前，任何 saved 都不会触发上传抢跑。
+  // 若本地正在表格迁移/推送（S.migrating），推迟到迁移完成后再核对。
+  setTimeout(() => {
+    if (S.migrating) { setTimeout(pullCheck, 4000); return; }
+    pullCheck();
+  }, 1200);
+}

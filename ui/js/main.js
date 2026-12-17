@@ -1,0 +1,1478 @@
+/* 应用入口：工具栏、搜索、模板、导入导出、快捷键、拖放 */
+
+// 平台标记：Android 统一用内嵌思源黑体，避免系统字体回退造成中英混排错乱
+document.documentElement.dataset.platform = /android/i.test(navigator.userAgent) ? "android" : "desktop";
+
+import {
+  S, init, allPages, currentPage, currentSection, createPage, selectPage, saveNow,
+  markDirty, undo, redo, pushUndo, on, touchPage, getSection, applyTheme, restorePage, restoreNotebook,
+} from "./store.js";
+import * as api from "./api.js";
+import * as ui from "./ui.js";
+import * as B from "./blocks.js";
+import * as T from "./table.js";
+import { makeGrid } from "./grid.js";
+import { initShell, syncTitle } from "./shell.js";
+import { initFormatBar } from "./format.js";
+import * as Ink from "./ink.js";
+import { initSync, openSyncModal, pushNow } from "./sync.js";
+import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
+import { openSettings } from "./settings.js";
+import { openAiMedia } from "./ai-media.js";
+import { initLang, tr, applyLangToDom } from "./i18n.js";
+import { TEMPLATES } from "./templates.js";
+import { pageToMarkdown, pageToHtml, notebookToHtml } from "./exporters.js";
+import {
+  $, $$, icon, esc, toast, openModal, closeModal, confirmModal, promptModal, showMenu, debounce, fmtTime, fmtSize, stripHtml,
+} from "./util.js";
+
+/* ================= 启动 ================= */
+
+(async function boot() {
+  await init();
+  initLang();
+  applyLangToDom();
+  // 状态栏常驻显示版本，避免不知道自己用的是哪一版
+  try {
+    const v = await currentVersion();
+    const el = $("#st-version");
+    if (el) el.textContent = `v${v}`;
+  } catch {}
+  ui.bindSidebar();
+  ui.bindPageList();
+  ui.bindPanel();
+  B.bindCanvas();
+  bindToolbar();
+  bindMenuBar();
+  B.initPinchZoom();        // 触摸屏双指缩放
+  $("#canvas-scroll")?.addEventListener("wheel", () => {}, { passive: true });
+  bindSearch();
+  bindKeys();
+  bindDrop();
+  bindPaste();
+  bindStatus();
+  ui.renderAll();
+  B.growSheet();
+  // 表格显示格式升级必须在启动拉取前完成并落盘推送，否则会被云端旧数据 reload 覆盖。
+  S.migrating = true;
+  try {
+    const upgraded = await migrateOldTables();
+    if (upgraded) {
+      await saveNow();                    // 先把修复落盘
+      if (S.db?.prefs?.sync?.enabled) {
+        try { await pushNow(); } catch {}  // 立即推上云，避免 pull 拉到旧版
+      }
+    }
+  } finally {
+    S.migrating = false;
+  }
+  const firstPage = currentPage();
+  document.title = firstPage ? `${firstPage.title} · 墨云笔记` : "墨云笔记 InkNote";
+  $("#btn-theme").onclick = toggleTheme;
+  $("#btn-ws").onclick = () => {
+    api.revealPath(S.ws.dir);
+    toast("已打开工作区目录");
+  };
+  $$("[data-rail]").forEach((btn) => {
+    btn.onclick = () => {
+      const k = btn.dataset.rail;
+      if (k === "search") openSearch();
+      else if (k === "templates") openTemplates();
+      else if (k === "trash") openTrash();
+    };
+  });
+  initFormatBar((id) => {
+    const page = currentPage();
+    return page?.blocks?.find((b) => b.id === id);
+  });
+  // 版本号显示在菜单栏左上角 + 更新按钮提示
+  currentVersion().then((v) => {
+    const el = $("#mbar-ver");
+    if (el) el.textContent = v ? `v${v}` : "";
+    const btn = $("#update-btn");
+    if (btn && v) btn.title = `更多（文件 / 同步 / 更新）· 当前 v${v}`;
+  });
+  initSync();
+  initUpdater();
+  initShell();
+  window.addEventListener("resize", () => {
+    B.growSheet();
+    B.applyZoom(S.zoom);
+    syncTitle();
+  });
+  window.addEventListener("beforeunload", () => {
+    if (S.dirty) api.saveDb(JSON.stringify(S.db));
+  });
+})();
+
+/* ================= 状态联动 ================= */
+
+function bindStatus() {
+  on("page", (d) => {
+    const p = currentPage();
+    const mbp = $("#mbar-page");
+    if (mbp) mbp.textContent = p ? p.title || "无标题页面" : "";
+    document.title = p ? `${p.title || "无标题页面"} · 墨云笔记` : "墨云笔记 InkNote";
+    syncTitle();
+    ui.renderSidebar();
+    ui.renderPageList();
+    B.renderCanvas();
+    ui.renderPanel();
+    B.growSheet();
+    if (!d?.opts?.keepZoom) $("#canvas-scroll").scrollTop = 0;
+  });
+  on("structure", () => {
+    ui.renderSidebar();
+    ui.renderPageList();
+  });
+  on("dirty", () => setSave("正在记录…", true));
+  on("saving", (v) => v && setSave("保存中…", true));
+  on("saved", (ts) => setSave(`已保存 ${new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`));
+  on("save-error", (e) => { setSave("保存失败", true); toast(`保存失败：${e}`, "err"); });
+  on("open-link", async (name) => {
+    const target = allPages().find((p) => p.title === name);
+    if (target) return selectPage(target.id);
+    const ok = await confirmModal("页面不存在", `还没有名为「${esc(name)}」的页面，是否立即创建？`, "创建页面");
+    if (ok) {
+      const p = createPage(S.sectionId, { title: name, top: true });
+      ui.renderAll();
+      selectPage(p.id);
+    }
+  });
+  on("table-export", ({ block, kind }) => T.exportTable(block, kind));
+  on("table-rebind", (block) => {
+    B.deleteBlock(block.id);
+    insertTableFlow();
+  });
+}
+
+function setSave(text, pending = false) {
+  const el = $("#save-state");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = pending ? "var(--gold)" : "";
+}
+
+function toggleTheme() {
+  // 顶栏按钮在浅色→深色→自动之间循环
+  const order = ["light", "dark", "auto"];
+  const cur = S.db.prefs.theme || "light";
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  applyTheme(next);
+  markDirty();
+  $("#btn-theme").innerHTML = icon(next === "dark" ? "sun" : "moon");
+  toast(tr("主题") + ": " + tr(next === "light" ? "浅色" : next === "dark" ? "深色" : "自动（跟随系统）"), "");
+}
+
+/* ================= 默认文字格式 ================= */
+
+function openFormatModal() {
+  const d = S.db.prefs.defaults || (S.db.prefs.defaults = { fontFamily: "", fontSize: 14.5, lineHeight: 1.6, bold: false });
+  const fonts = [
+    ["", "系统默认"],
+    ["Segoe UI", "Segoe UI"],
+    ["Microsoft YaHei UI", "微软雅黑"],
+    ["DengXian", "等线"],
+    ["SimSun", "宋体"],
+    ["Consolas", "Consolas（等宽）"],
+  ];
+  const fontOpts = fonts.map(([v, n]) => `<option value="${esc(v)}" ${d.fontFamily === v ? "selected" : ""}>${esc(n)}</option>`).join("");
+  const lineOpts = [1.3, 1.5, 1.6, 1.8, 2].map((v) => `<option value="${v}" ${Number(d.lineHeight || 1.6) === v ? "selected" : ""}>${v}</option>`).join("");
+  openModal({
+    title: "默认文字格式",
+    body: `<div class="fmt-defaults">
+      <p class="sync-tip">只影响之后新建的文字块和在线表格单元格；已经写好的内容不会被改动。</p>
+      <label>字体<select id="df-font" class="btn">${fontOpts}</select></label>
+      <label>字号（px）<input id="df-size" class="btn" type="number" min="10" max="28" step="0.5" value="${Number(d.fontSize) || 14.5}"></label>
+      <label>行距<select id="df-line" class="btn">${lineOpts}</select></label>
+      <label class="df-check"><input id="df-bold" type="checkbox" ${d.bold ? "checked" : ""}> 默认加粗</label>
+      <div id="df-preview" class="df-preview">这是默认格式的预览：墨云笔记 · 示例文字 123</div>
+    </div>`,
+    foot: `<button class="btn" data-k="cancel">取消</button><button class="btn primary" data-k="ok">保存为默认</button>`,
+    onMount: (body, foot) => {
+      const font = body.querySelector("#df-font"), size = body.querySelector("#df-size");
+      const line = body.querySelector("#df-line"), bold = body.querySelector("#df-bold");
+      const preview = body.querySelector("#df-preview");
+      const applyPreview = () => {
+        preview.style.fontFamily = font.value ? `"${font.value}",sans-serif` : "inherit";
+        preview.style.fontSize = `${Math.max(10, Math.min(28, Number(size.value) || 14.5))}px`;
+        preview.style.lineHeight = line.value;
+        preview.style.fontWeight = bold.checked ? "600" : "400";
+      };
+      [font, size, line, bold].forEach((el) => el.addEventListener("input", applyPreview));
+      applyPreview();
+      foot.querySelector('[data-k="cancel"]').onclick = closeModal;
+      foot.querySelector('[data-k="ok"]').onclick = () => {
+        S.db.prefs.defaults = {
+          fontFamily: font.value,
+          fontSize: Math.max(10, Math.min(28, Number(size.value) || 14.5)),
+          lineHeight: Number(line.value) || 1.6,
+          bold: bold.checked,
+        };
+        markDirty();
+        B.renderCanvas();
+        closeModal();
+        toast("已保存，之后新建的文字会使用这个格式", "ok");
+      };
+    },
+  });
+}
+
+/* ================= 工具栏 ================= */
+
+/** 新增手写块：写入当前笔型/颜色/粗细作为块级初始值（逐笔仍可覆盖） */
+function addInkBlock(pos = {}, opts = {}) {
+  const st = Ink.penState();
+  return B.addBlock("ink", pos, { strokes: [], color: st.color, width: st.width, ...opts });
+}
+
+function bindToolbar() {
+  $("#toolbar").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const map = {
+      text: () => B.addBlock("text", {}, { focus: true, html: "" }),
+      todo: () => B.addBlock("todo", {}, { items: [{ text: "", done: false }], focus: false }),
+      table: (btn) => openTablePicker(btn),
+      image: insertImageFlow,
+      file: insertFileFlow,
+      combo: () => B.addBlock("combo", {}, { html: "", items: [], focus: true }),
+      ink: () => {
+        addInkBlock({}, { focus: false });
+        setTimeout(() => focusInk(), 30);
+      },
+      code: () => B.addBlock("code", {}, { code: "", lang: "代码" }),
+      undo: () => { if (!undo()) toast("没有可撤销的操作"); },
+      redo: () => { if (!redo()) toast("没有可重做的操作"); },
+      search: openSearch,
+      template: openTemplates,
+      import: importMenu,
+      export: exportMenu,
+      checkupd: updateButtonClick,
+      sync: openSyncModal,
+      print: () => window.print(),
+      // 更多：文件/应用级操作的溢出菜单。工具栏只保留编辑上下文操作，
+      // 这些低频全局功能收进来，点一下即弹菜单，功能不消失。
+      more: (btn) => {
+        const r = btn.getBoundingClientRect();
+        const hasUpdate = !!document.querySelector("#update-btn.has-update");
+        showMenu(r.right - 210, r.bottom + 6, [
+          { label: "模板库", icon: "template", run: openTemplates },
+          { label: "最近删除", icon: "trash", run: openTrash },
+          "-",
+          { label: "导入…", icon: "import", run: importMenu },
+          { label: "导出…", icon: "export", run: exportMenu },
+          { label: "打印…", icon: "printer", run: () => window.print() },
+          "-",
+          { label: "AI 识别（语音 / 截图）", icon: "sticky", run: () => openAiMedia("vision") },
+          { label: "云同步设置", icon: "cloud", run: openSyncModal },
+          { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
+        ]);
+      },
+      "zoom-in": () => B.applyZoom(S.zoom * 1.12),
+      "zoom-out": () => B.applyZoom(S.zoom / 1.12),
+      "zoom-reset": () => { B.applyZoom(1); fitWidth(); },
+      panel: () => ui.togglePanel(),
+    };
+    map[act]?.(btn);
+  });
+}
+
+/* ================= 顶部菜单栏 ================= */
+
+function bindMenuBar() {
+  const bar = $("#mbar");
+  if (!bar) return;
+  bar.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-menu]");
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const menus = {
+      file: [
+        { label: "新建笔记本", icon: "plus", run: () => ui.addNotebookFlow?.() },
+        { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
+        { label: "导入…", icon: "import", run: importMenu },
+        { label: "导出…", icon: "export", run: exportMenu },
+        "-",
+        { label: "设置…", icon: "grid", run: openSettings },
+        { label: "显示/隐藏笔记本", icon: "eyeoff", run: () => ui.openNotebookVisibility() },
+        { label: "默认文字格式…", icon: "text", run: openFormatModal },
+        { label: "启动页与默认位置…", icon: "grid", run: () => ui.openLaunchModal() },
+        { label: "云同步设置", icon: "cloud", run: openSyncModal },
+        { label: "软件更新设置…", icon: "refresh", run: () => openUpdateSourceModal() },
+      ],
+      home: [
+        { label: "新建页面", icon: "plus", run: () => { ui.createPageFlow?.(); } },
+        { label: "插入文本", icon: "text", run: () => B.addBlock("text", {}, { focus: true, html: "" }) },
+        "-",
+        { label: "撤销 (Ctrl+Z)", icon: "undo", run: () => undo() },
+        { label: "重做 (Ctrl+Y)", icon: "redo", run: () => redo() },
+      ],
+      insert: [
+        { label: "文本", icon: "text", run: () => B.addBlock("text", {}, { focus: true, html: "" }) },
+        { label: "待办清单", icon: "todo", run: () => B.addBlock("todo", {}, { items: [{ text: "", done: false }] }) },
+        { label: "表格（选择行列）", icon: "table", run: () => openTablePicker(document.querySelector('[data-act="table"]')) },
+        { label: "导入本地表格…", icon: "import", run: insertTableFlow },
+        { label: "图片", icon: "image", run: insertImageFlow },
+        { label: "附件", icon: "file", run: insertFileFlow },
+        { label: "图文块（文字 + 附件）", icon: "sticky", run: () => B.addBlock("combo", {}, { html: "", items: [], focus: true }) },
+        { label: "手写", icon: "pen", run: () => addInkBlock() },
+        { label: "代码块", icon: "code", run: () => B.addBlock("code", {}, { code: "", lang: "代码" }) },
+      ],
+      draw: [
+        { label: "新增手写区域", icon: "pen", run: () => addInkBlock() },
+      ],
+      history: [
+        { label: "最近删除（页面/笔记本）", icon: "trash", run: openTrash },
+        { label: "页面历史版本", icon: "history", run: () => ui.togglePanel() },
+      ],
+      view: [
+        { label: "显示的笔记本…", icon: "eyeoff", run: () => ui.openNotebookVisibility() },
+        { label: "设置…", icon: "grid", run: openSettings },
+        { label: "切换主题", icon: "moon", run: toggleTheme },
+        { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
+        "-",
+        { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
+      ],
+      help: [
+        { label: "检查更新", icon: "cloud", run: () => checkForUpdate(true) },
+        { label: "快捷键", icon: "text", run: showShortcuts },
+        { label: "关于墨云笔记", icon: "page", run: showAbout },
+      ],
+    };
+    showMenu(r.left, r.bottom + 2, menus[btn.dataset.menu] || []);
+  });
+}
+
+function showShortcuts() {
+  openModal({
+    title: "快捷键",
+    body: `<div style="font-size:13px;line-height:2">
+      Ctrl+T 插入本地表格 · Ctrl+F 全局搜索 · Ctrl+Z/Y 撤销/重做<br>
+      Ctrl+B/I/U 加粗/斜体/下划线 · Ctrl+S 立即保存<br>
+      空格+拖拽 平移画布 · Ctrl+滚轮 缩放
+    </div>`,
+    foot: `<button class="btn" data-k="ok">知道了</button>`,
+    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+  });
+}
+
+async function showAbout() {
+  const v = await api.appVersion().catch(() => "");
+  openModal({
+    title: "关于墨云笔记",
+    body: `<div style="font-size:13px;line-height:1.9">
+      墨云笔记 InkNote v${v}<br>
+      本地优先的自由画布笔记：笔记本 / 分区 / 页面，表格与 Word 预览，腾讯云同步。<br>
+      <span style="color:var(--muted);font-size:12px">数据目录：${esc(S.ws?.dir || "")}</span>
+    </div>`,
+    foot: `<button class="btn" data-k="ok">关闭</button>`,
+    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+  });
+}
+
+function fitWidth() {
+  const scroll = $("#canvas-scroll");
+  const sheet = $("#sheet");
+  const avail = scroll.clientWidth - 60;
+  const z = Math.min(1.1, Math.max(0.6, avail / sheet.offsetWidth));
+  B.applyZoom(z);
+}
+
+function focusInk() {
+  const el = document.querySelector(".block.is-active canvas");
+  el?.focus();
+}
+
+/* ---------------- 插入：表格 ---------------- */
+
+function importError(message, fileName = "") {
+  openModal({
+    title: "这个表格没能读出来",
+    body: `<div style="font-size:13px;line-height:1.85">
+      <p style="margin:0 0 10px">${fileName ? `文件：<b>${esc(fileName)}</b><br>` : ""}错误信息：<span style="color:var(--danger)">${esc(message)}</span></p>
+      <p style="margin:0 0 6px"><b>可以这样处理：</b></p>
+      <ul style="margin:0;padding-left:20px;color:var(--ink-2)">
+        <li>文件被加密或设置了打开密码 → 先在 Excel 里去掉密码另存</li>
+        <li>文件正在被 Excel 占用 → 关闭 Excel 再试</li>
+        <li>老版 <code>.xls</code> → 在 Excel 里「另存为 .xlsx」，还能保留底色与合并</li>
+        <li>文件很大（几万行）→ 只会载入前 3000 行 × 120 列</li>
+      </ul>
+    </div>`,
+    foot: `<button class="btn" data-k="ok">知道了</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="ok"]').onclick = () => closeModal();
+    },
+  });
+}
+
+/* ================= 插入在线表格 ================= */
+
+function insertGrid(rows, cols) {
+  // 宽度跟纸张可用宽度走，像 OneNote 那样一插就铺满版心
+  const avail = document.querySelector("#blocks")?.clientWidth || 640;
+  const w = Math.max(460, Math.min(880, Math.round(avail - 4)));
+  const b = B.addBlock("grid", { w }, makeGrid(rows, cols));
+  if (!b) return;
+  toast(`已插入 ${rows} × ${cols} 表格，可直接输入`, "ok");
+  setTimeout(() => {
+    B.growSheet();
+    const el = document.querySelector(`.block[data-id="${b.id}"]`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const td = el?.querySelector('td[data-r="0"][data-c="0"]');
+    td?.focus({ preventScroll: true });
+  }, 60);
+}
+
+function openTablePicker(anchor) {
+  document.querySelector(".table-picker")?.remove();
+  const ROWS = 8, COLS = 8;
+  const pop = document.createElement("div");
+  pop.className = "table-picker";
+  const cells = Array.from({ length: ROWS * COLS }, (_, i) => {
+    const r = Math.floor(i / COLS) + 1, c = (i % COLS) + 1;
+    return `<div class="tp-cell" data-r="${r}" data-c="${c}"></div>`;
+  }).join("");
+  pop.innerHTML = `
+    <div class="tp-title">插入表格</div>
+    <div class="tp-grid">${cells}</div>
+    <div class="tp-label">选择行列数</div>
+    <div class="tp-foot">
+      <div class="tp-item" data-t="custom">${icon("plus")}<span>自定义行列…</span></div>
+      <div class="tp-item" data-t="import">${icon("table")}<span>导入 Excel / CSV 文件…</span></div>
+    </div>`;
+  document.body.appendChild(pop);
+
+  const label = pop.querySelector(".tp-label");
+  const cellEls = [...pop.querySelectorAll(".tp-cell")];
+  let cur = { r: 0, c: 0 };
+  const paint = (r, c) => {
+    cur = { r, c };
+    cellEls.forEach((el) => el.classList.toggle("on", +el.dataset.r <= r && +el.dataset.c <= c));
+    label.textContent = r && c ? `${r} × ${c} 表格` : "选择行列数";
+  };
+
+  const box = anchor?.getBoundingClientRect();
+  const hasAnchor = !!box && box.width > 0;
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  let left = hasAnchor ? box.left + box.width / 2 - w / 2 : (innerWidth - w) / 2;
+  let top = hasAnchor ? box.bottom + 6 : 120;
+  left = Math.max(8, Math.min(left, innerWidth - w - 8));
+  if (top + h > innerHeight - 8) top = Math.max(8, (hasAnchor ? box.top : 120) - h - 6);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  const close = () => {
+    pop.remove();
+    document.removeEventListener("pointerdown", outside, true);
+    document.removeEventListener("keydown", esc, true);
+  };
+  const outside = (ev) => { if (!pop.contains(ev.target)) close(); };
+  const esc = (ev) => { if (ev.key === "Escape") close(); };
+
+  pop.addEventListener("mouseover", (e) => {
+    const c = e.target.closest(".tp-cell");
+    if (c) paint(+c.dataset.r, +c.dataset.c);
+  });
+  pop.addEventListener("click", (e) => {
+    const c = e.target.closest(".tp-cell");
+    if (c) { close(); insertGrid(+c.dataset.r, +c.dataset.c); return; }
+    const item = e.target.closest(".tp-item");
+    if (!item) return;
+    const t = item.dataset.t;
+    close();
+    if (t === "custom") customTableDialog();
+    if (t === "import") insertTableFlow();
+  });
+
+  setTimeout(() => {
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", esc, true);
+  }, 0);
+  paint(0, 0);
+}
+
+function customTableDialog() {
+  openModal({
+    title: "插入表格",
+    body: `<div style="display:flex;gap:16px">
+      <label style="flex:1;display:block;font-size:12px;color:var(--muted)">行数
+        <input id="ct-r" type="number" min="1" max="200" value="5"
+          style="width:100%;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font-size:14px;outline:none"/>
+      </label>
+      <label style="flex:1;display:block;font-size:12px;color:var(--muted)">列数
+        <input id="ct-c" type="number" min="1" max="20" value="4"
+          style="width:100%;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;font-size:14px;outline:none"/>
+      </label>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin:12px 0 0">最多 200 行 × 20 列；插入后 Tab 逐格前进、Enter 换行，可直接粘贴 Excel 区域。</p>`,
+    foot: `<button class="btn" data-k="cancel">取消</button><button class="btn primary" data-k="ok">插入</button>`,
+    onMount: (body, foot) => {
+      const ri = body.querySelector("#ct-r");
+      const ci = body.querySelector("#ct-c");
+      ri.focus();
+      ri.select();
+      const done = () => {
+        const r = Math.min(200, Math.max(1, parseInt(ri.value, 10) || 1));
+        const c = Math.min(20, Math.max(1, parseInt(ci.value, 10) || 1));
+        closeModal();
+        insertGrid(r, c);
+      };
+      foot.querySelector('[data-k="ok"]').onclick = done;
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      body.querySelectorAll("input").forEach((el) => {
+        el.addEventListener("keydown", (e) => { if (e.key === "Enter") done(); });
+      });
+    },
+  });
+}
+
+async function insertTableFlow() {
+  const path = await api.pickFile({
+    filters: [{ name: "表格文件", extensions: ["xlsx", "xls", "xlsm", "ods", "csv", "tsv"] }],
+  });
+  if (!path) return;
+  try {
+    const data = await api.importTable(path);
+    const mode = await askTableMode(data.name);
+    if (!mode) return;
+    const extra = T.tableBlockFromData(data, { mode });
+    try {
+      const meta = await api.importAsset(path);
+      extra.source = { ...(extra.source || {}), asset: meta.asset };
+    } catch {}
+    B.addBlock("table", {}, extra);
+    toast(`已插入「${data.name}」，共 ${data.sheets.length} 个工作表`, "ok");
+  } catch (e) {
+    importError(String(e), path.split(/[\\/]/).pop());
+  }
+}
+
+function askTableMode(name) {
+  return new Promise((resolve) => {
+    openModal({
+      title: "插入本地表格",
+      body: `<div style="font-size:13px;line-height:1.9">
+        <p style="margin:0 0 10px">将「<b>${esc(name)}</b>」渲染成页面内的表格预览，行列结构、表头与底色都会保留。</p>
+        <label style="display:flex;gap:9px;align-items:flex-start;padding:10px;border:1px solid var(--line);border-radius:9px;margin-bottom:8px;cursor:pointer">
+          <input type="radio" name="tmode" value="embed" checked style="margin-top:3px"/>
+          <span><b>嵌入副本</b><br><span style="color:var(--muted);font-size:12px">内容固定保存在笔记里，源文件改动不影响。</span></span>
+        </label>
+        <label style="display:flex;gap:9px;align-items:flex-start;padding:10px;border:1px solid var(--line);border-radius:9px;cursor:pointer">
+          <input type="radio" name="tmode" value="link" style="margin-top:3px"/>
+          <span><b>关联源文件</b><br><span style="color:var(--muted);font-size:12px">源文件更新后，点预览区「刷新」即可同步最新数据。</span></span>
+        </label>
+      </div>`,
+      foot: `<button class="btn" data-k="cancel">取消</button><button class="btn primary" data-k="ok">插入并预览</button>`,
+      onMount: (body, foot) => {
+        foot.querySelector('[data-k="ok"]').onclick = () => {
+          const v = body.querySelector('input[name="tmode"]:checked').value;
+          closeModal();
+          resolve(v);
+        };
+        foot.querySelector('[data-k="cancel"]').onclick = () => { closeModal(); resolve(null); };
+      },
+    });
+  });
+}
+
+/* ---------------- 插入：图片 / 附件 ---------------- */
+
+async function insertImageFlow() {
+  const path = await api.pickFile({ filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }] });
+  if (!path) return;
+  try {
+    const meta = await api.importAsset(path);
+    B.addBlock("image", {}, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+  } catch (e) { toast(String(e), "err"); }
+}
+
+async function insertFileFlow() {
+  const path = await api.pickFile({ filters: [{ name: "所有文件", extensions: ["*"] }] });
+  if (!path) return;
+  try {
+    const meta = await api.importAsset(path);
+    const ext = (meta.name.split(".").pop() || "").toLowerCase();
+    if (ext === "docx") {
+      const doc = await api.readDocx(await api.assetPath(meta.asset));
+      B.addBlock("doc", {}, {
+        asset: meta.asset, name: meta.name, size: meta.size,
+        html: doc.html, plain: doc.plain, w: 700, h: 460,
+        source: { path, asset: meta.asset, ext },
+      });
+      return;
+    }
+    if (ext === "doc") {
+      toast("老版 .doc 无法预览，建议在 Word 里另存为 .docx", "err");
+    }
+    B.addBlock("file", {}, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
+  } catch (e) { toast(String(e), "err"); }
+}
+
+/* ================= 最近删除 ================= */
+
+function openTrash() {
+  const list = S.db.trashed || [];
+  openModal({
+    title: "最近删除",
+    body: list.length
+      ? `<div style="display:flex;flex-direction:column;gap:8px">${list
+          .map((t, i) => {
+            const isNb = t.kind === "notebook";
+            const title = isNb ? `📓 ${t.notebook?.name || "笔记本"}` : (t.page?.title || "无标题页面");
+            const sub = isNb
+              ? `整本笔记本 · ${Object.keys(t.pages || {}).length} 个页面 · 删除于 ${fmtTime(t.at)}`
+              : `删除于 ${fmtTime(t.at)} · ${(t.page?.blocks || []).length} 个内容块`;
+            return `<div style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:9px;padding:9px 12px">
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:600;font-size:13px">${esc(title)}</div>
+                <div style="font-size:11.5px;color:var(--muted)">${esc(sub)}</div>
+              </div>
+              <button class="btn" data-restore="${i}">恢复</button>
+              <button class="btn danger" data-purge="${i}">彻底删除</button>
+            </div>`;
+          })
+          .join("")}</div>`
+      : `<div style="padding:26px;text-align:center;color:var(--muted)">回收站是空的</div>`,
+    foot: `<button class="btn" data-k="close">关闭</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="close"]').onclick = () => closeModal();
+      body.querySelectorAll("[data-restore]").forEach((b) => {
+        b.onclick = () => {
+          const idx = Number(b.dataset.restore);
+          const entry = S.db.trashed[idx];
+          if (entry?.kind === "notebook") {
+            restoreNotebook(idx);
+            closeModal();
+            ui.renderAll();
+            toast("已恢复整本笔记本", "ok");
+            return;
+          }
+          restorePage(idx);
+          closeModal();
+          ui.renderAll();
+          toast("已恢复页面", "ok");
+        };
+      });
+      body.querySelectorAll("[data-purge]").forEach((b) => {
+        b.onclick = async () => {
+          const idx = Number(b.dataset.purge);
+          const ok = await confirmModal("彻底删除", "此操作不可撤销，确定要永久删除这个页面吗？", "永久删除", true);
+          if (!ok) return;
+          S.db.trashed.splice(idx, 1);
+          markDirty();
+          closeModal();
+          openTrash();
+        };
+      });
+    },
+  });
+}
+
+/* ================= 搜索 ================= */
+
+let searchHits = [];
+let searchIdx = 0;
+
+function openSearch() {
+  $("#search-overlay").hidden = false;
+  const input = $("#search-input");
+  input.value = "";
+  input.focus();
+  renderFilters();
+  runSearch("");
+}
+
+function renderFilters() {
+  const opts = [
+    ["all", "全部"],
+    ["title", "标题"],
+    ["text", "正文"],
+    ["table", "表格单元格"],
+    ["tag", "标签"],
+  ];
+  $("#search-filters").innerHTML = opts
+    .map(([k, label]) => `<span class="sf ${S.searchFilter === k ? "is-on" : ""}" data-f="${k}">${label}</span>`)
+    .join("");
+  $$("#search-filters .sf").forEach((el) => {
+    el.onclick = () => { S.searchFilter = el.dataset.f; renderFilters(); runSearch($("#search-input").value); };
+  });
+}
+
+const mark = (text, q) => {
+  if (!q) return esc(text);
+  const i = text.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return esc(text);
+  return esc(text.slice(0, i)) + "<mark>" + esc(text.slice(i, i + q.length)) + "</mark>" + esc(text.slice(i + q.length));
+};
+
+function runSearch(q) {
+  const query = q.trim();
+  searchHits = [];
+  if (query) {
+    for (const p of allPages()) {
+      const text = ui.pageText(p);
+      const titleHit = (p.title || "").toLowerCase().includes(query.toLowerCase());
+      const textHit = text.toLowerCase().includes(query.toLowerCase());
+      const tagHit = (p.tags || []).some((t) => t.toLowerCase().includes(query.toLowerCase()));
+      const tableHit = (p.blocks || []).some((b) => b.type === "table" && b.sheets?.some((s) => s.rows.some((r) => r.some((c) => String(c).toLowerCase().includes(query.toLowerCase())))));
+      const f = S.searchFilter;
+      const pass = f === "all" ? titleHit || textHit || tagHit : f === "title" ? titleHit : f === "text" ? textHit : f === "table" ? tableHit : tagHit;
+      if (!pass) continue;
+      const idx = text.toLowerCase().indexOf(query.toLowerCase());
+      const snippet = idx >= 0 ? text.slice(Math.max(0, idx - 24), idx + 46) : text.slice(0, 70);
+      searchHits.push({ page: p, snippet, inTitle: titleHit, inTable: tableHit, inTag: tagHit });
+    }
+    searchHits.sort((a, b) => (b.inTitle - a.inTitle) || (b.page.updated - a.page.updated));
+  }
+  searchIdx = 0;
+  $("#search-stat").textContent = query ? `${searchHits.length} 条结果` : "输入关键词开始搜索";
+  $("#search-results").innerHTML = query
+    ? searchHits.length
+      ? searchHits
+          .map(
+            (h, i) => `<div class="sr ${i === 0 ? "is-on" : ""}" data-i="${i}">
+              <div class="sr-top"><span class="sr-title">${mark(h.page.title || "无标题页面", query)}</span>
+              <span class="sr-path">${esc(getNotebookName(h.page))} / ${esc(getSection(h.page.sectionId)?.name || "")}</span></div>
+              <div class="sr-snip">${h.inTable ? "表格：" : ""}${mark(h.snippet, query)}</div>
+            </div>`
+          )
+          .join("")
+      : `<div class="search-none">没有找到「${esc(query)}」<br><span style="font-size:11.5px">试试更短的关键词，或切换上方筛选条件</span></div>`
+    : `<div class="search-none">搜索标题、正文、表格单元格与标签<br><span style="font-size:11.5px">例如「铜火锅」「Q1」「重要」</span></div>`;
+  $$("#search-results .sr").forEach((el) => {
+    el.onclick = () => openHit(Number(el.dataset.i));
+  });
+}
+
+function getNotebookName(page) {
+  return S.db.notebooks.find((n) => n.id === page.notebookId)?.name || "";
+}
+
+function openHit(i) {
+  const hit = searchHits[i];
+  if (!hit) return;
+  $("#search-overlay").hidden = true;
+  selectPage(hit.page.id);
+  setTimeout(() => {
+    const q = $("#search-input").value.trim().toLowerCase();
+    const block = (hit.page.blocks || []).find((b) => {
+      const t = b.type === "text" ? stripHtml(b.html || "") : b.type === "code" ? b.code : b.type === "table" ? JSON.stringify(b.sheets) : "";
+      return t && t.toLowerCase().includes(q);
+    });
+    if (block) {
+      const el = document.querySelector(`.block[data-id="${block.id}"]`);
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      el?.classList.add("is-active");
+    }
+  }, 60);
+}
+
+function bindSearch() {
+  const input = $("#search-input");
+  input.addEventListener("input", debounce((e) => runSearch(e.target.value), 110));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { $("#search-overlay").hidden = true; return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!searchHits.length) return;
+      searchIdx = (searchIdx + (e.key === "ArrowDown" ? 1 : -1) + searchHits.length) % searchHits.length;
+      $$("#search-results .sr").forEach((el, i) => el.classList.toggle("is-on", i === searchIdx));
+      $$("#search-results .sr")[searchIdx]?.scrollIntoView({ block: "nearest" });
+    }
+    if (e.key === "Enter") openHit(searchIdx);
+  });
+  $("#search-overlay").addEventListener("click", (e) => {
+    if (e.target.id === "search-overlay") $("#search-overlay").hidden = true;
+  });
+}
+
+/* ================= 模板 ================= */
+
+function openTemplates() {
+  openModal({
+    title: "从模板创建页面",
+    wide: true,
+    body: `<div class="tpl-grid">${TEMPLATES.map(
+      (t, i) => `<div class="tpl-card" data-i="${i}">
+        <div class="tpl-ico">${icon(t.icon)}</div>
+        <div class="tpl-name">${esc(t.name)}</div>
+        <div class="tpl-desc">${esc(t.desc)}</div>
+      </div>`
+    ).join("")}</div>`,
+    foot: `<button class="btn" data-k="cancel">取消</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      body.querySelectorAll(".tpl-card").forEach((card) => {
+        card.onclick = () => {
+          const t = TEMPLATES[Number(card.dataset.i)];
+          // 与「新建页面」一致：优先落到设置里的默认归属，而不是当前所在分区
+          const p = createPage(ui.preferredSectionId() || S.sectionId, { title: t.name, blocks: t.build(), tags: [] });
+          closeModal();
+          ui.renderAll();
+          selectPage(p.id);
+          toast(`已用「${t.name}」模板创建页面`, "ok");
+        };
+      });
+    },
+  });
+}
+
+/* ================= 导入 ================= */
+
+function importMenu() {
+  openModal({
+    title: "导入",
+    body: `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      ${[
+        ["md", "Markdown / 文本", "把 .md / .txt 拆成文本块、待办、代码与表格", "text"],
+        ["table", "本地表格", "把 Excel / CSV 导入为新页面（内嵌预览）", "table"],
+        ["onenote", "OneNote 内容", "从 OneNote 导出 PDF/Markdown 后再导入", "notebook"],
+        ["paste", "粘贴表格", "从 Excel/WPS 复制单元格后 Ctrl+V 直接粘贴", "import"],
+      ]
+        .map(
+          ([k, name, desc, ico]) => `<div class="tpl-card" data-k="${k}">
+            <div class="tpl-ico">${icon(ico)}</div>
+            <div class="tpl-name">${name}</div>
+            <div class="tpl-desc">${desc}</div>
+          </div>`
+        )
+        .join("")}
+    </div>`,
+    foot: `<button class="btn" data-k="cancel">关闭</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      body.querySelectorAll(".tpl-card").forEach((card) => {
+        card.onclick = async () => {
+          const k = card.dataset.k;
+          closeModal();
+          if (k === "md") importMarkdown();
+          else if (k === "table") importTableAsPage();
+          else if (k === "onenote") toast("请先在 OneNote 中「导出 → PDF/Markdown」，再用左侧入口导入");
+          else toast("复制 Excel 单元格后，在页面空白处按 Ctrl+V");
+        };
+      });
+    },
+  });
+}
+
+async function importMarkdown() {
+  const path = await api.pickFile({ filters: [{ name: "文本", extensions: ["md", "markdown", "txt"] }] });
+  if (!path) return;
+  try {
+    const text = await api.readTextFile(path);
+    const name = path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+    const blocks = mdToBlocks(text);
+    const p = createPage(S.sectionId, { title: name, blocks, top: true });
+    ui.renderAll();
+    selectPage(p.id);
+    B.growSheet();
+    toast(`已导入 ${blocks.length} 个内容块`, "ok");
+  } catch (e) { toast(String(e), "err"); }
+}
+
+async function importTableAsPage() {
+  const path = await api.pickFile({ filters: [{ name: "表格文件", extensions: ["xlsx", "xls", "xlsm", "ods", "csv", "tsv"] }] });
+  if (!path) return;
+  try {
+    const data = await api.importTable(path);
+    const block = T.tableBlockFromData(data, { mode: "embed" });
+    try {
+      const meta = await api.importAsset(path);
+      block.source = { ...(block.source || {}), asset: meta.asset };
+    } catch {}
+    const p = createPage(S.sectionId, { title: data.name.replace(/\.[^.]+$/, ""), blocks: [{ id: `b_${Date.now()}`, x: 0, y: 0, ...block }], top: true });
+    ui.renderAll();
+    selectPage(p.id);
+    B.growSheet();
+  } catch (e) { toast(String(e), "err"); }
+}
+
+function mdToBlocks(md) {
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let y = 0;
+  let para = [];
+  let todo = null;
+  const flushPara = () => {
+    if (!para.length) return;
+    const html = para
+      .map((l) => {
+        if (/^#{1,6}\s/.test(l)) return `<b style="font-size:1.15em">${esc(l.replace(/^#{1,6}\s/, ""))}</b>`;
+        if (/^>\s?/.test(l)) return `<span style="color:var(--ink-2)">${esc(l.replace(/^>\s?/, ""))}</span>`;
+        if (/^[-*]\s/.test(l)) return `• ${esc(l.replace(/^[-*]\s/, ""))}`;
+        return esc(l);
+      })
+      .join("<br>");
+    const h = Math.max(46, html.length / 22 * 26);
+    out.push({ id: `b_${Date.now()}${out.length}`, type: "text", x: 0, y, w: 700, html });
+    y += h + 16;
+    para = [];
+  };
+  const flushTodo = () => {
+    if (!todo) return;
+    out.push({ id: `b_${Date.now()}${out.length}`, type: "todo", x: 0, y, w: 580, items: todo });
+    y += todo.length * 30 + 24;
+    todo = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      flushPara(); flushTodo();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      out.push({ id: `b_${Date.now()}${out.length}`, type: "code", x: 0, y, w: 620, lang: "代码", code: code.join("\n") });
+      y += Math.min(360, 60 + code.length * 20) + 16;
+      continue;
+    }
+    if (/^\|.*\|/.test(line) && /^\|[\s:|-]+\|?$/.test(lines[i + 1] || "")) {
+      flushPara(); flushTodo();
+      const rows = [];
+      const split = (l) => l.replace(/^\||\|$/g, "").split("|").map((s) => s.trim());
+      rows.push(split(line));
+      i += 2;
+      while (i < lines.length && /^\|.*\|/.test(lines[i])) rows.push(split(lines[i++]));
+      out.push({
+        id: `b_${Date.now()}${out.length}`, type: "table", x: 0, y, w: Math.min(860, 160 + rows[0].length * 110),
+        h: Math.min(420, 90 + rows.length * 30), name: "导入的表格", mode: "embed", source: { path: "", ext: "" },
+        sheets: [{ name: "Sheet1", rows, cols: rows[0].length }], active: 0, density: "comfortable",
+        headerRow: true, showRowNo: false, formulas: {}, truncated: false,
+      });
+      y += 300;
+      i--;
+      continue;
+    }
+    const todoM = /^\s*[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
+    if (todoM) {
+      flushPara();
+      todo ||= [];
+      todo.push({ text: todoM[2], done: todoM[1].toLowerCase() === "x" });
+      continue;
+    }
+    if (!line.trim()) { flushPara(); flushTodo(); continue; }
+    flushTodo();
+    para.push(line);
+  }
+  flushPara(); flushTodo();
+  return out;
+}
+
+/* ================= 导出 ================= */
+
+function exportMenu() {
+  const page = currentPage();
+  const hasTable = (page?.blocks || []).some((b) => b.type === "table");
+  openModal({
+    title: "导出",
+    body: `<div style="display:grid;gap:8px">
+      ${[
+        ["md", "当前页面 → Markdown", "适合沉淀到知识库、Git 仓库", "text"],
+        ["html", "当前页面 → HTML", "带样式的单文件，双击即可看", "page"],
+        ["pdf", "当前页面 → PDF", "通过系统打印保存为 PDF", "export"],
+        ["book", "整本笔记本 → HTML", "含目录，一次打包全部页面", "notebook"],
+        ...(hasTable ? [["xlsx", "页面内表格 → Excel", hasTable ? "导出第一个表格块" : "", "table"]] : []),
+      ]
+        .map(
+          ([k, name, desc, ico]) => `<div class="tpl-card" data-k="${k}" style="display:flex;gap:11px;align-items:center;padding:11px">
+            <div class="tpl-ico" style="margin:0">${icon(ico)}</div>
+            <div><div class="tpl-name">${name}</div><div class="tpl-desc">${desc}</div></div>
+          </div>`
+        )
+        .join("")}
+    </div>`,
+    foot: `<button class="btn" data-k="cancel">关闭</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      body.querySelectorAll(".tpl-card").forEach((card) => {
+        card.onclick = async () => {
+          const k = card.dataset.k;
+          closeModal();
+          const p = currentPage();
+          if (!p) return;
+          if (k === "md") {
+            const path = await api.pickSave({ defaultPath: `${safeName(p.title)}.md`, filters: [{ name: "Markdown", extensions: ["md"] }] });
+            if (!path) return;
+            await api.writeTextFile(path, pageToMarkdown(p));
+            toast("已导出 Markdown", "ok");
+            api.revealPath(path);
+          } else if (k === "html") {
+            const path = await api.pickSave({ defaultPath: `${safeName(p.title)}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
+            if (!path) return;
+            await api.writeTextFile(path, pageToHtml(p));
+            toast("已导出 HTML", "ok");
+            api.revealPath(path);
+          } else if (k === "pdf") {
+            exportPdf(p);
+          } else if (k === "book") {
+            const nb = S.db.notebooks.find((n) => n.id === p.notebookId);
+            const secs = nb.sections.map((sec) => ({ name: sec.name, pages: sec.pages.map((id) => S.db.pages[id]).filter(Boolean) }));
+            const path = await api.pickSave({ defaultPath: `${safeName(nb.name)}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
+            if (!path) return;
+            await api.writeTextFile(path, notebookToHtml(nb, secs));
+            toast("已导出整本笔记本", "ok");
+            api.revealPath(path);
+          } else if (k === "xlsx") {
+            const blk = p.blocks.find((b) => b.type === "table");
+            if (blk) T.exportTable(blk, "xlsx");
+          }
+        };
+      });
+    },
+  });
+}
+
+const safeName = (s) => (s || "未命名").replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
+
+function exportPdf(p) {
+  toast("正在准备打印视图，请在打印窗口选择「另存为 PDF」");
+  setTimeout(() => window.print(), 320);
+}
+
+/* ================= 快捷键 ================= */
+
+// 应用内块剪贴板：复制 / 剪切一个已有文件块，再粘进图文块。
+// 只在「没在编辑文字 + 选中了文件类块」时接管 Ctrl+C/X，避免抢走正常的文字复制。
+let blockClipboard = null;
+
+function bindKeys() {
+  document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    const editing = B.isEditing();
+
+    const blockKey = mod && !e.shiftKey && !e.altKey && ["c", "x", "v"].includes(e.key.toLowerCase());
+    if (blockKey) {
+      // 内部剪贴板里有文件块 + 目标是文字 / 图文块 → 即使焦点在文字区也优先挂入，
+      // 这正是「选中文件块 Ctrl+C，点一下图文块 Ctrl+V」的场景。
+      if (e.key.toLowerCase() === "v" && blockClipboard) {
+        const target = comboElFromSelected() || comboElFromFocus();
+        if (target) {
+          e.preventDefault();
+          const ok = B.addComboItemsFromBlocks(target.dataset.id, [blockClipboard.id], blockClipboard.cut);
+          if (ok) blockClipboard = null;
+          else toast("请先选中文字块或图文块，再粘贴文件", "err");
+          return;
+        }
+      }
+      if (editing) {
+        // 正在写字时的 Ctrl+C/V 交给浏览器原生处理（复制 / 粘贴文字）
+        blockClipboard = null;
+      } else if (e.key.toLowerCase() === "c" || e.key.toLowerCase() === "x") {
+        const id = S.selBlock;
+        const b = id ? B.findBlock(id) : null;
+        if (b && ["image", "file", "doc", "table"].includes(b.type)) {
+          e.preventDefault();
+          blockClipboard = { id, cut: e.key.toLowerCase() === "x" };
+          toast(`已${blockClipboard.cut ? "剪切" : "复制"}「${b.name || b.type}」，选中文字 / 图文块后 Ctrl+V 可挂进去`, "");
+          return;
+        }
+        blockClipboard = null;
+      }
+    }
+
+    if (e.key === "Escape") {
+      if (!$("#modal-overlay").hidden) return closeModal();
+      if (!$("#search-overlay").hidden) { $("#search-overlay").hidden = true; return; }
+      S.selBlock = null;
+      document.querySelectorAll(".block.is-active").forEach((el) => el.classList.remove("is-active"));
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      saveNow().then(() => toast("已保存", "ok"));
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("#btn-new-page").click();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      openSearch();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "t") {
+      e.preventDefault();
+      openTablePicker(document.querySelector('[data-act="table"]'));
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      insertLinkFlow();
+      return;
+    }
+    if (mod && e.shiftKey && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      addInkBlock();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "z") {
+      // 刚做过格式操作（颜色/字号/粗体…）：这些改动不进浏览器原生 undo 栈，
+      // 必须走应用级 undo 才能撤回；标记有时效，避免误抢后续打字的原生撤回。
+      const fmtJustNow = Date.now() - (window.__fmtUndoArmed || 0) < 4000;
+      if (!editing || fmtJustNow) {
+        e.preventDefault();
+        window.__fmtUndoArmed = 0;
+        if (!undo()) toast("没有可撤销的操作");
+        return;
+      }
+      // 否则（编辑态、纯打字）放行给浏览器原生 undo，保留逐字撤回
+      return;
+    }
+    if (mod && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
+      const fmtJustNow = Date.now() - (window.__fmtUndoArmed || 0) < 4000;
+      if (!editing || fmtJustNow) {
+        e.preventDefault();
+        window.__fmtUndoArmed = 0;
+        if (!redo()) toast("没有可重做的操作");
+        return;
+      }
+      return;
+    }
+    if (mod && e.key === "=") { e.preventDefault(); B.applyZoom(S.zoom * 1.12); return; }
+    if (mod && e.key === "-") { e.preventDefault(); B.applyZoom(S.zoom / 1.12); return; }
+    if ((e.key === "Delete" || e.key === "Backspace") && !editing && S.selBlock) {
+      e.preventDefault();
+      B.deleteBlock(S.selBlock);
+    }
+  });
+
+  // 块右键菜单
+  $("#blocks").addEventListener("contextmenu", (e) => {
+    const el = e.target.closest(".block");
+    if (!el) return;
+    e.preventDefault();
+    B.selectBlock(el.dataset.id);
+    B.blockMenu(el.dataset.id, e.clientX, e.clientY);
+  });
+}
+
+async function insertLinkFlow() {
+  const name = await promptModal("插入页面链接", "", "输入目标页面名称");
+  if (!name) return;
+  const page = currentPage();
+  const target = allPages().find((p) => p.title === name);
+  const el = document.activeElement?.isContentEditable ? document.activeElement : null;
+  if (el) {
+    document.execCommand("insertText", false, `[[${name}]]`);
+    const blk = page.blocks.find((b) => {
+      const node = document.querySelector(`.block[data-id="${b.id}"] [contenteditable]`);
+      return node === el;
+    });
+    if (blk && blk.type === "text") { blk.html = el.innerHTML; markDirty(); }
+  } else {
+    B.addBlock("text", {}, { focus: false, html: `链接到 <span class="pg-link" data-page="${esc(name)}">${esc(name)}</span>`, w: 420 });
+  }
+  if (!target) toast(`还没有「${name}」，点击链接可创建`, "");
+}
+
+/* ================= 拖放 / 粘贴 ================= */
+
+/** 拖放 / 粘贴命中复合块时，把附件挂进去，而不是在旁边另建一个块 */
+// 文字块与复合块都能接收粘贴 / 拖入的文件。普通文字块在挂载时会自动升级成复合块，
+// 所以这里统一识别「可写文字的块」——用户正在哪段文字里写，文件就挂到哪段下面。
+function textBlockFrom(node) {
+  const el = node?.nodeType === 1 ? node : node?.parentElement;
+  return el?.closest?.(".block.b-text-host, .block.b-combo, .block.b-text") || null;
+}
+function comboElFromPoint(clientX, clientY) {
+  try { return textBlockFrom(document.elementFromPoint(clientX, clientY)); }
+  catch { return null; }
+}
+function comboElFromFocus() {
+  const fromFocus = textBlockFrom(document.activeElement);
+  if (fromFocus) return fromFocus;
+  try { return textBlockFrom(getSelection()?.anchorNode); }
+  catch { return null; }
+}
+
+/** 焦点不在文字区时的兜底：用户刚点过复合块 / 文字块（含提示区、块体），
+ *  Ctrl+V 粘贴文件应挂到这个选中的块里，而不是在旁边另建一个文件块。 */
+function comboElFromSelected() {
+  const id = S.selBlock;
+  if (!id) return null;
+  const el = document.querySelector(`.block[data-id="${id}"]`);
+  if (!el) return null;
+  return el.classList.contains("b-text") || el.classList.contains("b-combo") ? el : null;
+}
+
+/** 旧版本导入的表格只存了年月日文本、没有隐藏行列信息，看不出 Excel 原貌。
+ *  启动时对带 asset 的旧表格块从本地附件静默重解析一次，补齐显示格式；
+ *  不联网、不改源文件，只更新笔记里的预览数据。 */
+async function migrateOldTables() {
+  const targets = [];
+  for (const page of Object.values(S.db?.pages || {})) {
+    for (const b of page.blocks || []) {
+      if (b.type !== "table" || !b.source?.asset) continue;
+      // displayFmtVer=4：隐藏行列 + 月日/星期格式保真 + 星期用简称（避免窄列截断）+ Excel 星期口径修正（1=周日）。
+      // 用显式版本标记，兼容半修复状态；版本号提升会触发一次性重解析。
+      if (b.sheets?.length && b.displayFmtVer !== 4) targets.push(b);
+    }
+  }
+  if (!targets.length) return 0;
+  let done = 0;
+  for (const b of targets) {
+    try {
+      let path = "";
+      try { path = await api.assetPath(b.source.asset); } catch {}
+      if (!path) continue;
+      const data = await api.importTable(path);
+      if (!data?.sheets?.length) continue;
+      b.sheets = data.sheets;
+      b.truncated = !!data.truncated;
+      b.formulas = {};
+      b.displayFmtVer = 4;   // 打标记，避免每次启动都重解析（会冲掉用户的编辑）
+      done++;
+    } catch (e) {
+      console.warn("表格显示格式升级失败：", b.name, e);
+    }
+  }
+  if (done) {
+    markDirty();
+    B.renderCanvas();
+    B.growSheet();
+    toast(`已升级 ${done} 个表格的显示格式（隐藏行列、日期/星期）`, "ok");
+  }
+  return done;
+}
+
+function bindDrop() {
+  const scroll = $("#canvas-scroll");
+  scroll.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    lastDragPoint = { clientX: e.clientX, clientY: e.clientY };
+    scroll.classList.add("drop-hot");
+  });
+  scroll.addEventListener("dragleave", () => scroll.classList.remove("drop-hot"));
+  scroll.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    scroll.classList.remove("drop-hot");
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!files.length) return;
+    const combo = comboElFromPoint(e.clientX, e.clientY);
+    if (combo) { await B.addComboItems(combo.dataset.id, files, false); return; }
+    let cur = dropPos(e);
+    for (const file of files) {
+      const at = { ...cur };
+      const ext = (file.name.split(".").pop() || "").toLowerCase();
+      try {
+        if (["xlsx", "xls", "xlsm", "ods", "csv", "tsv"].includes(ext)) {
+          const data = await api.importTableBytes(file.name, file);
+          const extra = T.tableBlockFromData(data, { mode: "embed" });
+          try {
+            const meta = await api.importAssetFile(file);
+            extra.source = { ...(extra.source || {}), asset: meta.asset };
+          } catch {}
+          const nb = B.addBlock("table", at, extra);
+          if (nb) cur = advanceDropPos(at, nb);
+          toast(`已插入表格「${file.name}」`, "ok");
+        } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
+          const meta = await api.importAssetFile(file);
+          const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+          if (nb) cur = advanceDropPos(at, nb);
+        } else if (ext === "docx") {
+          const meta = await api.importAssetFile(file);
+          const assetPath = await api.assetPath(meta.asset);
+          const doc = await api.readDocx(assetPath);
+          const nb = B.addBlock("doc", at, {
+            asset: meta.asset, name: meta.name, size: meta.size,
+            html: doc.html, plain: doc.plain, w: 700, h: 460,
+            source: { path: "", asset: meta.asset, ext: "docx" },
+          });
+          if (nb) cur = advanceDropPos(at, nb);
+          toast(`已插入 Word 文档「${meta.name}」（只读预览）`, "ok");
+        } else {
+          const meta = await api.importAssetFile(file);
+          const nb = B.addBlock("file", at, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
+          if (nb) cur = advanceDropPos(at, nb);
+        }
+      } catch (err) {
+        importError(String(err), file.name);
+      }
+    }
+  });
+
+  // Tauri/WebView2 不会把拖进来的文件放进 DOM 的 dataTransfer，
+  // 必须监听 Tauri 自己的 drag-drop 事件，否则表格 / Excel / Word 根本拖不进来。
+  const te = window.__TAURI__?.event;
+  if (te?.listen) {
+    te.listen("tauri://drag-enter", () => scroll.classList.add("drop-hot")).catch(() => {});
+    te.listen("tauri://drag-over", (ev) => {
+      const p = ev.payload?.position;
+      if (p && Number.isFinite(p.x)) lastDragPoint = { clientX: p.x, clientY: p.y };
+    }).catch(() => {});
+    te.listen("tauri://drag-leave", () => scroll.classList.remove("drop-hot")).catch(() => {});
+    te.listen("tauri://drag-drop", async (ev) => {
+      scroll.classList.remove("drop-hot");
+      const paths = ev.payload?.paths || [];
+      if (!paths.length) return;
+      const p = ev.payload?.position;
+      const pos = lastDragPoint
+        ? dropPos(lastDragPoint)
+        : p && Number.isFinite(p.x) ? dropPos({ clientX: p.x, clientY: p.y }) : { x: 0, y: 0 };
+      const p2 = lastDragPoint || (p && Number.isFinite(p.x) ? { clientX: p.x, clientY: p.y } : null);
+      const combo = p2 ? comboElFromPoint(p2.clientX, p2.clientY) : null;
+      lastDragPoint = null;
+      if (combo) { await B.addComboItems(combo.dataset.id, paths, true); return; }
+      await insertDroppedPaths(paths, pos);
+    }).catch(() => {});
+  }
+}
+
+let lastDragPoint = null;
+
+/* 从本地路径插入拖进来的文件（Tauri drag-drop 事件给的是路径，不是 File 对象） */
+async function insertDroppedPaths(paths, pos) {
+  let cur = pos;
+  for (const path of paths) {
+    const at = { ...cur };
+    const name = path.split(/[\\/]/).pop() || path;
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    try {
+      if (["xlsx", "xls", "xlsm", "ods", "csv", "tsv"].includes(ext)) {
+        const data = await api.importTable(path);
+        const extra = T.tableBlockFromData(data, { mode: "embed" });
+        try {
+          const meta = await api.importAsset(path);
+          extra.source = { ...(extra.source || {}), asset: meta.asset };
+        } catch {}
+        const nb = B.addBlock("table", at, extra);
+        if (nb) cur = advanceDropPos(at, nb);
+        toast(`已插入表格「${name}」`, "ok");
+      } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
+        const meta = await api.importAsset(path);
+        const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+        if (nb) cur = advanceDropPos(at, nb);
+      } else if (ext === "docx") {
+        const meta = await api.importAsset(path);
+        const doc = await api.readDocx(await api.assetPath(meta.asset));
+        const nb = B.addBlock("doc", at, {
+          asset: meta.asset, name: meta.name, size: meta.size,
+          html: doc.html, plain: doc.plain, w: 700, h: 460,
+          source: { path, asset: meta.asset, ext: "docx" },
+        });
+        if (nb) cur = advanceDropPos(at, nb);
+        toast(`已插入 Word 文档「${meta.name}」（只读预览）`, "ok");
+      } else {
+        const meta = await api.importAsset(path);
+        const nb = B.addBlock("file", at, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
+        if (nb) cur = advanceDropPos(at, nb);
+      }
+    } catch (err) {
+      importError(String(err), name);
+    }
+  }
+}
+
+function dropPos(e) {
+  const rect = $("#blocks").getBoundingClientRect();
+  return {
+    x: Math.max(0, (e.clientX - rect.left) / S.zoom),
+    y: Math.max(0, (e.clientY - rect.top) / S.zoom),
+  };
+}
+
+/** 一次拖入多个文件时：后一个接在前一个下面，不再全堆在同一点导致无法拖动 */
+function advanceDropPos(at, block) {
+  const el = document.querySelector(`.block[data-id="${block.id}"]`);
+  const h = el?.offsetHeight || block.h || 120;
+  return { x: at.x, y: (block.y || 0) + h + 24 };
+}
+
+/** 剪贴板里的文件：表格/图片/Word 走对应预览，其余一律作为附件卡片插入。
+ *  以前这里只认图片，PDF/TXT/压缩包等粘贴后会被静默丢掉。 */
+async function insertPastedFiles(files, startPos) {
+  let cur = startPos || B.nextSpot();
+  for (const file of files) {
+    const at = { ...cur };
+    const name = file.name || "未命名文件";
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    try {
+      if (["xlsx", "xls", "xlsm", "ods", "csv", "tsv"].includes(ext)) {
+        const data = await api.importTableBytes(name, file);
+        const extra = T.tableBlockFromData(data, { mode: "embed" });
+        try {
+          const meta = await api.importAssetFile(file);
+          extra.source = { ...(extra.source || {}), asset: meta.asset };
+        } catch {}
+        const nb = B.addBlock("table", at, extra);
+        if (nb) cur = advanceDropPos(at, nb);
+        toast(`已插入表格「${name}」`, "ok");
+      } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
+        const meta = await api.importAssetFile(file);
+        const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+        if (nb) cur = advanceDropPos(at, nb);
+      } else {
+        const meta = await api.importAssetFile(file);
+        if (ext === "docx") {
+          try {
+            const doc = await api.readDocx(await api.assetPath(meta.asset));
+            const nb = B.addBlock("doc", at, {
+              asset: meta.asset, name: meta.name, size: meta.size,
+              html: doc.html, plain: doc.plain, w: 700, h: 460,
+              source: { path: "", asset: meta.asset, ext: "docx" },
+            });
+            if (nb) cur = advanceDropPos(at, nb);
+            toast(`已插入 Word 文档「${meta.name}」（只读预览）`, "ok");
+            continue;
+          } catch {}
+        }
+        const nb = B.addBlock("file", at, {
+          asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size),
+        });
+        if (nb) cur = advanceDropPos(at, nb);
+        toast(`已插入附件「${meta.name}」`, "ok");
+      }
+    } catch (err) {
+      toast(`插入「${name}」失败：${String(err)}`, "err");
+    }
+  }
+}
+
+function bindPaste() {
+  document.addEventListener("paste", async (e) => {
+    // 文件粘贴优先于文字编辑态：即使焦点在文本块里，Ctrl+V 一个 PDF 也应插成附件。
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) {
+      const combo = comboElFromFocus() || comboElFromSelected();
+      if (combo) {
+        e.preventDefault();
+        await B.addComboItems(combo.dataset.id, files, false);
+        return;
+      }
+      e.preventDefault();
+      await insertPastedFiles(files);
+      return;
+    }
+    if (B.isEditing()) return;
+    const text = e.clipboardData?.getData("text/plain") || "";
+    if (!text) return;
+    const looksTable = text.includes("\t") && text.split("\n").length > 1;
+    if (!looksTable) return;
+    e.preventDefault();
+    try {
+      const rows = await api.parseTableText(text);
+      if (!rows.length) return;
+      const cols = Math.max(...rows.map((r) => r.length));
+      B.addBlock("table", B.nextSpot(), {
+        name: "粘贴的表格", mode: "embed", source: { path: "", ext: "" },
+        sheets: [{ name: "Sheet1", rows, cols }], active: 0, density: "comfortable",
+        headerRow: true, showRowNo: false, formulas: {}, truncated: false,
+        w: Math.min(880, 160 + cols * 106), h: Math.min(440, 100 + rows.length * 28),
+      });
+      toast("已把粘贴内容识别为表格", "ok");
+    } catch (err) {
+      toast(String(err), "err");
+    }
+  });
+}
+
+/* 空页面提示：单击也能写字 */
+$("#sheet")?.addEventListener("click", (e) => {
+  if (e.target.closest(".block")) return;
+  if ((currentPage()?.blocks || []).length) return;
+  B.addBlock("text", { x: 0, y: 0 }, { focus: true, html: "" });
+});
