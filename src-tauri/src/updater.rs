@@ -265,6 +265,10 @@ pub fn apply(app: &AppHandle, downloaded: &Path) -> Result<(), String> {
             }
             #[cfg(not(windows))]
             {
+                let script = format!(
+                    "(sleep 5; exec '{}' >/dev/null 2>&1 &)",
+                    cur_str.replace('\'', "'\\''")
+                );
                 std::process::Command::new("sh").arg("-c").arg(&script).spawn()
             }
         };

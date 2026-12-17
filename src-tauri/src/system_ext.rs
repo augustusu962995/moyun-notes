@@ -380,6 +380,41 @@ mod ai_tests {
     }
 
     #[test]
+    fn endpoint_normalizes_base() {
+        assert_eq!(endpoint("https://api.example.com/v1", "/chat/completions"), "https://api.example.com/v1/chat/completions");
+        assert_eq!(endpoint("https://api.example.com/v1/", "/audio/transcriptions"), "https://api.example.com/v1/audio/transcriptions");
+        assert_eq!(endpoint("https://api.example.com/v1/chat/completions", "/audio/transcriptions"), "https://api.example.com/v1/audio/transcriptions");
+        assert_eq!(endpoint("https://api.example.com/v1/audio/transcriptions", "/audio/transcriptions"), "https://api.example.com/v1/audio/transcriptions");
+    }
+
+    #[test]
+    fn ai_config_deserializes_camel_case() {
+        let c: AiConfig = serde_json::from_str(
+            r#"{"baseUrl":"https://api.example.com/v1","apiKey":"sk-1","model":"gpt-4o-mini","visionModel":"gpt-4o","audioModel":"whisper-1","audioBaseUrl":"https://audio.example.com/v1","audioApiKey":"sk-2"}"#
+        ).unwrap();
+        assert_eq!(c.base_url, "https://api.example.com/v1");
+        assert_eq!(c.api_key, "sk-1");
+        assert_eq!(c.model, "gpt-4o-mini");
+        assert_eq!(c.vision_model, "gpt-4o");
+        assert_eq!(c.audio_model, "whisper-1");
+        assert_eq!(c.audio_base_url, "https://audio.example.com/v1");
+        assert_eq!(c.audio_api_key, "sk-2");
+        // 老配置缺新字段也能读（serde default）
+        let old: AiConfig = serde_json::from_str(r#"{"baseUrl":"u","apiKey":"k","model":"m"}"#).unwrap();
+        assert!(old.audio_base_url.is_empty() && old.audio_api_key.is_empty());
+    }
+
+    #[test]
+    fn extract_content_supports_string_and_parts() {
+        let s = serde_json::json!({"choices":[{"message":{"content":"hello"}}]});
+        assert_eq!(extract_content(&s), "hello");
+        let p = serde_json::json!({"choices":[{"message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}]});
+        assert_eq!(extract_content(&p), "ab");
+        assert_eq!(extract_content(&serde_json::json!({})), "");
+    }
+
+    #[test]
+    #[ignore = "manual local TCP mock; run with: cargo test --lib ai_tests -- --ignored"]
     fn vision_and_transcribe_end_to_end() {
         let base = mock(r#"{"choices":[{"message":{"content":"识别结果"}}]}"#);
         let out = ai_vision(cfg(base), "sys".into(), "prompt".into(), vec!["data:image/png;base64,AAAA".into()], 100).unwrap();
