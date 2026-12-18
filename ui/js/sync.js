@@ -59,6 +59,10 @@ function cfg() {
     rev: 0,
     device: uid("dev"),
     lastPush: 0,
+    // 端到端加密（可选）：e2eeOn=true 时同步载荷/附件在本机加密后再上传，云端只存密文。
+    // e2eePass 是同步密码（属于敏感凭据，由 Rust secrets 模块存入系统凭据库，不落明文 JSON）。
+    e2eeOn: false,
+    e2eePass: "",
     // 上次成功同步后，云端主数据的内容指纹（Rust 用脱敏后的内容算 SHA256）。
     // 跨设备一致可比，用作乐观锁基线：云端当前 hash 与它不符 = 别的设备改过云端。
     baseHash: "",
@@ -80,13 +84,16 @@ function providerName() {
 function apiCfg() {
   const s = cfg();
   if (!s) return null;
+  // 勾了端到端加密却没填同步密码：返回 null（拒绝发起任何同步，绝不用明文把密文顶掉）
+  if (s.e2eeOn && !s.e2eePass) return null;
+  const passphrase = s.e2eeOn ? s.e2eePass : "";
   if (s.provider === "webdav") {
     const url = (s.davUrl || "").trim() || "https://dav.jianguoyun.com/dav/";
     if (!url || !s.davUser || !s.davKey) return null;
-    return { url, user: s.davUser.trim(), key: s.davKey };
+    return { url, user: s.davUser.trim(), key: s.davKey, passphrase };
   }
   if (!s.bucket || !s.region || !s.id || !s.key) return null;
-  return { bucket: s.bucket, region: s.region, id: s.id, key: s.key };
+  return { bucket: s.bucket, region: s.region, id: s.id, key: s.key, passphrase };
 }
 
 /* 按当前 provider 分派到对应后端；两者返回结构完全一致 */
@@ -102,6 +109,8 @@ function cloudPull(dir, c, rev, assets, updatedAt) {
 }
 
 function needMsg() {
+  const s = cfg();
+  if (s?.e2eeOn && !s.e2eePass) return "已勾选端到端加密，请填写同步密码（或取消勾选恢复明文同步）";
   return isWebdav()
     ? "请先填写 WebDAV 地址、账号和应用密码"
     : "请先填写 Bucket、地域、SecretId 和 SecretKey";
@@ -332,6 +341,13 @@ export function openSyncModal() {
           <button class="btn" data-k="pull">立即下载</button>
           <label class="sync-enable"><input type="checkbox" id="sync-enabled" ${s.enabled ? "checked" : ""}> 开启自动同步</label>
         </div>
+        <details class="sync-e2ee" ${s.e2eeOn ? "open" : ""}>
+          <summary>🔒 端到端加密（高级）：云端只存密文，服务商也看不到笔记内容</summary>
+          <label class="sync-enable" style="margin:8px 0"><input type="checkbox" id="e2ee-on" ${s.e2eeOn ? "checked" : ""}> 启用端到端加密（AES-256-GCM，密钥由同步密码经 Argon2id 派生）</label>
+          <label>同步密码 <em class="key-badge" data-key-badge="e2eePass">${s.e2eePass ? "已保存到系统凭据库" : "未设置"}</em>
+            <span class="key-row"><input id="sync-e2ee-pass" type="password" value="" autocomplete="off" placeholder="${s.e2eePass ? "已保存，留空不修改" : "设置一个只有你知道的同步密码（建议 10 位以上）"}">${s.e2eePass ? '<button type="button" class="key-clear" data-sync-clear="e2eePass">清除</button>' : ""}</span></label>
+          <p class="sync-tip">启用后：笔记与附件在上传前于本机加密，云端只看到密文与少量元数据（大小/时间/设备名/密文哈希）。<b>⚠️ 启用前必须先把所有设备（办公室电脑、手机）升级到本版本</b>，旧版本无法解密加密云端；<b>忘记同步密码将无法恢复云端数据</b>。勾选并填好密码后点「立即上传」生效（若云端已有明文数据，需先同步到「本机与云端一致」状态才会切换）。</p>
+        </details>
         <div id="sync-status"></div>
         <div id="sync-doctor" class="sync-doctor" hidden></div>
         <div class="sync-compare" id="sync-compare">正在比对本地与云端…</div>
@@ -381,8 +397,10 @@ export function openSyncModal() {
         btn.onclick = () => {
           const f = btn.dataset.syncClear;
           s[f] = "";
-          const inp = body.querySelector(f === "key" ? "#sync-key" : "#sync-dav-key");
-          if (inp) { inp.value = ""; inp.placeholder = f === "key" ? "请粘贴 SecretKey" : "请粘贴应用密码"; }
+          const sel = f === "key" ? "#sync-key" : f === "davKey" ? "#sync-dav-key" : "#sync-e2ee-pass";
+          const ph = f === "key" ? "请粘贴 SecretKey" : f === "davKey" ? "请粘贴应用密码" : "设置一个只有你知道的同步密码（建议 10 位以上）";
+          const inp = body.querySelector(sel);
+          if (inp) { inp.value = ""; inp.placeholder = ph; }
           btn.remove();
           const badge = btn.closest("label")?.querySelector(".key-badge");
           if (badge) badge.textContent = "未设置";
@@ -410,7 +428,8 @@ export function openSyncModal() {
           if (!s.id) missing.push("SecretId");
           if (!s.key) missing.push("SecretKey");
         }
-        add(missing.length === 0, "配置完整性", missing.length ? `还缺：${missing.join("、")}` : "必填项齐全");
+        if (s.e2eeOn && !s.e2eePass) missing.push("同步密码（已勾选端到端加密）");
+        add(missing.length === 0, "配置完整性", missing.length ? `还缺：${missing.join("、")}` : `必填项齐全${s.e2eeOn ? " · 已启用端到端加密" : ""}`);
         let connOk = false;
         if (missing.length === 0) {
           add(null, "连接测试", "正在连接…");
@@ -432,7 +451,8 @@ export function openSyncModal() {
             if (!m) add(true, "云端数据", "云端还没有笔记", "在本机点「立即上传」建立首次基准");
             else {
               const drift = !!(m.hash && s.baseHash && m.hash !== s.baseHash);
-              add(true, "云端数据", `已有 rev ${m.rev} · 设备 ${m.device || "未知"} · 更新于 ${fmtTime(m.updatedAt || 0)}`, drift ? "云端指纹与本机基线不一致：请先点「立即下载」合并（两边内容都会保留）" : "与本机上次同步基线一致");
+              const encNote = m.enc ? (s.e2eeOn ? "云端已端到端加密" : "⚠ 云端已加密，请勾选端到端加密并填同步密码") : (s.e2eeOn ? "本机已启用加密，点「立即上传」切换云端为密文" : "云端未加密");
+              add(!(m.enc && !s.e2eeOn), "云端数据", `已有 rev ${m.rev} · 设备 ${m.device || "未知"} · 更新于 ${fmtTime(m.updatedAt || 0)} · ${m.enc ? "🔒 已加密" : "未加密"}`, `${encNote}${drift ? "；指纹与本机基线不一致：请先点「立即下载」合并（两边内容都会保留）" : "；与本机上次同步基线一致"}`);
             }
           } catch (e) { add(false, "云端数据", String(e?.message || e)); }
         } else add(null, "云端数据", "连接未通过，跳过");
@@ -454,6 +474,7 @@ export function openSyncModal() {
             v: 1, provider,
             bucket: s.bucket || "", region: s.region || "", id: s.id || "", key: s.key || "",
             davUrl: s.davUrl || "", davUser: s.davUser || "", davKey: s.davKey || "",
+            e2eeOn: !!s.e2eeOn, e2eePass: s.e2eeOn ? (s.e2eePass || "") : "",
           });
           lastPairBlob = pair.blob;
           pairOutBox.hidden = false;
@@ -489,6 +510,12 @@ export function openSyncModal() {
           body.querySelector("#sync-dav-url").value = p.davUrl || "";
           body.querySelector("#sync-dav-user").value = p.davUser || "";
           body.querySelector("#sync-dav-key").value = p.davKey || "";
+          const e2eeChk = body.querySelector("#e2ee-on");
+          if (e2eeChk) e2eeChk.checked = !!p.e2eeOn;
+          const e2eeInp = body.querySelector("#sync-e2ee-pass");
+          if (e2eeInp) e2eeInp.value = p.e2eePass || "";
+          s.e2eeOn = !!p.e2eeOn;
+          s.e2eePass = p.e2eePass || "";
           toggleFields();
           // 本机当作新设备：不沿用旧设备的 rev / 指纹基线，随后由云端对齐（合并，不覆盖）
           s.rev = 0; s.baseHash = ""; s.lastPush = 0;
@@ -526,7 +553,15 @@ export function openSyncModal() {
           const localTime = fmtTime(S.db?.updatedAt || 0);
           const cloudTime = fmtTime(m.updatedAt || 0);
           let verdict, bad = false;
-          if (remoteNewer || noBase) {
+          if (!!m.enc && !s.e2eeOn) {
+            bad = true;
+            verdict = "云端已开启端到端加密 —— 请展开下方「端到端加密」勾选并填写同步密码，再点「立即下载」";
+          } else if (!!m.enc && s.e2eeOn && !s.e2eePass) {
+            bad = true;
+            verdict = "云端已加密，但本机还没填同步密码 —— 请填写后重试";
+          } else if (!m.enc && s.e2eeOn && s.e2eePass && (remoteNewer || noBase || localUnsaved)) {
+            verdict = "本机已启用端到端加密，云端仍是明文 —— 点「立即上传」切换为加密（请确认所有设备已升级到本版本）";
+          } else if (remoteNewer || noBase) {
             verdict = "云端有别的设备写入的新内容 —— 先点「立即下载」合并（两端内容都会保留），合并结果会自动传回云端";
           } else if (localUnsaved) {
             verdict = "本机有尚未上传的修改 —— 点「立即上传」即可（上传前会再核对一次云端有没有被别人改动）";
@@ -535,7 +570,7 @@ export function openSyncModal() {
           }
           box.innerHTML =
             `<div><b>本机</b>：最近修改 ${esc(localTime)} · ${localUnsaved ? "有未上传修改" : "已同步"} · 上次上传 ${s.lastPush ? esc(fmtTime(s.lastPush)) : "从未"}</div>` +
-            `<div><b>云端</b>：最近更新 ${esc(cloudTime)} · rev ${m.rev || 0} · 写入设备 ${esc(m.device || "未知")}</div>` +
+            `<div><b>云端</b>：最近更新 ${esc(cloudTime)} · rev ${m.rev || 0} · 写入设备 ${esc(m.device || "未知")} · ${m.enc ? "🔒 已端到端加密" : "未加密"}</div>` +
             `<div class="sc-verdict" style="color:${bad ? "var(--md-error,#b3261e)" : "var(--md-primary,#006a6a)"}"><b>判定</b>：${esc(verdict)}</div>`;
         } catch (e) {
           box.textContent = `比对失败：${e?.message || e}`;
@@ -616,6 +651,10 @@ export function openSyncModal() {
         s2.davUser = body.querySelector("#sync-dav-user").value.trim();
         const newDavKey = body.querySelector("#sync-dav-key").value.trim();
         if (newDavKey) s2.davKey = newDavKey;
+        const e2eeOnEl = body.querySelector("#e2ee-on");
+        if (e2eeOnEl) s2.e2eeOn = e2eeOnEl.checked;
+        const newPass = body.querySelector("#sync-e2ee-pass").value;
+        if (newPass) s2.e2eePass = newPass; // 留空 = 不修改已保存的同步密码
         s2.enabled = body.querySelector("#sync-enabled").checked;
         saveSyncMeta(); // 配置变更静默落盘，避免“测试连接”就触发上传
       }

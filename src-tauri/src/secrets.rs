@@ -13,11 +13,13 @@
 use std::path::Path;
 
 /// (prefs 下的配置块, 字段名, 凭据 ID)
-pub const FIELDS: [(&str, &str, &str); 4] = [
+pub const FIELDS: [(&str, &str, &str); 5] = [
     ("ai", "apiKey", "ai.apiKey"),
     ("ai", "audioApiKey", "ai.audioApiKey"),
     ("sync", "key", "sync.secretKey"),
     ("sync", "davKey", "sync.davKey"),
+    // 端到端加密的同步密码：同样属于敏感凭据，不进明文 JSON / 备份 / 云端
+    ("sync", "e2eePass", "sync.e2eePass"),
 ];
 
 /// 从 JSON 值中摘出敏感字段。`store(id, Some(值))` 表示保存，`store(id, None)` 表示删除
@@ -306,7 +308,7 @@ mod tests {
             "prefs": {
                 "theme": "dark",
                 "ai": { "baseUrl": "https://x/v1", "apiKey": "sk-1", "audioApiKey": "sk-2", "model": "m" },
-                "sync": { "bucket": "b", "id": "AKID", "key": "cos-secret", "davKey": "dav-secret", "enabled": true }
+                "sync": { "bucket": "b", "id": "AKID", "key": "cos-secret", "davKey": "dav-secret", "e2eePass": "sync-pass", "enabled": true }
             },
             "pages": { "p": { "title": "t" } }
         });
@@ -318,8 +320,9 @@ mod tests {
         assert_eq!(map["ai.audioApiKey"].as_deref(), Some("sk-2"));
         assert_eq!(map["sync.secretKey"].as_deref(), Some("cos-secret"));
         assert_eq!(map["sync.davKey"].as_deref(), Some("dav-secret"));
+        assert_eq!(map["sync.e2eePass"].as_deref(), Some("sync-pass"));
         let text = serde_json::to_string(&v).unwrap();
-        assert!(!text.contains("sk-1") && !text.contains("cos-secret") && !text.contains("dav-secret"));
+        assert!(!text.contains("sk-1") && !text.contains("cos-secret") && !text.contains("dav-secret") && !text.contains("sync-pass"));
         assert_eq!(v["prefs"]["ai"]["baseUrl"], "https://x/v1", "非敏感配置保留");
         assert_eq!(v["prefs"]["sync"]["bucket"], "b");
         assert_eq!(v["prefs"]["theme"], "dark");
@@ -347,7 +350,7 @@ mod tests {
         let orig = json!({
             "prefs": {
                 "ai": { "apiKey": "sk-1", "audioApiKey": "sk-2", "baseUrl": "u" },
-                "sync": { "key": "cos", "davKey": "dav", "bucket": "b" }
+                "sync": { "key": "cos", "davKey": "dav", "e2eePass": "sp", "bucket": "b" }
             }
         });
         let mut stored: HashMap<String, String> = HashMap::new();
@@ -358,7 +361,7 @@ mod tests {
                 None => { stored.remove(id); }
             }
         });
-        assert!(stored.len() == 4);
+        assert!(stored.len() == 5);
         // 模拟落盘后的 JSON：没有密钥
         let disk = serde_json::to_string(&stripped).unwrap();
         assert!(!disk.contains("sk-1"));
@@ -368,6 +371,7 @@ mod tests {
         assert_eq!(loaded["prefs"]["ai"]["audioApiKey"], "sk-2");
         assert_eq!(loaded["prefs"]["sync"]["key"], "cos");
         assert_eq!(loaded["prefs"]["sync"]["davKey"], "dav");
+        assert_eq!(loaded["prefs"]["sync"]["e2eePass"], "sp");
         assert_eq!(loaded["prefs"]["ai"]["baseUrl"], "u");
     }
 

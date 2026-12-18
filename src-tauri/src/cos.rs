@@ -23,7 +23,7 @@ pub struct CosCfg {
     pub secret_key: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct PushReport {
     pub rev: i64,
     pub uploaded_assets: usize,
@@ -46,6 +46,15 @@ pub struct Manifest {
     /// 缺省为空串以兼容旧 manifest。
     #[serde(default)]
     pub hash: String,
+    /// 端到端加密标记（空 = 明文同步），如 "aes-256-gcm-v1"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enc: String,
+    /// 端到端加密盐（base64 16 字节）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub salt: String,
+    /// 同步密码校验值：不解密即可识别「同步密码输错/被更换」
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pass_check: String,
 }
 
 fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -188,6 +197,7 @@ pub fn push_workspace(
     prev_rev: i64,
     since_millis: i64,
     base_hash: &str,
+    passphrase: &str,
 ) -> Result<PushReport, String> {
     let db_path = dir.join("inknote.json");
     if !db_path.exists() {
@@ -200,7 +210,8 @@ pub fn push_workspace(
     // - 云端 hash 为空（旧 manifest）：无指纹可比，只保留残缺闸，平滑升级。
     // - 本地 base_hash 为空（首次上传）：放行。
     // - 两者都非空且不同：别的设备改过云端 → 拒绝，让前端先拉取合并。
-    if let Some(remote) = check_remote(cfg)? {
+    let remote = check_remote(cfg)?;
+    if let Some(remote) = &remote {
         if remote.db_bytes > 0 && (db.len() as i64) * 16 < remote.db_bytes * 10 {
             return Err(format!(
                 "本地数据明显少于云端（{} / {} 字节），拒绝覆盖；请先点「立即下载」拉取最新数据",
@@ -215,7 +226,17 @@ pub fn push_workspace(
         }
     }
 
-    // 收集新附件（按修改时间增量）
+    // 脱敏后按需加密封装（未设置同步密码时与旧版明文同步完全一致）
+    let db_out = crate::store::sanitize_for_sync(&db);
+    let r_enc = remote.as_ref().map(|r| r.enc.as_str()).unwrap_or("");
+    let r_salt = remote.as_ref().map(|r| r.salt.as_str()).unwrap_or("");
+    let r_check = remote.as_ref().map(|r| r.pass_check.as_str()).unwrap_or("");
+    let r_bytes = remote.as_ref().map(|r| r.db_bytes).unwrap_or(0);
+    let r_hash = remote.as_ref().map(|r| r.hash.as_str()).unwrap_or("");
+    let migrating_to_enc = !passphrase.trim().is_empty() && r_enc.is_empty();
+    let sealed = crate::e2ee::seal_for_push(&db_out, passphrase, r_enc, r_salt, r_check, r_bytes, base_hash, r_hash)?;
+
+    // 收集新附件（按修改时间增量）；首次切换到端到端加密时全部重新上传为密文
     let mut assets: Vec<String> = Vec::new();
     let asset_dir = dir.join("assets");
     let mut uploaded = 0usize;
@@ -235,18 +256,19 @@ pub fn push_workspace(
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             assets.push(name.clone());
-            if mtime > since_millis - 5000 {
+            if mtime > since_millis - 5000 || migrating_to_enc {
                 let data = std::fs::read(e.path()).map_err(|er| format!("读取附件 {name} 失败: {er}"))?;
-                put_object(cfg, &format!("inknote/assets/{name}"), &data)?;
+                let payload = match &sealed.key {
+                    Some(k) => crate::e2ee::encrypt(k, &data)?,
+                    None => data,
+                };
+                put_object(cfg, &format!("inknote/assets/{name}"), &payload)?;
                 uploaded += 1;
             }
         }
     }
 
-    // 脱敏后上传：API Key 等本机私有配置不进云端
-    let db_out = crate::store::sanitize_for_sync(&db);
-    let hash = crate::store::content_hash(&db_out);
-    put_object(cfg, "inknote/inknote.json", &db_out)?;
+    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
 
     // manifest 用独占名避免并发覆盖（rev 单调递增）
     let rev = prev_rev + 1;
@@ -255,13 +277,16 @@ pub fn push_workspace(
         device,
         updated_at: chrono::Utc::now().timestamp_millis(),
         assets,
-        db_bytes: db_out.len() as i64,
-        hash: hash.clone(),
+        db_bytes: sealed.blob.len() as i64,
+        hash: sealed.hash.clone(),
+        enc: sealed.enc,
+        salt: sealed.salt,
+        pass_check: sealed.pass_check,
     };
     let body = serde_json::to_vec(&manifest).map_err(|e| format!("序列化 manifest 失败: {e}"))?;
     put_object(cfg, "inknote/manifest.json", &body)?;
 
-    Ok(PushReport { rev, uploaded_assets: uploaded, db_bytes: db.len(), hash })
+    Ok(PushReport { rev, uploaded_assets: uploaded, db_bytes: db.len(), hash: sealed.hash })
 }
 
 /// 查询云端最新版本
@@ -276,7 +301,7 @@ pub fn check_remote(cfg: &CosCfg) -> Result<Option<Manifest>, String> {
 }
 
 /// 拉取：先备份本地，再写入云端数据与缺失附件
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct PullReport {
     pub rev: i64,
     pub assets: usize,
@@ -285,7 +310,7 @@ pub struct PullReport {
     pub hash: String,
 }
 
-pub fn pull_workspace(cfg: &CosCfg, dir: &Path, manifest: &Manifest) -> Result<PullReport, String> {
+pub fn pull_workspace(cfg: &CosCfg, dir: &Path, manifest: &Manifest, passphrase: &str) -> Result<PullReport, String> {
     let db_path = dir.join("inknote.json");
     let mut backup = String::new();
     if db_path.exists() {
@@ -294,8 +319,9 @@ pub fn pull_workspace(cfg: &CosCfg, dir: &Path, manifest: &Manifest) -> Result<P
         std::fs::copy(&db_path, &b).map_err(|e| format!("备份本地数据失败: {e}"))?;
         backup = b.to_string_lossy().to_string();
     }
-    let db = get_object(cfg, "inknote/inknote.json")?
-        .ok_or("云端没有主数据文件")?;
+    let raw = get_object(cfg, "inknote/inknote.json")?.ok_or("云端没有主数据文件")?;
+    // 云端为端到端加密时先在本机解密；密码不对/未填会在改动本地数据之前报错返回
+    let (db, enc_key) = crate::e2ee::open_pulled(&raw, &manifest.enc, &manifest.salt, &manifest.pass_check, passphrase)?;
     // 按页面合并：两端各自写过的内容都不丢（修复整份覆盖导致的多设备丢笔记）
     let merged = if db_path.exists() {
         let local_bytes = std::fs::read(&db_path).unwrap_or_default();
@@ -312,7 +338,13 @@ pub fn pull_workspace(cfg: &CosCfg, dir: &Path, manifest: &Manifest) -> Result<P
         let p = asset_dir.join(name);
         if !p.exists() {
             if let Some(data) = get_object(cfg, &format!("inknote/assets/{name}"))? {
-                std::fs::write(&p, &data).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
+                let plain = match &enc_key {
+                    Some(k) if crate::e2ee::is_encrypted(&data) => {
+                        crate::e2ee::decrypt(k, &data).map_err(|e| format!("解密附件 {name} 失败: {e}"))?
+                    }
+                    _ => data, // 明文附件（未开启加密或迁移前的历史附件）
+                };
+                std::fs::write(&p, &plain).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
                 got += 1;
             }
         }

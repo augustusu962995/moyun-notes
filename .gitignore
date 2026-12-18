@@ -1,6 +1,28 @@
 # 构建产物与依赖
 /src-tauri/target/
+# Android 原生工程：只跟踪源码（返回键桥接 MainActivity.kt、插件、图标、Gradle 配置）；
+# 构建产物 / 签名 / 大体积 .so / 本地路径 / 自动生成配置一律忽略
 /src-tauri/gen/
+!/src-tauri/gen/
+/src-tauri/gen/*
+!/src-tauri/gen/android/
+/src-tauri/gen/android/*
+!/src-tauri/gen/android/app/
+/src-tauri/gen/android/app/*
+!/src-tauri/gen/android/app/src/
+!/src-tauri/gen/android/app/build.gradle.kts
+!/src-tauri/gen/android/app/proguard-rules.pro
+/src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/src/main/assets/
+!/src-tauri/gen/android/*.kts
+!/src-tauri/gen/android/gradle.properties
+!/src-tauri/gen/android/settings.gradle
+!/src-tauri/gen/android/gradlew
+!/src-tauri/gen/android/gradlew.bat
+!/src-tauri/gen/android/gradle/
+!/src-tauri/gen/android/buildSrc/
+!/src-tauri/gen/android/.editorconfig
+!/src-tauri/gen/android/.gitignore
 node_modules/
 *.pdb
 *.rlib

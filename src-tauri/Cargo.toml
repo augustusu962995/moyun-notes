@@ -33,6 +33,9 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 quick-xml = "0.37"
 zip = "2"
 rust_xlsxwriter = "0.105"
+# 端到端加密同步：Argon2id 派生密钥 + AES-256-GCM 加密载荷
+argon2 = "0.5"
+aes-gcm = "0.10"
 
 # Windows 系统凭据管理器（AI Key / COS SecretKey / WebDAV 应用密码加密存储）
 [target.'cfg(windows)'.dependencies]

@@ -12,6 +12,7 @@ pub mod webdav;
 pub mod apk_install;
 mod docx;
 mod updater;
+mod e2ee;
 mod secrets;
 mod store;
 mod tables;
@@ -488,6 +489,9 @@ struct SyncCfg {
     region: String,
     id: String,
     key: String,
+    /// 端到端加密同步密码（空 = 明文同步；由前端从系统凭据库回填）
+    #[serde(default)]
+    passphrase: String,
 }
 
 fn to_cos_cfg(c: &SyncCfg) -> cos::CosCfg {
@@ -506,7 +510,7 @@ fn cos_test(cfg: SyncCfg) -> Result<String, String> {
 
 #[tauri::command]
 fn cos_push(dir: String, cfg: SyncCfg, device: String, rev: i64, since: i64, base_hash: String) -> Result<cos::PushReport, String> {
-    cos::push_workspace(&to_cos_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash)
+    cos::push_workspace(&to_cos_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash, &cfg.passphrase)
 }
 
 #[tauri::command]
@@ -522,9 +526,9 @@ fn cos_pull(dir: String, cfg: SyncCfg, rev: i64, assets: Vec<String>, updated_at
     // pullCheck 每次启动都判定"云端被别设备改过" → 拉取 → reload → 死循环（手机表现为无限跳回欢迎页）。
     let m = match cos::check_remote(&c)? {
         Some(m) => m,
-        None => cos::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new() },
+        None => cos::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
     };
-    cos::pull_workspace(&c, std::path::Path::new(&dir), &m)
+    cos::pull_workspace(&c, std::path::Path::new(&dir), &m, &cfg.passphrase)
 }
 
 /// Android 应用内更新：调起系统安装器（FileProvider content:// URI + APK MIME）。
@@ -542,6 +546,9 @@ struct WebDavSyncCfg {
     url: String,
     user: String,
     key: String,
+    /// 端到端加密同步密码（空 = 明文同步）
+    #[serde(default)]
+    passphrase: String,
 }
 
 fn to_webdav_cfg(c: &WebDavSyncCfg) -> webdav::WebDavCfg {
@@ -559,7 +566,7 @@ fn webdav_test(cfg: WebDavSyncCfg) -> Result<String, String> {
 
 #[tauri::command]
 fn webdav_push(dir: String, cfg: WebDavSyncCfg, device: String, rev: i64, since: i64, base_hash: String) -> Result<webdav::PushReport, String> {
-    webdav::push_workspace(&to_webdav_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash)
+    webdav::push_workspace(&to_webdav_cfg(&cfg), std::path::Path::new(&dir), device, rev, since, &base_hash, &cfg.passphrase)
 }
 
 #[tauri::command]
@@ -573,9 +580,9 @@ fn webdav_pull(dir: String, cfg: WebDavSyncCfg, rev: i64, assets: Vec<String>, u
     // 同 cos_pull：取云端真实 manifest（含 hash），否则 baseHash 回填不上 → pull/reload 死循环
     let m = match webdav::check_remote(&c)? {
         Some(m) => m,
-        None => webdav::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new() },
+        None => webdav::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
     };
-    webdav::pull_workspace(&c, std::path::Path::new(&dir), &m)
+    webdav::pull_workspace(&c, std::path::Path::new(&dir), &m, &cfg.passphrase)
 }
 
 // ---------------- 应用内更新 ----------------

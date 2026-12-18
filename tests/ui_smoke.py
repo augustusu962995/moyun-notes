@@ -279,9 +279,9 @@ def main():
 
         # 9. sync modal: wizard steps + doctor + pairing UI present, WebDAV tab first
         sw = json.loads(c.ev("""import('./js/util.js').then(async u=>{ u.closeModal(); const sy=await import('./js/sync.js'); sy.openSyncModal(); await new Promise(r=>setTimeout(r,350));
-          return JSON.stringify({steps:document.querySelectorAll('.sync-steps li').length, doctor:!!document.querySelector('[data-k="doctor"]'), pairGen:!!document.querySelector('[data-k="pair-gen"]'), pairImp:!!document.querySelector('[data-k="pair-import"]'), firstTab:((document.querySelector('.spp-tab')||{}).dataset||{}).provider});
+          return JSON.stringify({steps:document.querySelectorAll('.sync-steps li').length, doctor:!!document.querySelector('[data-k="doctor"]'), pairGen:!!document.querySelector('[data-k="pair-gen"]'), pairImp:!!document.querySelector('[data-k="pair-import"]'), firstTab:((document.querySelector('.spp-tab')||{}).dataset||{}).provider, e2ee:!!document.querySelector('.sync-e2ee'), e2eeChk:!!document.querySelector('#e2ee-on'), e2eePass:!!document.querySelector('#sync-e2ee-pass'), e2eeUnchecked:(document.querySelector('#e2ee-on')||{}).checked===false});
         })""", True))
-        checks.append(("sync wizard: steps + doctor + pairing UI", sw["steps"] >= 3 and sw["doctor"] and sw["pairGen"] and sw["pairImp"] and sw["firstTab"] == "webdav", sw))
+        checks.append(("sync wizard: steps + doctor + pairing UI + e2ee block", sw["steps"] >= 3 and sw["doctor"] and sw["pairGen"] and sw["pairImp"] and sw["firstTab"] == "webdav" and sw["e2ee"] and sw["e2eeChk"] and sw["e2eePass"] and sw["e2eeUnchecked"], sw))
         c.ev("import('./js/util.js').then(u=>{u.closeModal();return 1})", True)
 
         failed = [n for n, ok, _ in checks if not ok]

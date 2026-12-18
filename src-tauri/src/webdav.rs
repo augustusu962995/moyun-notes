@@ -177,6 +177,7 @@ pub fn push_workspace(
     prev_rev: i64,
     since_millis: i64,
     base_hash: &str,
+    passphrase: &str,
 ) -> Result<PushReport, String> {
     let db_path = dir.join("inknote.json");
     if !db_path.exists() {
@@ -185,7 +186,8 @@ pub fn push_workspace(
     let db = std::fs::read(&db_path).map_err(|e| format!("读取本地数据失败: {e}"))?;
 
     // 残缺闸 + 内容哈希乐观锁（与 COS 一致，防别的设备新内容被覆盖）
-    if let Some(remote) = check_remote(cfg)? {
+    let remote = check_remote(cfg)?;
+    if let Some(remote) = &remote {
         if remote.db_bytes > 0 && (db.len() as i64) * 16 < remote.db_bytes * 10 {
             return Err(format!(
                 "本地数据明显少于云端（{} / {} 字节），拒绝覆盖；请先点「立即下载」拉取最新数据",
@@ -200,6 +202,17 @@ pub fn push_workspace(
         }
     }
 
+    // 脱敏后按需加密封装（未设置同步密码时与旧版明文同步完全一致）
+    let db_out = crate::store::sanitize_for_sync(&db);
+    let r_enc = remote.as_ref().map(|r| r.enc.as_str()).unwrap_or("");
+    let r_salt = remote.as_ref().map(|r| r.salt.as_str()).unwrap_or("");
+    let r_check = remote.as_ref().map(|r| r.pass_check.as_str()).unwrap_or("");
+    let r_bytes = remote.as_ref().map(|r| r.db_bytes).unwrap_or(0);
+    let r_hash = remote.as_ref().map(|r| r.hash.as_str()).unwrap_or("");
+    let migrating_to_enc = !passphrase.trim().is_empty() && r_enc.is_empty();
+    let sealed = crate::e2ee::seal_for_push(&db_out, passphrase, r_enc, r_salt, r_check, r_bytes, base_hash, r_hash)?;
+
+    // 收集附件（按修改时间增量）；首次切换到端到端加密时全部重新上传为密文
     let mut assets: Vec<String> = Vec::new();
     let mut uploaded = 0usize;
     let asset_dir = dir.join("assets");
@@ -219,18 +232,19 @@ pub fn push_workspace(
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             assets.push(name.clone());
-            if mtime > since_millis - 5000 {
+            if mtime > since_millis - 5000 || migrating_to_enc {
                 let data = std::fs::read(e.path()).map_err(|er| format!("读取附件 {name} 失败: {er}"))?;
-                put_object(cfg, &format!("inknote/assets/{name}"), &data)?;
+                let payload = match &sealed.key {
+                    Some(k) => crate::e2ee::encrypt(k, &data)?,
+                    None => data,
+                };
+                put_object(cfg, &format!("inknote/assets/{name}"), &payload)?;
                 uploaded += 1;
             }
         }
     }
 
-    // 脱敏后上传：API Key 等本机私有配置不进云端
-    let db_out = crate::store::sanitize_for_sync(&db);
-    let hash = crate::store::content_hash(&db_out);
-    put_object(cfg, "inknote/inknote.json", &db_out)?;
+    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
 
     let rev = prev_rev + 1;
     let manifest = Manifest {
@@ -238,22 +252,25 @@ pub fn push_workspace(
         device,
         updated_at: chrono::Utc::now().timestamp_millis(),
         assets,
-        db_bytes: db_out.len() as i64,
-        hash: hash.clone(),
+        db_bytes: sealed.blob.len() as i64,
+        hash: sealed.hash.clone(),
+        enc: sealed.enc,
+        salt: sealed.salt,
+        pass_check: sealed.pass_check,
     };
     let body = serde_json::to_vec(&manifest).map_err(|e| format!("序列化 manifest 失败: {e}"))?;
     put_object(cfg, "inknote/manifest.json", &body)?;
 
     Ok(PushReport {
         rev,
-        hash,
+        hash: sealed.hash,
         uploaded_assets: uploaded,
         db_bytes: db_out.len(),
     })
 }
 
 /// 拉取：先备份本地，再写入云端数据与缺失附件
-pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest) -> Result<PullReport, String> {
+pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest, passphrase: &str) -> Result<PullReport, String> {
     let db_path = dir.join("inknote.json");
     let mut backup = String::new();
     if db_path.exists() {
@@ -262,7 +279,9 @@ pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest) -> Resul
         std::fs::copy(&db_path, &b).map_err(|e| format!("备份本地数据失败: {e}"))?;
         backup = b.to_string_lossy().to_string();
     }
-    let db = get_object(cfg, "inknote/inknote.json")?.ok_or("云端没有主数据文件")?;
+    let raw = get_object(cfg, "inknote/inknote.json")?.ok_or("云端没有主数据文件")?;
+    // 云端为端到端加密时先在本机解密；密码不对/未填会在改动本地数据之前报错返回
+    let (db, enc_key) = crate::e2ee::open_pulled(&raw, &manifest.enc, &manifest.salt, &manifest.pass_check, passphrase)?;
     // 按页面合并：两端各自写过的内容都不丢（修复整份覆盖导致的多设备丢笔记）
     let merged = if db_path.exists() {
         let local_bytes = std::fs::read(&db_path).unwrap_or_default();
@@ -279,7 +298,13 @@ pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest) -> Resul
         let p = asset_dir.join(name);
         if !p.exists() {
             if let Some(data) = get_object(cfg, &format!("inknote/assets/{name}"))? {
-                std::fs::write(&p, &data).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
+                let plain = match &enc_key {
+                    Some(k) if crate::e2ee::is_encrypted(&data) => {
+                        crate::e2ee::decrypt(k, &data).map_err(|e| format!("解密附件 {name} 失败: {e}"))?
+                    }
+                    _ => data, // 明文附件（未开启加密或迁移前的历史附件）
+                };
+                std::fs::write(&p, &plain).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
                 got += 1;
             }
         }
@@ -291,4 +316,181 @@ pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest) -> Resul
         backup,
         hash: manifest.hash.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// 最小可用的内存 WebDAV 服务（PUT/GET/MKCOL），用于端到端加密同步的完整往返测试
+    fn mock_dav() -> (String, Arc<Mutex<HashMap<String, Vec<u8>>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let st = store.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut s) = conn else { break };
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let head_end = loop {
+                        match s.read(&mut tmp) {
+                            Ok(0) => return,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos;
+                                }
+                            }
+                            Err(_) => return,
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let mut lines = headers.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut it = req_line.split_whitespace();
+                    let method = it.next().unwrap_or("").to_string();
+                    let path = it.next().unwrap_or("").trim_start_matches('/').to_string();
+                    let mut cl = 0usize;
+                    for l in lines {
+                        if let Some((k, v)) = l.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = buf[head_end + 4..].to_vec();
+                    while body.len() < cl {
+                        match s.read(&mut tmp) {
+                            Ok(0) => break,
+                            Ok(n) => body.extend_from_slice(&tmp[..n]),
+                            Err(_) => break,
+                        }
+                    }
+                    body.truncate(cl);
+                    let (status, resp_body): (&str, Vec<u8>) = match method.as_str() {
+                        "MKCOL" => ("201 Created", Vec::new()),
+                        "PUT" => {
+                            st.lock().unwrap().insert(path, body);
+                            ("200 OK", Vec::new())
+                        }
+                        "GET" => match st.lock().unwrap().get(&path) {
+                            Some(v) => ("200 OK", v.clone()),
+                            None => ("404 Not Found", Vec::new()),
+                        },
+                        "DELETE" => {
+                            st.lock().unwrap().remove(&path);
+                            ("204 No Content", Vec::new())
+                        }
+                        _ => ("405 Method Not Allowed", Vec::new()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.write_all(&resp_body);
+                });
+            }
+        });
+        (format!("http://{}", addr), store)
+    }
+
+    fn tmp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("inknote-e2ee-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("assets")).unwrap();
+        d
+    }
+
+    fn dav(url: &str) -> WebDavCfg {
+        WebDavCfg { url: url.to_string(), user: "u".into(), key: "k".into() }
+    }
+
+    #[test]
+    fn e2ee_push_pull_two_devices_roundtrip() {
+        let (url, store) = mock_dav();
+        let a = tmp_dir("a");
+        let b = tmp_dir("b");
+        let db_a = r#"{"prefs":{"theme":"dark"},"notebooks":[],"pages":{"p1":{"id":"p1","title":"A的私密笔记","blocks":[{"id":"b1","type":"text","html":"TOP-SECRET-CONTENT"}]}}}"#;
+        std::fs::write(a.join("inknote.json"), db_a).unwrap();
+        std::fs::write(a.join("assets/apic.png"), b"TOP-SECRET-ASSET").unwrap();
+
+        // 1) 设备 A 首次推送（明文）
+        let r1 = push_workspace(&dav(&url), &a, "devA".into(), 0, 0, "", "").unwrap();
+        let m1 = check_remote(&dav(&url)).unwrap().unwrap();
+        assert!(m1.enc.is_empty(), "未设同步密码时应保持明文同步");
+
+        // 2) 设备 B 拉取明文（合并逻辑会重排 JSON 键，按语义比较）
+        let json_eq = |path: &std::path::Path, expect: &str| {
+            let got: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let exp: serde_json::Value = serde_json::from_str(expect).unwrap();
+            assert_eq!(got, exp, "本地 JSON 内容应与预期等价");
+        };
+        pull_workspace(&dav(&url), &b, &m1, "").unwrap();
+        json_eq(&b.join("inknote.json"), db_a);
+        assert_eq!(std::fs::read(b.join("assets/apic.png")).unwrap(), b"TOP-SECRET-ASSET");
+
+        // 3) A 开启端到端加密（本机基线 == 云端明文指纹，允许切换）
+        let r2 = push_workspace(&dav(&url), &a, "devA".into(), r1.rev, 0, &r1.hash, "correct-pass").unwrap();
+        assert_ne!(r2.hash, r1.hash);
+        {
+            let g = store.lock().unwrap();
+            let payload = g.get("inknote/inknote.json").unwrap();
+            assert!(crate::e2ee::is_encrypted(payload), "云端主数据必须是 INKENC1 密文");
+            assert!(!payload.windows(17).any(|w| w == b"TOP-SECRET-CONTENT"));
+            let asset = g.get("inknote/assets/apic.png").unwrap();
+            assert!(crate::e2ee::is_encrypted(asset), "迁移时旧附件应重新上传为密文");
+            assert!(!asset.windows(16).any(|w| w == b"TOP-SECRET-ASSET"));
+            let man = String::from_utf8(g.get("inknote/manifest.json").unwrap().clone()).unwrap();
+            assert!(man.contains("\"enc\":\"aes-256-gcm-v1\""));
+            assert!(!man.contains("TOP-SECRET") && !man.contains("correct-pass"));
+        }
+        let m2 = check_remote(&dav(&url)).unwrap().unwrap();
+        assert_eq!(m2.enc, "aes-256-gcm-v1");
+        assert!(!m2.salt.is_empty() && !m2.pass_check.is_empty());
+
+        // 4) B 未填密码 / 填错密码拉取：明确报错，且本地数据不被破坏
+        let err = pull_workspace(&dav(&url), &b, &m2, "").unwrap_err();
+        assert!(err.contains("端到端加密"), "{err}");
+        let err2 = pull_workspace(&dav(&url), &b, &m2, "wrong-pass").unwrap_err();
+        assert!(err2.contains("同步密码不对") || err2.contains("校验值"), "{err2}");
+        json_eq(&b.join("inknote.json"), db_a);
+
+        // 5) B 填对密码拉取：解密 + 合并成功，附件也解密回明文
+        let r3 = pull_workspace(&dav(&url), &b, &m2, "correct-pass").unwrap();
+        assert_eq!(r3.hash, m2.hash);
+        let db_b = std::fs::read_to_string(b.join("inknote.json")).unwrap();
+        assert!(db_b.contains("TOP-SECRET-CONTENT"));
+        assert_eq!(std::fs::read(b.join("assets/apic.png")).unwrap(), b"TOP-SECRET-ASSET");
+
+        // 6) B 改内容后带密码推送（复用 salt / 校验值），A 再拉取能解出新内容
+        // 合并规则取「更丰富」的块，所以 B 的新内容写得比旧内容长，才能验证云端新版本被合并进来
+        let db_b2 = db_b.replace("TOP-SECRET-CONTENT", "B新增的内容：这是设备B解锁加密云端后写入并重新加密上传的一段更长的文字");
+        std::fs::write(b.join("inknote.json"), &db_b2).unwrap();
+        let r4 = push_workspace(&dav(&url), &b, "devB".into(), r3.rev, 0, &r3.hash, "correct-pass").unwrap();
+        let m4 = check_remote(&dav(&url)).unwrap().unwrap();
+        assert_eq!(m4.salt, m2.salt, "已加密云端必须复用 salt");
+        assert_eq!(m4.pass_check, m2.pass_check);
+        pull_workspace(&dav(&url), &a, &m4, "correct-pass").unwrap();
+        let db_a2 = std::fs::read_to_string(a.join("inknote.json")).unwrap();
+        assert!(db_a2.contains("设备B解锁加密云端后写入"), "A 应能解密并合并 B 推送的新内容");
+
+        // 7) 错误密码推送 / 明文推送覆盖加密云端：都必须被拒绝
+        let perr = push_workspace(&dav(&url), &b, "devB".into(), r4.rev, 0, &r4.hash, "wrong-pass").unwrap_err();
+        assert!(perr.contains("同步密码与云端不一致"), "{perr}");
+        let perr2 = push_workspace(&dav(&url), &b, "devB".into(), r4.rev, 0, &r4.hash, "").unwrap_err();
+        assert!(perr2.contains("拒绝用明文覆盖"), "{perr2}");
+
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-path name="my_images" path="." />
+  <cache-path name="my_cache_images" path="." />
+  <!-- 应用内更新：APK 实际下载在 app_data_dir()/update/，Android 上 app_data_dir()
+       是 getDataDir()（/data/user/0/<pkg>），不是 files/。用 root-path 覆盖整个
+       应用私有目录，FileProvider 才能为更新包生成可读的 content:// URI。 -->
+  <root-path name="app_data" path="." />
+  <files-path name="app_files" path="." />
+</paths>

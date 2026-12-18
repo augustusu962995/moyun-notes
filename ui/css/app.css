@@ -2758,3 +2758,15 @@ html[data-theme="dark"][data-glass="off"] {
   .ai-grid, .ai-picks { grid-template-columns: 1fr; }
   .sync-doc-row b { flex-basis: 60px; }
 }
+
+/* 端到端加密设置块（sync.js） */
+.sync-e2ee { margin-top: 2px; border: 1px solid var(--md-outline-variant); border-radius: 12px; padding: 10px 12px; }
+.sync-e2ee summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--md-on-surface); }
+.sync-e2ee[open] summary { margin-bottom: 6px; }
+.sync-e2ee label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--md-on-surface-variant); margin-bottom: 8px; }
+.sync-e2ee label.sync-enable { flex-direction: row; align-items: center; gap: 6px; }
+.sync-e2ee input[type="password"] {
+  width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-lowest, transparent);
+  color: inherit; font-size: 12.5px; resize: vertical; word-break: break-all;
+}
