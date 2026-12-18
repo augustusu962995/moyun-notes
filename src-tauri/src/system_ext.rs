@@ -86,7 +86,7 @@ pub fn set_autostart(enabled: bool) -> Result<AutostartState, String> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AiConfig {
     pub base_url: String,
@@ -120,6 +120,28 @@ fn endpoint(base: &str, tail: &str) -> String {
     }
 }
 
+/// 把 AI 接口的 HTTP 错误翻译成人话（附服务商原始报错摘要，便于定位 Key / 模型 / 地址问题）
+pub fn friendly_ai_error(code: u16, body: &str) -> String {
+    let hint = match code {
+        400 => "请求被拒绝：常见原因是模型名不对、模型不支持该功能，或参数不被接受",
+        401 => "API Key 无效或已过期，请检查 Key 是否填对/是否被吊销",
+        402 => "账户余额不足或未开通付费",
+        403 => "没有权限访问该模型或接口（也可能账号/地区受限）",
+        404 => "地址或模型不存在：检查接口地址是否以 /v1 结尾、模型名是否正确",
+        408 => "请求超时，请检查网络",
+        413 => "请求内容过大",
+        429 => "请求太频繁或余额/额度不足，请稍后再试",
+        500..=599 => "服务商暂时不可用（服务端错误），请稍后再试",
+        _ => "接口返回错误",
+    };
+    let detail: String = body.chars().filter(|c| !c.is_control()).take(180).collect();
+    if detail.trim().is_empty() {
+        format!("{hint}（HTTP {code}）")
+    } else {
+        format!("{hint}（HTTP {code}：{}）", detail.trim())
+    }
+}
+
 /// 统一的 POST JSON：返回响应 JSON；错误里带上响应体前 300 字，方便定位模型/Key 问题
 fn post_json(url: &str, api_key: &str, body: &serde_json::Value, read_secs: u64, max_bytes: usize) -> Result<serde_json::Value, String> {
     let agent = ureq::AgentBuilder::new()
@@ -139,7 +161,7 @@ fn post_json(url: &str, api_key: &str, body: &serde_json::Value, read_secs: u64,
             let mut buf = Vec::new();
             let _ = std::io::Read::take(&mut r.into_reader(), 4096).read_to_end(&mut buf);
             let t = String::from_utf8_lossy(&buf);
-            format!("AI 接口返回 {code}: {}", t.chars().take(300).collect::<String>())
+            friendly_ai_error(code, &t)
         }
         ureq::Error::Transport(t) => format!("连接 AI 接口失败: {t}"),
     })?;
@@ -298,12 +320,11 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
         ureq::Error::Status(code, r) => {
             let mut buf = Vec::new();
             let _ = std::io::Read::take(&mut r.into_reader(), 4096).read_to_end(&mut buf);
-            let hint = if code == 404 || code == 400 {
-                "（该服务商可能不提供 /audio/transcriptions 语音转写：可在 设置 → AI 与 MCP 填「语音接口地址 / 语音 Key」，例如支持 whisper 的服务）"
-            } else if code == 401 || code == 403 {
-                "（语音接口鉴权失败：检查语音 Key 或接口地址是否有权限）"
+            let txt = String::from_utf8_lossy(&buf).to_string();
+            let extra = if code == 404 || code == 400 {
+                "。若该服务商不提供 /audio/transcriptions 语音转写，请在「高级」里填独立语音接口地址/Key（如 OpenAI whisper-1、Groq whisper）"
             } else { "" };
-            format!("语音识别接口返回 {code}{hint}: {}", String::from_utf8_lossy(&buf).chars().take(240).collect::<String>())
+            format!("{}{}", friendly_ai_error(code, &txt), extra)
         }
         ureq::Error::Transport(t) => format!("连接语音识别接口失败: {t}"),
     })?;
@@ -333,6 +354,114 @@ pub fn ai_test(cfg: AiConfig) -> Result<String, String> {
         16,
     )?;
     Ok(reply.chars().take(80).collect())
+}
+
+/// 拉取服务商可用模型列表（GET {baseUrl}/models），供设置页下拉选择，不必手打模型名
+pub fn ai_list_models(cfg: &AiConfig) -> Result<Vec<String>, String> {
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("还没有配置 AI 接口地址".into());
+    }
+    let url = endpoint(base, "/models");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(25))
+        .build();
+    let mut req = agent.get(&url).set("User-Agent", "InkNote-AI/1.0");
+    if !cfg.api_key.trim().is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
+    }
+    let resp = req.call().map_err(|e| match e {
+        ureq::Error::Status(code, r) => {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::take(&mut r.into_reader(), 4096).read_to_end(&mut buf);
+            friendly_ai_error(code, &String::from_utf8_lossy(&buf))
+        }
+        ureq::Error::Transport(t) => format!("连接 AI 接口失败: {t}"),
+    })?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取模型列表失败: {e}"))?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("解析模型列表失败: {e}"))?;
+    let arr = v.get("data").and_then(|d| d.as_array()).or_else(|| v.as_array());
+    let mut ids: Vec<String> = match arr {
+        Some(a) => a
+            .iter()
+            .filter_map(|m| {
+                m.get("id")
+                    .or_else(|| m.get("name"))
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    ids.sort();
+    ids.dedup();
+    ids.truncate(300);
+    if ids.is_empty() {
+        return Err("该服务商没有返回模型列表，请手动填写模型名".into());
+    }
+    Ok(ids)
+}
+
+/// 生成 0.25 秒 16kHz 单声道 16bit 静音 WAV 的 data URL，用于探测语音转写接口
+fn probe_wav_data_url() -> String {
+    use base64::Engine;
+    let samples: u32 = 4000; // 0.25s @ 16kHz
+    let data_len = samples * 2;
+    let mut w = Vec::with_capacity(44 + data_len as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data_len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&16000u32.to_le_bytes());
+    w.extend_from_slice(&(16000u32 * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data_len.to_le_bytes());
+    w.resize(44 + data_len as usize, 0);
+    format!("data:audio/wav;base64,{}", base64::engine::general_purpose::STANDARD.encode(&w))
+}
+
+/// 分项连通性测试：chat（对话）/ vision（识图，1x1 测试图）/ audio（语音转写，0.25s 静音 WAV）
+pub fn ai_probe(cfg: &AiConfig, kind: &str) -> Result<String, String> {
+    match kind {
+        "chat" | "" => {
+            let reply = ai_chat(
+                cfg.clone(),
+                "你是一个连通性测试助手。".into(),
+                "请只回复两个字：正常".into(),
+                16,
+            )?;
+            Ok(format!("对话正常：{}", reply.chars().take(40).collect::<String>()))
+        }
+        "vision" => {
+            const PNG_1X1: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+            let reply = ai_vision(
+                cfg.clone(),
+                "你是一个连通性测试助手。".into(),
+                "这是一张 1x1 像素的测试图，请只回复一个字：好".into(),
+                vec![PNG_1X1.to_string()],
+                8,
+            )?;
+            Ok(format!("识图正常：{}", reply.chars().take(40).collect::<String>()))
+        }
+        "audio" => {
+            let out = ai_transcribe(cfg.clone(), probe_wav_data_url(), "probe.wav".into(), "zh".into())?;
+            if out.trim().is_empty() {
+                Ok("语音接口可用（静音测试返回空文本属正常）".into())
+            } else {
+                Ok(format!("语音接口可用：{}", out.chars().take(30).collect::<String>()))
+            }
+        }
+        other => Err(format!("不支持的测试类型: {other}")),
+    }
 }
 
 #[cfg(test)]
@@ -426,5 +555,111 @@ mod ai_tests {
 
         let base3 = mock(r#"{"choices":[{"message":{"content":"正常"}}]}"#);
         assert_eq!(ai_chat(cfg(base3), "s".into(), "u".into(), 16).unwrap(), "正常");
+    }
+
+    /// 通用 mock：应答 1 次请求（任意方法），返回指定状态行与 JSON 体
+    fn mock_raw(status: &'static str, body: &'static str) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut data = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    match s.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            data.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&data[..pos]).to_lowercase();
+                                let chunked = head.contains("transfer-encoding: chunked");
+                                let cl = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                                let body_part = &data[pos + 4..];
+                                if chunked {
+                                    // ureq 对无固定长度的请求体用 chunked：读到终止块 0\r\n\r\n 才算收完
+                                    if body_part.windows(5).any(|w| w == b"0\r\n\r\n") { break; }
+                                } else if data.len() >= pos + 4 + cl {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    #[test]
+    fn friendly_error_translates_common_status_codes() {
+        let e401 = friendly_ai_error(401, r#"{"error":{"message":"Incorrect API key"}}"#);
+        assert!(e401.contains("API Key 无效"), "{e401}");
+        assert!(e401.contains("HTTP 401") && e401.contains("Incorrect API key"), "{e401}");
+        let e404 = friendly_ai_error(404, "");
+        assert!(e404.contains("地址或模型不存在") && e404.contains("HTTP 404"), "{e404}");
+        let e429 = friendly_ai_error(429, "rate limit");
+        assert!(e429.contains("额度") && e429.contains("rate limit"), "{e429}");
+        let e503 = friendly_ai_error(503, "");
+        assert!(e503.contains("服务商暂时不可用"), "{e503}");
+    }
+
+    #[test]
+    fn list_models_sorts_dedups_and_limits() {
+        let base = mock_raw("200 OK", r#"{"data":[{"id":"b-model"},{"id":"a-model"},{"id":"b-model"}]}"#);
+        let c = cfg(base);
+        assert_eq!(ai_list_models(&c).unwrap(), vec!["a-model".to_string(), "b-model".to_string()]);
+        // 401 被翻译成人话
+        let base2 = mock_raw("401 Unauthorized", r#"{"error":{"message":"Incorrect API key provided"}}"#);
+        let err = ai_list_models(&cfg(base2)).unwrap_err();
+        assert!(err.contains("API Key 无效") && err.contains("HTTP 401"), "{err}");
+    }
+
+    #[test]
+    fn probe_vision_and_audio() {
+        let base = mock_raw("200 OK", r#"{"choices":[{"message":{"content":"好"}}]}"#);
+        let msg = ai_probe(&cfg(base), "vision").unwrap();
+        assert!(msg.contains("识图正常"), "{msg}");
+        let base2 = mock_raw("200 OK", r#"{"text":""}"#);
+        let msg2 = ai_probe(&cfg(base2), "audio").unwrap();
+        assert!(msg2.contains("语音接口可用"), "{msg2}");
+        let base3 = mock_raw("200 OK", r#"{"choices":[{"message":{"content":"正常"}}]}"#);
+        let msg3 = ai_probe(&cfg(base3), "chat").unwrap();
+        assert!(msg3.contains("对话正常") && msg3.contains("正常"), "{msg3}");
+    }
+
+    #[test]
+    fn probe_wav_is_valid_wav_data_url() {
+        let u = probe_wav_data_url();
+        assert!(u.starts_with("data:audio/wav;base64,"));
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(u.split_once(',').unwrap().1).unwrap();
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert!(bytes.len() > 8000);
+    }
+
+    #[test]
+    #[ignore = "manual live network check; run with: cargo test --lib live_ -- --ignored --nocapture"]
+    fn live_openai_invalid_key_is_translated() {
+        let c = AiConfig {
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: "sk-invalid-for-connectivity-test".into(),
+            model: "gpt-4o-mini".into(),
+            vision_model: String::new(),
+            audio_model: String::new(),
+            audio_base_url: String::new(),
+            audio_api_key: String::new(),
+        };
+        let err = ai_list_models(&c).unwrap_err();
+        println!("LIVE [openai] ai_list_models error: {err}");
+        // DeepSeek 国内可直连：用无效 Key 验证真实 HTTP 401 被翻译成人话
+        let d = AiConfig { base_url: "https://api.deepseek.com/v1".into(), api_key: "sk-invalid-for-connectivity-test".into(), ..c };
+        let err2 = ai_list_models(&d).unwrap_err();
+        println!("LIVE [deepseek] ai_list_models error: {err2}");
+        assert!(err2.contains("HTTP 401") && err2.contains("API Key 无效"), "unexpected deepseek error: {err2}");
     }
 }

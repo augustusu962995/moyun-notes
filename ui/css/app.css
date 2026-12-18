@@ -2706,3 +2706,55 @@ html[data-theme="dark"][data-glass="off"] {
   .toolbar .tb-btn { padding: 0 8px; width: 40px; justify-content: center; }
   :root { --drawer-w: 200px; --list-w: 196px; }
 }
+
+/* =====================================================================
+   20. AI 设置页（服务商预设 / 模型下拉 / 分项测试）与同步向导（步骤 / 体检 / 配对码）
+   ===================================================================== */
+.ai-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 10px; margin-bottom: 12px; }
+.ai-grid .set-field { margin-bottom: 0; }
+.set-field select {
+  width: 100%; box-sizing: border-box; height: 42px; padding: 0 10px; border-radius: 10px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-lowest, transparent);
+  color: inherit; font-size: 13.5px; outline: none;
+}
+.set-field select:focus { border-color: var(--md-primary, #1f7a6f); }
+.ai-model-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 12px; }
+.ai-hint { font-size: 12px; color: var(--md-on-surface-variant); }
+.ai-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.ai-picks .set-field { margin-bottom: 0; }
+.set-adv { margin: 8px 0 4px; border: 1px solid var(--md-outline-variant); border-radius: 10px; padding: 8px 12px; }
+.set-adv summary { cursor: pointer; font-size: 12.5px; color: var(--md-on-surface-variant); font-weight: 600; }
+.set-adv[open] summary { margin-bottom: 10px; }
+.ai-test-out { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ai-test-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; background: var(--md-surface-container-low, rgba(0, 0, 0, .03)); }
+.ai-test-row .ai-test-dot { flex: 0 0 auto; width: 16px; text-align: center; font-weight: 700; color: var(--md-on-surface-variant); }
+.ai-test-row.ok .ai-test-dot { color: #1b7f4b; }
+.ai-test-row.bad .ai-test-dot { color: #b3261e; }
+.ai-test-row b { flex: 0 0 auto; }
+.ai-test-row span:last-child { flex: 1 1 auto; word-break: break-word; }
+
+.sync-steps { margin: 2px 0 4px; padding-left: 20px; font-size: 12.5px; line-height: 1.65; color: var(--md-on-surface); }
+.sync-steps li + li { margin-top: 2px; }
+.sync-steps code { font-size: 11.5px; background: var(--md-surface-container-high); padding: 1px 5px; border-radius: 4px; }
+.sync-doctor { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.sync-doc-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; background: var(--md-surface-container-low, rgba(0, 0, 0, .03)); }
+.sync-doc-dot { flex: 0 0 auto; width: 16px; text-align: center; font-weight: 700; color: var(--md-on-surface-variant); }
+.sync-doc-row.ok .sync-doc-dot { color: #1b7f4b; }
+.sync-doc-row.bad .sync-doc-dot { color: #b3261e; }
+.sync-doc-row b { flex: 0 0 76px; }
+.sync-doc-row > span:last-child { flex: 1 1 auto; word-break: break-word; }
+.sync-doc-row small { display: block; margin-top: 2px; color: var(--md-on-surface-variant); line-height: 1.45; }
+.sync-pair { margin-top: 12px; border: 1px solid var(--md-outline-variant); border-radius: 12px; padding: 10px 12px; }
+.sync-pair summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--md-on-surface); }
+.sync-pair[open] summary { margin-bottom: 8px; }
+.sync-pair label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--md-on-surface-variant); margin-bottom: 8px; }
+.sync-pair input, .sync-pair textarea {
+  font-family: inherit; font-size: 12.5px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-lowest, transparent);
+  color: inherit; resize: vertical; word-break: break-all;
+}
+.sync-pair-in { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--md-outline-variant); }
+@media (max-width: 640px) {
+  .ai-grid, .ai-picks { grid-template-columns: 1fr; }
+  .sync-doc-row b { flex-basis: 60px; }
+}

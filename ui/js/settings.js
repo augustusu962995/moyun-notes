@@ -154,7 +154,30 @@ for line in sys.stdin:
 `;
 
 function aiCfg() {
-  return S.db.prefs.ai || (S.db.prefs.ai = { baseUrl: "", apiKey: "", model: "", visionModel: "", audioModel: "", audioBaseUrl: "", audioApiKey: "" });
+  return S.db.prefs.ai || (S.db.prefs.ai = { provider: "", baseUrl: "", apiKey: "", model: "", visionModel: "", audioModel: "", audioBaseUrl: "", audioApiKey: "" });
+}
+
+/* AI 服务商预设：只预填接口地址与常用模型；模型名还可以用「刷新模型列表」从服务商 /models 拉取后下拉选择。
+   预设的模型名仅供参考（服务商可能调整/下线），以刷新出来的列表或官方文档为准。 */
+const AI_PROVIDERS = [
+  { id: "deepseek", name: "DeepSeek（国内可直连）", baseUrl: "https://api.deepseek.com/v1", chat: "deepseek-chat", vision: "", audio: "" },
+  { id: "dashscope", name: "通义千问（阿里云百炼）", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", chat: "qwen-plus", vision: "qwen-vl-max", audio: "" },
+  { id: "zhipu", name: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/paas/v4", chat: "glm-4-flash", vision: "glm-4v-flash", audio: "" },
+  { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", chat: "gpt-4o-mini", vision: "gpt-4o", audio: "whisper-1" },
+  { id: "siliconflow", name: "硅基流动 SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1", chat: "Qwen/Qwen2.5-7B-Instruct", vision: "Qwen/Qwen2.5-VL-72B-Instruct", audio: "FunAudioLLM/SenseVoiceSmall" },
+  { id: "groq", name: "Groq（语音识别快）", baseUrl: "https://api.groq.com/openai/v1", chat: "llama-3.3-70b-versatile", vision: "", audio: "whisper-large-v3-turbo" },
+  { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", chat: "", vision: "", audio: "" },
+  { id: "custom", name: "自定义（手动填写地址与模型）", baseUrl: "", chat: "", vision: "", audio: "" },
+];
+let aiModelsCache = { baseUrl: "", list: [] };
+function aiProviderOf(c) {
+  if (c.provider) {
+    const hit = AI_PROVIDERS.find((p) => p.id === c.provider);
+    if (hit) return hit;
+  }
+  const base = (c.baseUrl || "").trim().replace(/\/$/, "");
+  const byUrl = base && AI_PROVIDERS.find((p) => p.id !== "custom" && p.baseUrl && p.baseUrl === base);
+  return byUrl || AI_PROVIDERS[AI_PROVIDERS.length - 1];
 }
 
 function tabHtml(tab) {
@@ -203,30 +226,58 @@ function tabHtml(tab) {
   }
   if (tab === "ai") {
     const c = aiCfg();
+    const prov = aiProviderOf(c);
+    const models = aiModelsCache.baseUrl && aiModelsCache.baseUrl === (c.baseUrl || "").trim() ? aiModelsCache.list : [];
+    const opts = (cur, allowInherit) => {
+      const list = models.slice();
+      if (cur && !list.includes(cur)) list.unshift(cur);
+      return `<option value="">${allowInherit ? "（留空沿用对话模型）" : "（请选择）"}</option>` +
+        list.map((m) => `<option value="${esc(m)}" ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("");
+    };
+    const modelHint = [prov.chat && `对话 ${prov.chat}`, prov.vision && `识图 ${prov.vision}`, prov.audio && `语音 ${prov.audio}`].filter(Boolean).join(" · ");
     return `<h3 class="set-h">${tr("人工智能")}</h3>
-      <p class="set-desc">${tr("配置兼容 OpenAI 的接口，让 AI 帮你整理与记录")}</p>
-      <label class="set-field"><span>${tr("AI 接口地址")}</span>
-        <input data-ai="baseUrl" value="${esc(c.baseUrl || "")}" placeholder="https://api.openai.com/v1"></label>
+      <p class="set-desc">${tr("三步：选服务商 → 填 API Key → 刷新模型列表选模型并测试。请求由本机直连服务商，Key 存系统凭据库，不上传云端。")}</p>
+      <div class="ai-grid">
+        <label class="set-field"><span>${tr("服务商")}</span>
+          <select data-ai="provider">${AI_PROVIDERS.map((p) => `<option value="${p.id}" ${p.id === prov.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
+        <label class="set-field"><span>${tr("AI 接口地址")}</span>
+          <input data-ai="baseUrl" value="${esc(c.baseUrl || "")}" placeholder="https://api.deepseek.com/v1"></label>
+      </div>
       <label class="set-field"><span>${tr("API Key")} <em class="key-badge" data-key-badge="apiKey">${c.apiKey ? tr("已保存到系统凭据库") : tr("未设置")}</em></span>
         <span class="key-row"><input data-ai="apiKey" data-secret type="password" value="" autocomplete="off" placeholder="${c.apiKey ? tr("已保存，留空不修改；输入则覆盖") : "sk-..."}">${c.apiKey ? `<button type="button" class="key-clear" data-ai-clear="apiKey">${tr("清除")}</button>` : ""}</span></label>
-      <label class="set-field"><span>${tr("模型")}</span>
-        <input data-ai="model" value="${esc(c.model || "")}" placeholder="gpt-4o-mini / deepseek-chat"></label>
-      <label class="set-field"><span>${tr("识图模型（截图分析）")}</span>
-        <input data-ai="visionModel" value="${esc(c.visionModel || "")}" placeholder="gpt-4o / qwen-vl-max / glm-4v（留空沿用上面的模型）"></label>
-      <label class="set-field"><span>${tr("语音识别模型")}</span>
-        <input data-ai="audioModel" value="${esc(c.audioModel || "")}" placeholder="whisper-1（留空默认 whisper-1）"></label>
-      <label class="set-field"><span>${tr("语音接口地址（可选，独立服务商时填）")}</span>
-        <input data-ai="audioBaseUrl" value="${esc(c.audioBaseUrl || "")}" placeholder="https://api.groq.com/openai/v1（留空沿用上面接口地址）"></label>
-      <label class="set-field"><span>${tr("语音接口 Key（可选）")} <em class="key-badge" data-key-badge="audioApiKey">${c.audioApiKey ? tr("已保存到系统凭据库") : tr("未设置")}</em></span>
-        <span class="key-row"><input data-ai="audioApiKey" data-secret type="password" value="" autocomplete="off" placeholder="${c.audioApiKey ? tr("已保存，留空不修改；输入则覆盖") : tr("sk-...（留空沿用上面的 Key）")}">${c.audioApiKey ? `<button type="button" class="key-clear" data-ai-clear="audioApiKey">${tr("清除")}</button>` : ""}</span></label>
+      <div class="ai-model-bar">
+        <button type="button" class="btn" data-ai-models>${tr("刷新模型列表")}</button>
+        <span class="ai-hint">${models.length ? `已获取 ${models.length} 个模型，可在下面下拉选择` : (modelHint ? `该服务商常用：${esc(modelHint)}` : "填好 Key 后点这里从服务商获取可用模型")}</span>
+      </div>
+      ${models.length ? `<div class="ai-picks">
+        <label class="set-field"><span>${tr("对话模型")}</span><select data-ai-pick="model">${opts(c.model || "", false)}</select></label>
+        <label class="set-field"><span>${tr("识图模型（截图分析）")}</span><select data-ai-pick="visionModel">${opts(c.visionModel || "", true)}</select></label>
+        <label class="set-field"><span>${tr("语音识别模型")}</span><select data-ai-pick="audioModel">${opts(c.audioModel || "", true)}</select></label>
+      </div>` : ""}
+      <details class="set-adv" ${models.length ? "" : "open"}>
+        <summary>${tr("手动填写模型名与高级选项")}</summary>
+        <label class="set-field"><span>${tr("对话模型")}</span>
+          <input data-ai="model" value="${esc(c.model || "")}" placeholder="${esc(prov.chat || "gpt-4o-mini / deepseek-chat")}"></label>
+        <label class="set-field"><span>${tr("识图模型（截图分析）")}</span>
+          <input data-ai="visionModel" value="${esc(c.visionModel || "")}" placeholder="${esc(prov.vision || "gpt-4o / qwen-vl-max / glm-4v（留空沿用对话模型）")}"></label>
+        <label class="set-field"><span>${tr("语音识别模型")}</span>
+          <input data-ai="audioModel" value="${esc(c.audioModel || "")}" placeholder="${esc(prov.audio || "whisper-1（留空默认 whisper-1）")}"></label>
+        <div class="ai-grid">
+          <label class="set-field"><span>${tr("语音接口地址（可选，独立服务商时填）")}</span>
+            <input data-ai="audioBaseUrl" value="${esc(c.audioBaseUrl || "")}" placeholder="https://api.groq.com/openai/v1（留空沿用上面接口地址）"></label>
+          <label class="set-field"><span>${tr("语音接口 Key（可选）")} <em class="key-badge" data-key-badge="audioApiKey">${c.audioApiKey ? tr("已保存到系统凭据库") : tr("未设置")}</em></span>
+            <span class="key-row"><input data-ai="audioApiKey" data-secret type="password" value="" autocomplete="off" placeholder="${c.audioApiKey ? tr("已保存，留空不修改；输入则覆盖") : tr("sk-...（留空沿用上面的 Key）")}">${c.audioApiKey ? `<button type="button" class="key-clear" data-ai-clear="audioApiKey">${tr("清除")}</button>` : ""}</span></label>
+        </div>
+      </details>
       <div class="set-actions">
         <button class="btn" data-ai-save>${tr("保存")}</button>
-        <button class="btn" data-ai-test>${tr("测试连接")}</button>
-        <button class="btn primary" data-ai-quick>${tr("打开 AI 速记")}</button>
+        <button class="btn primary" data-ai-test>${tr("测试连接")}</button>
+        <button class="btn" data-ai-quick>${tr("打开 AI 速记")}</button>
         <button class="btn" data-ai-voice>${tr("语音 / 录音转文字")}</button>
         <button class="btn" data-ai-vision>${tr("截图 / 聊天截图分析")}</button>
       </div>
-      <p class="set-note">${tr("截图分析需要模型支持图片输入（识图模型）；语音转文字需要接口提供 /audio/transcriptions（如 OpenAI whisper-1，或兼容的语音识别服务）。")}</p>
+      <div class="ai-test-out" data-ai-out hidden></div>
+      <p class="set-note">${tr("「测试连接」会分别试对话 / 识图（1×1 测试图）/ 语音（0.25 秒静音）并逐项给出结果与原因；识图需多模态模型，语音需接口支持 /audio/transcriptions（如 OpenAI whisper-1、Groq whisper、硅基流动 SenseVoice）。预设模型名仅供参考，以刷新出的列表为准。")}</p>
       <div class="set-divider"></div>
       <h3 class="set-h">MCP ${tr("服务器")}</h3>
       <p class="set-desc">${tr("导出轻量 MCP 服务脚本，让 Claude / Cursor 等 AI 直接读写你的笔记（自动记录、检索）")}</p>
@@ -294,12 +345,57 @@ function bindPanel(body) {
   });
 
   body.querySelectorAll("[data-ai]").forEach((el) => {
+    const k = el.dataset.ai;
     el.oninput = () => {
       // 密钥框留空 = 不修改已保存的密钥（真实值由 Rust 从系统凭据库回填到 aiCfg 中，不在 DOM 明文展示）
       if (el.dataset.secret && el.value === "") return;
-      aiCfg()[el.dataset.ai] = el.value;
+      if (k === "provider") return;
+      aiCfg()[k] = el.value;
     };
-    el.onchange = () => { markDirty(); };
+    el.onchange = () => {
+      if (el.dataset.secret && el.value === "") return;
+      if (k === "provider") {
+        // 切换服务商：接口地址与常用模型若是空/仍是旧服务商预设值，则一并换成新预设（不覆盖用户手填的内容）
+        const c = aiCfg();
+        const oldProv = aiProviderOf(c);
+        const np = AI_PROVIDERS.find((p) => p.id === el.value) || AI_PROVIDERS[AI_PROVIDERS.length - 1];
+        c.provider = np.id;
+        if (np.baseUrl && (!c.baseUrl || c.baseUrl === oldProv.baseUrl)) c.baseUrl = np.baseUrl;
+        if (!c.model || c.model === oldProv.chat) c.model = np.chat || "";
+        if (!c.visionModel || c.visionModel === oldProv.vision) c.visionModel = np.vision || "";
+        if (!c.audioModel || c.audioModel === oldProv.audio) c.audioModel = np.audio || "";
+        aiModelsCache = { baseUrl: "", list: [] };
+        markDirty();
+        renderTabs(body);
+        return;
+      }
+      aiCfg()[k] = el.value;
+      if (k === "baseUrl") aiModelsCache = { baseUrl: "", list: [] };
+      markDirty();
+    };
+  });
+  body.querySelector("[data-ai-models]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const c = aiCfg();
+    if (!c.baseUrl) { toast(tr("请先选择服务商或填写接口地址"), "err"); return; }
+    if (!c.apiKey) { toast(tr("请先填写 API Key"), "err"); return; }
+    btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = tr("获取中…");
+    try {
+      const list = await api.aiListModels({ baseUrl: c.baseUrl || "", apiKey: c.apiKey || "", model: c.model || "" });
+      aiModelsCache = { baseUrl: (c.baseUrl || "").trim(), list };
+      renderTabs(body);
+      toast(`已获取 ${list.length} 个模型`, "ok");
+    } catch (err) {
+      toast(tr("获取模型失败") + "：" + (err?.message || err), "err");
+      btn.disabled = false; btn.textContent = oldTxt;
+    }
+  });
+  body.querySelectorAll("[data-ai-pick]").forEach((sel) => {
+    sel.onchange = () => {
+      if (!sel.value) return;
+      aiCfg()[sel.dataset.aiPick] = sel.value;
+      markDirty();
+    };
   });
   body.querySelectorAll("[data-ai-clear]").forEach((btn) => {
     btn.onclick = async () => {
@@ -315,13 +411,46 @@ function bindPanel(body) {
     await saveNow(); toast(tr("配置已保存"), "ok");
   });
   body.querySelector("[data-ai-test]")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget; btn.disabled = true; btn.textContent = tr("测试中…");
-    try {
-      const c = aiCfg();
-      const r = await api.aiTest({ baseUrl: c.baseUrl || "", apiKey: c.apiKey || "", model: c.model || "" });
-      toast(`${tr("连接正常")}: ${r}`, "ok");
-    } catch (err) { toast(`${tr("测试失败")}: ${err.message || err}`, "err"); }
-    btn.disabled = false; btn.textContent = tr("测试连接");
+    const btn = e.currentTarget;
+    const c = aiCfg();
+    const out = body.querySelector("[data-ai-out]");
+    if (!c.baseUrl) { toast(tr("请先选择服务商或填写 AI 接口地址"), "err"); return; }
+    if (!c.apiKey) { toast(tr("请先填写 API Key"), "err"); return; }
+    const cfgForRust = {
+      baseUrl: c.baseUrl || "", apiKey: c.apiKey || "", model: c.model || "",
+      visionModel: c.visionModel || "", audioModel: c.audioModel || "",
+      audioBaseUrl: c.audioBaseUrl || "", audioApiKey: c.audioApiKey || "",
+    };
+    const prov = aiProviderOf(c);
+    const kinds = [["chat", "对话", c.model || prov.chat || "默认模型"]];
+    if (c.visionModel || c.model || prov.vision) kinds.push(["vision", "识图", c.visionModel || c.model || prov.vision || ""]);
+    if (c.audioModel || c.audioBaseUrl || prov.audio) kinds.push(["audio", "语音", c.audioModel || prov.audio || "whisper-1"]);
+    btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = tr("测试中…");
+    if (out) {
+      out.hidden = false;
+      out.innerHTML = kinds.map(([k, name]) =>
+        `<div class="ai-test-row" data-test-row="${k}"><span class="ai-test-dot">…</span><b>${name}</b><span data-test-msg="${k}">正在测试…</span></div>`
+      ).join("");
+    }
+    for (const [k] of kinds) {
+      const row = out?.querySelector(`[data-test-row="${k}"]`);
+      try {
+        const msg = await api.aiProbe(cfgForRust, k);
+        if (row) {
+          row.classList.add("ok");
+          row.querySelector(".ai-test-dot").textContent = "✓";
+          row.querySelector(`[data-test-msg="${k}"]`).textContent = msg;
+        }
+      } catch (err) {
+        const m = String(err?.message || err);
+        if (row) {
+          row.classList.add("bad");
+          row.querySelector(".ai-test-dot").textContent = "✗";
+          row.querySelector(`[data-test-msg="${k}"]`).textContent = m;
+        }
+      }
+    }
+    btn.disabled = false; btn.textContent = oldTxt;
   });
   body.querySelector("[data-ai-quick]")?.addEventListener("click", () => { closeModal(); openQuickNote(); });
   body.querySelector("[data-ai-voice]")?.addEventListener("click", () => { closeModal(); openAiMedia("voice"); });

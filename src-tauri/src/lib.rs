@@ -603,6 +603,16 @@ fn ai_test(cfg: system_ext::AiConfig) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn ai_list_models(cfg: system_ext::AiConfig) -> Result<Vec<String>, String> {
+    system_ext::ai_list_models(&cfg)
+}
+
+#[tauri::command]
+fn ai_probe(cfg: system_ext::AiConfig, kind: String) -> Result<String, String> {
+    system_ext::ai_probe(&cfg, &kind)
+}
+
+#[tauri::command]
 fn ai_chat(cfg: system_ext::AiConfig, system: String, user: String, max_tokens: u32) -> Result<String, String> {
     system_ext::ai_chat(cfg, system, user, max_tokens)
 }
@@ -744,6 +754,8 @@ pub fn run() {
             get_autostart,
             set_autostart,
             ai_test,
+            ai_list_models,
+            ai_probe,
             ai_chat,
             ai_vision,
             ai_transcribe,

@@ -3,6 +3,7 @@ import { $, $$, esc, toast, uid, openModal, closeModal, fmtTime } from "./util.j
 import { S, markDirty, on } from "./store.js";
 import * as api from "./api.js";
 import { checkForUpdate, currentVersion, openUpdateSourceModal } from "./update.js";
+import { createPairing, openPairing } from "./pairing.js";
 
 let pushTimer = null;
 let pulling = false;
@@ -45,7 +46,7 @@ function cfg() {
   if (!p) return null;
   p.sync ||= {
     enabled: false,
-    provider: "cos", // cos | webdav
+    provider: "webdav", // webdav（坚果云，零门槛）| cos（腾讯云，高级）
     // 腾讯云 COS
     bucket: "",
     region: "ap-guangzhou",
@@ -300,8 +301,8 @@ export function openSyncModal() {
         <div class="sync-provider-pick">
           <span class="spp-label">同步方式</span>
           <div class="spp-tabs">
-            <button type="button" class="spp-tab ${webdav ? "" : "is-on"}" data-provider="cos">腾讯云 COS</button>
-            <button type="button" class="spp-tab ${webdav ? "is-on" : ""}" data-provider="webdav">坚果云 WebDAV</button>
+            <button type="button" class="spp-tab ${webdav ? "is-on" : ""}" data-provider="webdav">坚果云 WebDAV（推荐）</button>
+            <button type="button" class="spp-tab ${webdav ? "" : "is-on"}" data-provider="cos">腾讯云 COS（高级）</button>
           </div>
         </div>
         <div id="sync-fields-cos" ${webdav ? "hidden" : ""}>
@@ -312,7 +313,12 @@ export function openSyncModal() {
             <span class="key-row"><input id="sync-key" type="password" value="" autocomplete="off" placeholder="${s.key ? "已保存，留空不修改" : "请粘贴 SecretKey"}">${s.key ? '<button type="button" class="key-clear" data-sync-clear="key">清除</button>' : ""}</span></label>
         </div>
         <div id="sync-fields-webdav" ${webdav ? "" : "hidden"}>
-          <p class="sync-tip">坚果云请填 WebDAV 地址 https://dav.jianguoyun.com/dav/ ，账号为邮箱，密码需在坚果云网页端「安全选项 → 第三方应用」单独生成应用密码（不是登录密码）。其它标准 WebDAV 服务同样可用。</p>
+          <ol class="sync-steps">
+            <li><b>登录坚果云网页版</b> → 右上角账号 → <b>安全选项</b> → <b>第三方应用管理</b> → 添加应用（名字随便，如「墨云笔记」）</li>
+            <li>复制生成的那串<b>应用密码</b>（不是登录密码）；WebDAV 地址已自动填好 <code>https://dav.jianguoyun.com/dav/</code></li>
+            <li>下面填<b>邮箱 + 应用密码</b> → 点「测试连接」→ 勾选「开启自动同步」并保存</li>
+          </ol>
+          <p class="sync-tip">其它标准 WebDAV 服务（Nextcloud 等）也可以，只需改地址。另一台设备不用重复填：用下面的「配对码」把配置加密带过去。</p>
           <label>WebDAV 地址<input id="sync-dav-url" value="${esc(s.davUrl)}" placeholder="https://dav.jianguoyun.com/dav/"></label>
           <label>账号（邮箱）<input id="sync-dav-user" value="${esc(s.davUser)}" placeholder="you@example.com"></label>
           <label>应用密码 <em class="key-badge" data-key-badge="davKey">${s.davKey ? "已保存到系统凭据库" : "未设置"}</em>
@@ -320,16 +326,35 @@ export function openSyncModal() {
         </div>
         <div class="sync-row">
           <button class="btn" data-k="test">测试连接</button>
+          <button class="btn" data-k="doctor">同步体检</button>
           <button class="btn" data-k="checkupd">检查更新</button>
           <button class="btn" data-k="now">立即上传</button>
           <button class="btn" data-k="pull">立即下载</button>
           <label class="sync-enable"><input type="checkbox" id="sync-enabled" ${s.enabled ? "checked" : ""}> 开启自动同步</label>
         </div>
         <div id="sync-status"></div>
+        <div id="sync-doctor" class="sync-doctor" hidden></div>
         <div class="sync-compare" id="sync-compare">正在比对本地与云端…</div>
         <p class="sync-tip">怎么判断哪边最新：同步比较的是<b>内容指纹</b>（对数据算的 SHA-256），不是设备时钟或版本号。云端指纹和自己上次同步记录的基线一致 = 云端没被别的设备改过；不一致 = 云端有别的设备的新改动，启动时会自动先下载并逐页合并（双方内容都保留），再上传合并结果。上传前也会再核对一次，防止旧数据覆盖云端新内容。</p>
         <div class="sync-meta" id="sync-ver">正在获取版本…</div>
         <div class="sync-meta">本地数据 rev ${s.rev || 0} · 设备 ${esc(s.device)} · ${s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传"}</div>
+        <details class="sync-pair">
+          <summary>换设备？用「配对码」把同步配置安全带到另一台设备</summary>
+          <p class="sync-tip">配对串用你设置的配对码加密（PBKDF2 + AES-256-GCM）。请把<b>配对码</b>和<b>配对串</b>分开发送（如：配对码口头/电话，配对串走聊天），导入后删除聊天记录。新设备导入后会自动重置版本基线并向云端对齐，不会覆盖已有笔记。</p>
+          <div class="sync-row">
+            <button class="btn" data-k="pair-gen">生成配对码</button>
+            <button class="btn" data-k="pair-copy" disabled>复制配对串</button>
+          </div>
+          <div id="pair-out-box" hidden>
+            <label>配对码（给另一台设备输入）<input id="pair-code-out" readonly></label>
+            <label>配对串（粘贴到另一台设备）<textarea id="pair-blob-out" rows="3" readonly></textarea></label>
+          </div>
+          <div class="sync-pair-in">
+            <label>配对码<input id="pair-code-in" placeholder="XXXXX-XXXXX" autocomplete="off"></label>
+            <label>配对串<textarea id="pair-blob-in" rows="3" placeholder="粘贴以 INKPAIR1. 开头的配对串"></textarea></label>
+            <div class="sync-row"><button class="btn" data-k="pair-import">导入并连接</button></div>
+          </div>
+        </details>
       </div>`,
     foot: `<button class="btn" data-k="cancel">关闭</button>`,
     onMount: (body, foot) => {
@@ -364,6 +389,118 @@ export function openSyncModal() {
           saveSyncMeta();
         };
       });
+
+      /* ---- 同步体检：逐项检查并用大白话给出建议 ---- */
+      const docBox = body.querySelector("#sync-doctor");
+      async function runDoctor() {
+        saveForm(s);
+        docBox.hidden = false;
+        const rows = [];
+        const add = (state, title, text, hint = "") => rows.push(
+          `<div class="sync-doc-row ${state === true ? "ok" : state === false ? "bad" : "wait"}"><span class="sync-doc-dot">${state === true ? "✓" : state === false ? "✗" : "…"}</span><b>${title}</b><span>${esc(text)}${hint ? `<small>${esc(hint)}</small>` : ""}</span></div>`
+        );
+        const missing = [];
+        if (provider === "webdav") {
+          if (!s.davUrl) missing.push("WebDAV 地址");
+          if (!s.davUser) missing.push("账号（邮箱）");
+          if (!s.davKey) missing.push("应用密码");
+        } else {
+          if (!s.bucket) missing.push("Bucket");
+          if (!s.region) missing.push("地域");
+          if (!s.id) missing.push("SecretId");
+          if (!s.key) missing.push("SecretKey");
+        }
+        add(missing.length === 0, "配置完整性", missing.length ? `还缺：${missing.join("、")}` : "必填项齐全");
+        let connOk = false;
+        if (missing.length === 0) {
+          add(null, "连接测试", "正在连接…");
+          docBox.innerHTML = rows.join("");
+          try {
+            const msg = await cloudTest(apiCfg());
+            connOk = true;
+            rows[1] = `<div class="sync-doc-row ok"><span class="sync-doc-dot">✓</span><b>连接测试</b><span>${esc(String(msg || "连接成功"))}</span></div>`;
+          } catch (e) {
+            rows[1] = `<div class="sync-doc-row bad"><span class="sync-doc-dot">✗</span><b>连接测试</b><span>${esc(String(e?.message || e))}<small>检查密钥与网络；坚果云要填「应用密码」而不是登录密码；腾讯云桶需设为私有读写</small></span></div>`;
+          }
+          docBox.innerHTML = rows.join("");
+        } else {
+          add(null, "连接测试", "缺配置，先补齐再测");
+        }
+        if (connOk) {
+          try {
+            const m = await cloudCheck(apiCfg());
+            if (!m) add(true, "云端数据", "云端还没有笔记", "在本机点「立即上传」建立首次基准");
+            else {
+              const drift = !!(m.hash && s.baseHash && m.hash !== s.baseHash);
+              add(true, "云端数据", `已有 rev ${m.rev} · 设备 ${m.device || "未知"} · 更新于 ${fmtTime(m.updatedAt || 0)}`, drift ? "云端指纹与本机基线不一致：请先点「立即下载」合并（两边内容都会保留）" : "与本机上次同步基线一致");
+            }
+          } catch (e) { add(false, "云端数据", String(e?.message || e)); }
+        } else add(null, "云端数据", "连接未通过，跳过");
+        const nb = S.db?.notebooks?.length || 0;
+        const pg = Object.keys(S.db?.pages || {}).length;
+        add(nb > 0, "本机数据", `${nb} 个笔记本 · ${pg} 个页面`, nb ? "" : "本机没有笔记：可直接点「立即下载」取回云端笔记");
+        add(!!s.enabled, "自动同步", s.enabled ? "已开启：保存后约 3 秒上传，每分钟核对云端" : "未开启：勾选「开启自动同步」后保存", s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传");
+        docBox.innerHTML = rows.join("");
+      }
+
+      /* ---- 配对码：把同步凭据加密带到另一台设备 ---- */
+      const pairOutBox = body.querySelector("#pair-out-box");
+      let lastPairBlob = "";
+      body.querySelector('[data-k="pair-gen"]').onclick = async () => {
+        saveForm(s);
+        if (!apiCfg()) { setStatus(needMsg(), true); return; }
+        try {
+          const pair = await createPairing({
+            v: 1, provider,
+            bucket: s.bucket || "", region: s.region || "", id: s.id || "", key: s.key || "",
+            davUrl: s.davUrl || "", davUser: s.davUser || "", davKey: s.davKey || "",
+          });
+          lastPairBlob = pair.blob;
+          pairOutBox.hidden = false;
+          body.querySelector("#pair-code-out").value = pair.code;
+          body.querySelector("#pair-blob-out").value = pair.blob;
+          body.querySelector('[data-k="pair-copy"]').disabled = false;
+          setStatus("配对码已生成：把「配对码」和「配对串」分开发给另一台设备");
+        } catch (e) { setStatus(`生成配对码失败：${e?.message || e}`, true); }
+      };
+      body.querySelector('[data-k="pair-copy"]').onclick = async () => {
+        if (!lastPairBlob) return;
+        try {
+          await navigator.clipboard.writeText(lastPairBlob);
+          setStatus("配对串已复制");
+        } catch {
+          const ta = body.querySelector("#pair-blob-out");
+          ta.focus(); ta.select();
+          try { document.execCommand("copy"); setStatus("配对串已复制"); } catch { setStatus("复制失败，请手动全选复制", true); }
+        }
+      };
+      body.querySelector('[data-k="pair-import"]').onclick = async () => {
+        const code = body.querySelector("#pair-code-in").value.trim();
+        const blob = body.querySelector("#pair-blob-in").value.trim();
+        if (!code || !blob) { setStatus("请填写配对码和配对串", true); return; }
+        try {
+          const p = await openPairing(code, blob);
+          if (!p || p.v !== 1) throw new Error("配对数据格式不对");
+          provider = p.provider === "cos" ? "cos" : "webdav";
+          body.querySelector("#sync-bucket").value = p.bucket || "";
+          body.querySelector("#sync-region").value = p.region || "";
+          body.querySelector("#sync-id").value = p.id || "";
+          body.querySelector("#sync-key").value = p.key || "";
+          body.querySelector("#sync-dav-url").value = p.davUrl || "";
+          body.querySelector("#sync-dav-user").value = p.davUser || "";
+          body.querySelector("#sync-dav-key").value = p.davKey || "";
+          toggleFields();
+          // 本机当作新设备：不沿用旧设备的 rev / 指纹基线，随后由云端对齐（合并，不覆盖）
+          s.rev = 0; s.baseHash = ""; s.lastPush = 0;
+          s.device ||= uid("dev");
+          s.enabled = true;
+          body.querySelector("#sync-enabled").checked = true;
+          saveForm(s);
+          setStatus("配对配置已导入，正在测试连接…");
+          body.querySelector('[data-k="test"]').click();
+        } catch (e) { setStatus(`导入失败：${e?.message || e}`, true); }
+      };
+      body.querySelector('[data-k="doctor"]').onclick = () => { runDoctor(); };
 
       /* 本地 vs 云端 谁最新：用内容指纹（SHA-256）比较，不看设备时钟。
          - 云端 hash === 本地 baseHash：云端没被别的设备改过

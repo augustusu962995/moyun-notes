@@ -243,6 +243,47 @@ def main():
         ))
         c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
 
+        # 7. settings -> AI tab: provider presets fill baseUrl/model; key field hidden; model/test buttons exist
+        c.ev("import('./js/util.js').then(m=>{m.closeModal();return 1})", True)
+        time.sleep(0.2)
+        ai_ui = json.loads(c.ev("""import('./js/settings.js').then(async m=>{
+          m.openSettings(); await new Promise(r=>setTimeout(r,250));
+          const tab=document.querySelector('[data-tab="ai"]'); if(tab) tab.click();
+          await new Promise(r=>setTimeout(r,200));
+          const sel=document.querySelector('[data-ai="provider"]');
+          const nOpt=sel? sel.options.length : 0;
+          if(sel){ sel.value='deepseek'; sel.dispatchEvent(new Event('change',{bubbles:true})); }
+          await new Promise(r=>setTimeout(r,250));
+          const base=document.querySelector('[data-ai="baseUrl"]');
+          const model=document.querySelector('[data-ai="model"]');
+          const key=document.querySelector('[data-ai="apiKey"]');
+          return JSON.stringify({providerSel:!!sel, options:nOpt, base: base?base.value:'', model: model?model.value:'',
+            hasModelsBtn:!!document.querySelector('[data-ai-models]'), hasTestBtn:!!document.querySelector('[data-ai-test]'),
+            hasKeyRow:!!key, keyEmpty: key? key.value==='' : false, hasAdv:!!document.querySelector('.set-adv')});
+        })""", True))
+        checks.append(("AI settings: provider presets + hidden key + model/test buttons",
+            ai_ui["providerSel"] and ai_ui["options"] >= 6 and "deepseek" in ai_ui["base"] and ai_ui["model"] == "deepseek-chat"
+            and ai_ui["hasModelsBtn"] and ai_ui["hasTestBtn"] and ai_ui["hasKeyRow"] and ai_ui["keyEmpty"] and ai_ui["hasAdv"], ai_ui))
+
+        # 8. pairing code: encrypt/decrypt roundtrip, wrong code & tampering rejected, blob has no plaintext secret
+        pair = json.loads(c.ev("""import('./js/pairing.js').then(async p=>{
+          const payload={v:1,provider:'cos',bucket:'b-123',region:'ap-guangzhou',id:'AKIDtest',key:'SECRET-KEY',davUrl:'',davUser:'',davKey:''};
+          const {code,blob}=await p.createPairing(payload);
+          const back=await p.openPairing(code,blob);
+          let wrong=false; try{ await p.openPairing('AAAAA-BBBBB', blob); }catch(e){ wrong=true; }
+          let tamper=false; try{ const parts=blob.split('.'); parts[3]=parts[3].slice(0,-2)+(parts[3].endsWith('AA')?'BB':'AA'); await p.openPairing(code, parts.join('.')); }catch(e){ tamper=true; }
+          return JSON.stringify({codeLen:code.length, blobPrefix:blob.slice(0,8), ok: back.key==='SECRET-KEY' && back.bucket==='b-123' && back.provider==='cos' && back.v===1, wrongCodeRejected:wrong, tamperRejected:tamper, blobHasPlain:blob.includes('SECRET')});
+        })""", True))
+        checks.append(("pairing code: encrypted roundtrip + rejects wrong code/tamper",
+            pair["ok"] and pair["wrongCodeRejected"] and pair["tamperRejected"] and not pair["blobHasPlain"] and pair["blobPrefix"] == "INKPAIR1", pair))
+
+        # 9. sync modal: wizard steps + doctor + pairing UI present, WebDAV tab first
+        sw = json.loads(c.ev("""import('./js/util.js').then(async u=>{ u.closeModal(); const sy=await import('./js/sync.js'); sy.openSyncModal(); await new Promise(r=>setTimeout(r,350));
+          return JSON.stringify({steps:document.querySelectorAll('.sync-steps li').length, doctor:!!document.querySelector('[data-k="doctor"]'), pairGen:!!document.querySelector('[data-k="pair-gen"]'), pairImp:!!document.querySelector('[data-k="pair-import"]'), firstTab:((document.querySelector('.spp-tab')||{}).dataset||{}).provider});
+        })""", True))
+        checks.append(("sync wizard: steps + doctor + pairing UI", sw["steps"] >= 3 and sw["doctor"] and sw["pairGen"] and sw["pairImp"] and sw["firstTab"] == "webdav", sw))
+        c.ev("import('./js/util.js').then(u=>{u.closeModal();return 1})", True)
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:160])

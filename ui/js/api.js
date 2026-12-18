@@ -147,6 +147,13 @@ export async function setAutostart(enabled) {
 export async function aiTest(cfg) {
   return invoke("ai_test", { cfg });
 }
+export async function aiListModels(cfg) {
+  return invoke("ai_list_models", { cfg });
+}
+/** 分项连通性测试：kind = "chat" | "vision" | "audio" */
+export async function aiProbe(cfg, kind) {
+  return invoke("ai_probe", { cfg, kind });
+}
 export async function aiChat(cfg, system, user, maxTokens = 800) {
   return invoke("ai_chat", { cfg, system, user, maxTokens });
 }
