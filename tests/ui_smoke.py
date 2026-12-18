@@ -284,6 +284,36 @@ def main():
         checks.append(("sync wizard: steps + doctor + pairing UI + e2ee block", sw["steps"] >= 3 and sw["doctor"] and sw["pairGen"] and sw["pairImp"] and sw["firstTab"] == "webdav" and sw["e2ee"] and sw["e2eeChk"] and sw["e2eePass"] and sw["e2eeUnchecked"], sw))
         c.ev("import('./js/util.js').then(u=>{u.closeModal();return 1})", True)
 
+        # 10. menus: no duplicate items across 顶部菜单栏 and toolbar "⋯" menu; key actions have one home
+        menus = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          const menu = document.querySelector('#menu');
+          const closeMenu = () => { if (menu) menu.hidden = true; };
+          const read = () => Array.from(document.querySelectorAll('#menu .ctx-item span')).map(s => s.textContent.trim());
+          async function open(fn){ closeMenu(); fn(); await new Promise(r=>setTimeout(r,60)); const it=read(); closeMenu(); return it; }
+          const out = {};
+          for (const k of ['file','home','insert','draw','history','view','help']) {
+            out[k] = await open(()=>document.querySelector('[data-menu="'+k+'"]').click());
+          }
+          out.more = await open(()=>document.querySelector('#toolbar [data-act="more"]').click());
+          const dups = [];
+          const es = Object.entries(out);
+          for (let i=0;i<es.length;i++) for (let j=i+1;j<es.length;j++)
+            for (const a of es[i][1]) for (const b of es[j][1]) if (a===b) dups.push(es[i][0]+' ∩ '+es[j][0]+': '+a);
+          // 关键动作唯一的归属
+          const inFile = (x)=>out.file.includes(x);
+          const inMore = (x)=>out.more.includes(x);
+          return JSON.stringify({dups, file: out.file, more: out.more, view: out.view, help: out.help,
+            ownership: { printInFile: inFile('打印…'), printInMore: inMore('打印…'), syncInFile: inFile('云同步设置'), syncInMore: inMore('云同步设置'),
+                         importInFile: inFile('导入…'), importInMore: inMore('导入…'), exportInFile: inFile('导出…'), exportInMore: inMore('导出…'),
+                         updateInMore: inMore('检查更新') }});
+        })()""", True))
+        o = menus["ownership"]
+        checks.append(("menus: no duplicated items (file vs ⋯ vs others) + single owner for key actions",
+            len(menus["dups"]) == 0 and o["printInFile"] and not o["printInMore"] and o["syncInFile"] and not o["syncInMore"]
+            and o["importInFile"] and not o["importInMore"] and o["exportInFile"] and not o["exportInMore"] and o["updateInMore"],
+            {"dups": menus["dups"], "file": len(menus["file"]), "more": menus["more"], "ownership": o}))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:160])

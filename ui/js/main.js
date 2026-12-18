@@ -270,16 +270,12 @@ function bindToolbar() {
       more: (btn) => {
         const r = btn.getBoundingClientRect();
         const hasUpdate = !!document.querySelector("#update-btn.has-update");
+        // 这里只放「高频快捷入口」；导入/导出/打印/云同步设置统一收在顶部「文件」菜单，避免两处重复
         showMenu(r.right - 210, r.bottom + 6, [
           { label: "模板库", icon: "template", run: openTemplates },
           { label: "最近删除", icon: "trash", run: openTrash },
           "-",
-          { label: "导入…", icon: "import", run: importMenu },
-          { label: "导出…", icon: "export", run: exportMenu },
-          { label: "打印…", icon: "printer", run: () => window.print() },
-          "-",
           { label: "AI 识别（语音 / 截图）", icon: "sticky", run: () => openAiMedia("vision") },
-          { label: "云同步设置", icon: "cloud", run: openSyncModal },
           { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
         ]);
       },
@@ -307,6 +303,7 @@ function bindMenuBar() {
         { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
         { label: "导入…", icon: "import", run: importMenu },
         { label: "导出…", icon: "export", run: exportMenu },
+        { label: "打印…", icon: "printer", run: () => window.print() },
         "-",
         { label: "设置…", icon: "grid", run: openSettings },
         { label: "显示/隐藏笔记本", icon: "eyeoff", run: () => ui.openNotebookVisibility() },
@@ -341,15 +338,12 @@ function bindMenuBar() {
         { label: "页面历史版本", icon: "history", run: () => ui.togglePanel() },
       ],
       view: [
-        { label: "显示的笔记本…", icon: "eyeoff", run: () => ui.openNotebookVisibility() },
-        { label: "设置…", icon: "grid", run: openSettings },
         { label: "切换主题", icon: "moon", run: toggleTheme },
         { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
         "-",
         { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
       ],
       help: [
-        { label: "检查更新", icon: "cloud", run: () => checkForUpdate(true) },
         { label: "快捷键", icon: "text", run: showShortcuts },
         { label: "关于墨云笔记", icon: "page", run: showAbout },
       ],
