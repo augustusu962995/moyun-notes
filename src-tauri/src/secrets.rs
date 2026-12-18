@@ -1,0 +1,391 @@
+//! 本机敏感凭据（AI API Key、COS SecretKey、WebDAV 应用密码）的独立存储。
+//!
+//! 这些字段不再以明文写进 `inknote.json`（也不进滚动备份、不上传云端），而是：
+//! - **Windows**：写入系统凭据管理器（Windows Credential Manager，由 DPAPI 按当前用户加密）；
+//! - **其他平台（含 Android / Linux / macOS 兜底）**：写入应用私有目录 `secrets.json`
+//!   （仅本应用数据目录可读；Android 上即应用沙箱，其它应用无法访问）。
+//!
+//! `store::save` 落盘前调用 [`scrub`]：把敏感字段从 JSON 中摘出写入凭据库；
+//! `store::load` 读盘后调用 [`hydrate`]：把凭据库里的值填回内存 JSON，
+//! 前端代码无需改动即可继续使用 `prefs.ai.apiKey` 等字段。
+//! 若凭据库不可用（极端环境），[`scrub`] 会把字段原样保留在 JSON 中，保证不丢数据。
+
+use std::path::Path;
+
+/// (prefs 下的配置块, 字段名, 凭据 ID)
+pub const FIELDS: [(&str, &str, &str); 4] = [
+    ("ai", "apiKey", "ai.apiKey"),
+    ("ai", "audioApiKey", "ai.audioApiKey"),
+    ("sync", "key", "sync.secretKey"),
+    ("sync", "davKey", "sync.davKey"),
+];
+
+/// 从 JSON 值中摘出敏感字段。`store(id, Some(值))` 表示保存，`store(id, None)` 表示删除
+/// （用户清空该字段时触发）。字段不存在时不会调用 `store`（保持原有凭据不动）。
+pub fn scrub_value<F: FnMut(&'static str, Option<&str>)>(v: &mut serde_json::Value, mut store: F) {
+    let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for (section, field, id) in FIELDS {
+        let Some(obj) = prefs.get_mut(section).and_then(|s| s.as_object_mut()) else {
+            continue;
+        };
+        if let Some(val) = obj.remove(field) {
+            let s = val.as_str().unwrap_or("").trim().to_string();
+            if s.is_empty() {
+                store(id, None);
+            } else {
+                store(id, Some(&s));
+            }
+        }
+    }
+}
+
+/// 把凭据库里的敏感字段回填进 JSON（仅当该配置块已存在、且字段当前为空/缺失）。
+pub fn hydrate_value<F: FnMut(&'static str) -> Option<String>>(v: &mut serde_json::Value, mut get: F) {
+    let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for (section, field, id) in FIELDS {
+        let Some(obj) = prefs.get_mut(section).and_then(|s| s.as_object_mut()) else {
+            continue;
+        };
+        let cur = obj.get(field).and_then(|x| x.as_str()).unwrap_or("");
+        if !cur.is_empty() {
+            continue;
+        }
+        if let Some(sec) = get(id) {
+            if !sec.is_empty() {
+                obj.insert(field.to_string(), serde_json::Value::String(sec));
+            }
+        }
+    }
+}
+
+/// 某条凭据写回 JSON 时对应的 (配置块, 字段名)
+fn field_of(id: &str) -> Option<(&'static str, &'static str)> {
+    FIELDS.iter().find(|(_, _, i)| *i == id).map(|(s, f, _)| (*s, *f))
+}
+
+/// 未加密 JSON 中是否仍含明文敏感字段（用于旧版本升级时的迁移判断）
+pub fn has_plaintext_secret(json: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    let Some(prefs) = v.get("prefs").and_then(|p| p.as_object()) else {
+        return false;
+    };
+    FIELDS.iter().any(|(section, field, _)| {
+        prefs
+            .get(*section)
+            .and_then(|s| s.get(*field))
+            .and_then(|x| x.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+    })
+}
+
+/// 落盘前：摘出敏感字段写入凭据库，返回不含明文密钥的 JSON 字符串。
+/// 若某条凭据写入失败，则把它保留在返回的 JSON 中（宁可不加密也不能丢 Key）。
+pub fn scrub(json: &str, dir: &Path) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return json.to_string();
+    };
+    let mut ops: Vec<(&'static str, Option<String>)> = Vec::new();
+    scrub_value(&mut v, |id, val| {
+        ops.push((id, val.map(|s| s.to_string())));
+    });
+    for (id, val) in ops {
+        let res = match &val {
+            Some(s) => backend::set(id, s, dir),
+            None => backend::delete(id, dir),
+        };
+        if res.is_err() {
+            // 兜底：写凭据库失败时把原值放回 JSON，避免数据丢失
+            if let (Some(s), Some((section, field))) = (val, field_of(id)) {
+                if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+                    if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
+                        obj.insert(field.to_string(), serde_json::Value::String(s));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string(&v).unwrap_or_else(|_| json.to_string())
+}
+
+/// 读盘后：把系统凭据库中的敏感字段回填进 JSON。
+pub fn hydrate(json: &str, dir: &Path) -> String {
+    if json.trim() == "null" || json.trim().is_empty() {
+        return json.to_string();
+    }
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return json.to_string();
+    };
+    hydrate_value(&mut v, |id| backend::get(id, dir));
+    serde_json::to_string(&v).unwrap_or_else(|_| json.to_string())
+}
+
+/// 旧版本文档迁移：把 `backups/` 里仍带明文密钥的历史备份清理掉（就地改写，保留其余内容）。
+/// 只在发现当前数据文件仍含明文密钥时调用一次。
+pub fn scrub_backup_files(dir: &Path) {
+    let bdir = dir.join("backups");
+    let Ok(rd) = std::fs::read_dir(&bdir) else { return };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(txt) = std::fs::read_to_string(&p) else { continue };
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&txt) else { continue };
+        let mut changed = false;
+        if let Some(prefs) = v.get_mut("prefs").and_then(|x| x.as_object_mut()) {
+            for (section, field, _) in FIELDS {
+                if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
+                    if obj.remove(field).is_some() {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            if let Ok(clean) = serde_json::to_string(&v) {
+                let _ = std::fs::write(&p, clean);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 后端实现
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod backend {
+    use std::ffi::c_void;
+    use std::path::Path;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows_sys::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+        CRED_TYPE_GENERIC,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    fn target(id: &str) -> Vec<u16> {
+        wide(&format!("com.inknote.app/{id}"))
+    }
+
+    pub fn get(id: &str, _dir: &Path) -> Option<String> {
+        let t = target(id);
+        let mut pcred: *mut CREDENTIALW = ptr::null_mut();
+        unsafe {
+            if CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) == 0 || pcred.is_null() {
+                return None;
+            }
+            let cred = &*pcred;
+            let blob = if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+            };
+            let out = String::from_utf8_lossy(blob).to_string();
+            CredFree(pcred as *const c_void);
+            Some(out)
+        }
+    }
+
+    pub fn set(id: &str, val: &str, _dir: &Path) -> Result<(), String> {
+        let mut t = target(id);
+        let mut blob = val.as_bytes().to_vec();
+        // Windows Credential Manager 单条凭据上限 2560 字节，留余量
+        if blob.len() > 2400 {
+            return Err("凭据内容过长，无法写入系统凭据库".into());
+        }
+        let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
+        cred.Type = CRED_TYPE_GENERIC;
+        cred.TargetName = t.as_mut_ptr();
+        cred.CredentialBlobSize = blob.len() as u32;
+        cred.CredentialBlob = blob.as_mut_ptr();
+        cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        if ok == 0 {
+            return Err(format!(
+                "写入系统凭据库失败: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delete(id: &str, _dir: &Path) -> Result<(), String> {
+        let t = target(id);
+        let ok = unsafe { CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+            Ok(())
+        } else {
+            Err(format!("删除系统凭据失败: {e}"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod backend {
+    use std::path::{Path, PathBuf};
+
+    /// 应用私有目录下的 secrets.json（Android 应用沙箱内，其他应用无权读取）
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("secrets.json")
+    }
+
+    fn read_map(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+        std::fs::read_to_string(file(dir))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    fn write_map(dir: &Path, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+        let _ = std::fs::create_dir_all(dir);
+        let p = file(dir);
+        let tmp = dir.join("secrets.json.tmp");
+        let text = serde_json::to_string(&serde_json::Value::Object(map.clone())).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| format!("写入凭据文件失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if p.exists() {
+            let _ = std::fs::remove_file(&p);
+        }
+        std::fs::rename(&tmp, &p).map_err(|e| format!("替换凭据文件失败: {e}"))
+    }
+
+    pub fn get(id: &str, dir: &Path) -> Option<String> {
+        read_map(dir)
+            .get(id)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    }
+
+    pub fn set(id: &str, val: &str, dir: &Path) -> Result<(), String> {
+        let mut m = read_map(dir);
+        m.insert(id.to_string(), serde_json::Value::String(val.to_string()));
+        write_map(dir, &m)
+    }
+
+    pub fn delete(id: &str, dir: &Path) -> Result<(), String> {
+        let mut m = read_map(dir);
+        if m.remove(id).is_some() {
+            write_map(dir, &m)?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试（用闭包注入假存储，不碰真实系统凭据库）
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn scrub_extracts_all_four_secrets_and_clears_fields() {
+        let mut v = json!({
+            "prefs": {
+                "theme": "dark",
+                "ai": { "baseUrl": "https://x/v1", "apiKey": "sk-1", "audioApiKey": "sk-2", "model": "m" },
+                "sync": { "bucket": "b", "id": "AKID", "key": "cos-secret", "davKey": "dav-secret", "enabled": true }
+            },
+            "pages": { "p": { "title": "t" } }
+        });
+        let mut map: HashMap<String, Option<String>> = HashMap::new();
+        scrub_value(&mut v, |id, val| {
+            map.insert(id.to_string(), val.map(|s| s.to_string()));
+        });
+        assert_eq!(map["ai.apiKey"].as_deref(), Some("sk-1"));
+        assert_eq!(map["ai.audioApiKey"].as_deref(), Some("sk-2"));
+        assert_eq!(map["sync.secretKey"].as_deref(), Some("cos-secret"));
+        assert_eq!(map["sync.davKey"].as_deref(), Some("dav-secret"));
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(!text.contains("sk-1") && !text.contains("cos-secret") && !text.contains("dav-secret"));
+        assert_eq!(v["prefs"]["ai"]["baseUrl"], "https://x/v1", "非敏感配置保留");
+        assert_eq!(v["prefs"]["sync"]["bucket"], "b");
+        assert_eq!(v["prefs"]["theme"], "dark");
+    }
+
+    #[test]
+    fn empty_secret_means_delete_not_store() {
+        let mut v = json!({ "prefs": { "ai": { "apiKey": "", "audioApiKey": "  " } } });
+        let mut calls: Vec<(String, Option<String>)> = Vec::new();
+        scrub_value(&mut v, |id, val| calls.push((id.to_string(), val.map(|s| s.to_string()))));
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|(_, v)| v.is_none()), "空值应触发删除凭据: {calls:?}");
+    }
+
+    #[test]
+    fn absent_secret_field_does_not_touch_store() {
+        let mut v = json!({ "prefs": { "ai": { "baseUrl": "u" }, "sync": { "bucket": "b" } } });
+        let mut n = 0;
+        scrub_value(&mut v, |_, _| n += 1);
+        assert_eq!(n, 0, "字段不存在时不能误删已保存凭据");
+    }
+
+    #[test]
+    fn hydrate_roundtrip_restores_secrets() {
+        let orig = json!({
+            "prefs": {
+                "ai": { "apiKey": "sk-1", "audioApiKey": "sk-2", "baseUrl": "u" },
+                "sync": { "key": "cos", "davKey": "dav", "bucket": "b" }
+            }
+        });
+        let mut stored: HashMap<String, String> = HashMap::new();
+        let mut stripped = orig.clone();
+        scrub_value(&mut stripped, |id, val| {
+            match val {
+                Some(s) => { stored.insert(id.to_string(), s.to_string()); }
+                None => { stored.remove(id); }
+            }
+        });
+        assert!(stored.len() == 4);
+        // 模拟落盘后的 JSON：没有密钥
+        let disk = serde_json::to_string(&stripped).unwrap();
+        assert!(!disk.contains("sk-1"));
+        let mut loaded: serde_json::Value = serde_json::from_str(&disk).unwrap();
+        hydrate_value(&mut loaded, |id| stored.get(id).cloned());
+        assert_eq!(loaded["prefs"]["ai"]["apiKey"], "sk-1");
+        assert_eq!(loaded["prefs"]["ai"]["audioApiKey"], "sk-2");
+        assert_eq!(loaded["prefs"]["sync"]["key"], "cos");
+        assert_eq!(loaded["prefs"]["sync"]["davKey"], "dav");
+        assert_eq!(loaded["prefs"]["ai"]["baseUrl"], "u");
+    }
+
+    #[test]
+    fn hydrate_does_not_create_missing_sections() {
+        // 用户从没配置过 AI/同步：不要凭空造出 prefs.ai / prefs.sync
+        let mut v = json!({ "prefs": { "theme": "light" } });
+        let mut stored: HashMap<String, String> = HashMap::new();
+        stored.insert("ai.apiKey".into(), "ghost".into());
+        hydrate_value(&mut v, |id| stored.get(id).cloned());
+        assert!(v["prefs"].get("ai").is_none());
+    }
+
+    #[test]
+    fn has_plaintext_secret_detects_legacy_file() {
+        assert!(has_plaintext_secret(r#"{"prefs":{"ai":{"apiKey":"sk-1"}}}"#));
+        assert!(!has_plaintext_secret(r#"{"prefs":{"ai":{"baseUrl":"u","apiKey":""}}}"#));
+        assert!(!has_plaintext_secret(r#"{"prefs":{"theme":"dark"}}"#));
+        assert!(!has_plaintext_secret("null"));
+    }
+}

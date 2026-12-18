@@ -2084,6 +2084,7 @@ dependencies = [
  "tauri-plugin-opener",
  "umya-spreadsheet",
  "ureq",
+ "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
 

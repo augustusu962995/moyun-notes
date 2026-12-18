@@ -12,19 +12,19 @@
       {
         "label": "main",
         "title": "墨云笔记 InkNote",
-        "minWidth": 1080,
-        "minHeight": 660,
+        "minWidth": 860,
+        "minHeight": 420,
         "center": true,
         "resizable": true,
         "backgroundColor": "#1b1d21",
-        "additionalBrowserArgs": "--no-sandbox --disable-gpu --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+        "additionalBrowserArgs": "--disable-gpu",
         "maximized": false,
         "width": 1440,
         "height": 900
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
     }
   },
   "bundle": {

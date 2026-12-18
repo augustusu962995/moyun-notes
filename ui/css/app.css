@@ -2649,3 +2649,60 @@ html[data-theme="dark"][data-glass="off"] {
 }
 .vis-row input:not(:checked) ~ .nb-icon,
 .vis-row input:not(:checked) ~ .vis-name { opacity: .55; }
+
+/* =====================================================================
+   19. 更多格式面板 / 系统凭据提示 / 窄桌面抽屉（2026-12-18 安全与布局加固）
+   ===================================================================== */
+/* 更多格式弹出面板：常驻格式栏只有 8 个按钮 + 2 个下拉，其余 23 项在这里分组展示 */
+.fmt-more-pop {
+  position: fixed; z-index: 320; width: min(440px, calc(100vw - 16px));
+  max-height: min(72vh, 440px); overflow: auto;
+  background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-m); box-shadow: var(--md-shadow-2); padding: 10px 10px 6px;
+}
+.fmt-mg + .fmt-mg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--md-outline-variant); }
+.fmt-mg-title { font-size: 11px; font-weight: 600; color: var(--md-on-surface-variant); margin: 0 2px 6px; letter-spacing: .3px; }
+.fmt-mg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 2px; }
+.fmt-mg-row .fmt-sel { margin-right: 4px; }
+.fmt-more-btn { font-size: 18px; font-weight: 700; line-height: 1; letter-spacing: 1px; }
+
+/* 密钥输入行：输入框 + 状态徽标 + 清除按钮（密钥存系统凭据库，不在页面明文回显） */
+.key-row { display: flex; align-items: center; gap: 6px; }
+.key-row input { flex: 1 1 auto; min-width: 0; width: auto; }
+.key-badge { font-style: normal; font-weight: 500 !important; font-size: 11px !important; color: var(--md-primary) !important; margin-left: 4px; opacity: .9; }
+.key-clear {
+  flex: 0 0 auto; height: 34px; padding: 0 10px; border-radius: var(--md-shape-s);
+  border: 1px solid var(--md-outline-variant); background: transparent; cursor: pointer;
+  color: var(--md-on-surface-variant); font-size: 12px; line-height: 1;
+}
+.key-clear:hover { background: var(--md-on-surface-12); color: var(--md-on-surface); }
+.set-field .key-row { color: var(--md-on-surface); font-weight: 400; }
+.sync-form label .key-row { color: var(--md-on-surface); font-weight: 400; }
+
+/* 窄桌面窗口（641–1100px）：侧栏/页面列表改为可开关的覆盖式抽屉，
+   编辑区独占整宽；不再出现「窗口能缩到 860 但侧栏直接消失且打不开」的问题 */
+#btn-side { display: none; }
+#side-backdrop { display: none; }
+
+@media (min-width: 641px) and (max-width: 1100px) {
+  #app { grid-template-columns: minmax(0, 1fr); }
+  #editor { grid-column: 1; }
+  #sidebar, #pagelist { display: none; }
+  #btn-side { display: inline-flex; }
+  body.side-open #sidebar,
+  body.side-open #pagelist {
+    display: flex; flex-direction: column; position: fixed; top: 38px; bottom: 0;
+    z-index: 205; box-shadow: var(--md-shadow-2, 0 8px 24px rgba(0, 0, 0, .25));
+  }
+  body.side-open #sidebar { left: 0; width: min(272px, 44vw); }
+  body.side-open #pagelist { left: min(272px, 44vw); width: min(272px, 44vw); border-left: 1px solid var(--md-outline-variant); }
+  body.side-open #side-backdrop {
+    display: block; position: fixed; inset: 38px 0 0 0; z-index: 200; background: rgba(0, 0, 0, .32);
+  }
+}
+
+@media (min-width: 641px) and (max-width: 1000px) {
+  .toolbar .tb-btn > span { display: none; }
+  .toolbar .tb-btn { padding: 0 8px; width: 40px; justify-content: center; }
+  :root { --drawer-w: 200px; --list-w: 196px; }
+}

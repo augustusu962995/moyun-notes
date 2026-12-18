@@ -3,10 +3,12 @@
 """Headless Chrome UI smoke test for InkNote (stdlib + websocket-client).
 
 Checks:
-  1. format bar visible (width > 0) with 31 buttons
-  2. selected text -> superscript button works
-  3. caret in block (no selection) -> center-align applies to whole block
-  4. "显示的笔记本" modal rows use flex layout and checkbox aligns with name
+  1. format bar visible (width > 0) with <= 10 primary buttons (8 + "more")
+  2. all 31 formatting commands reachable across primary bar + "更多格式" popup
+  3. selected text -> superscript button (inside popup) works
+  4. caret in block (no selection) -> center-align applies to whole block
+  5. "显示的笔记本" modal rows use flex layout and checkbox aligns with name
+  6. narrow 900x560 window: sidebar hidden, toggle button opens overlay drawer
 """
 import json
 import os
@@ -133,12 +135,21 @@ def main():
             raise RuntimeError("app did not boot (no .b-text editor)")
 
         checks = []
-        # 1. format bar layout + 31 buttons
+        EXPECTED_CMDS = [
+            "__cut", "__copy", "__brush", "bold", "italic", "underline", "strikeThrough", "hilite", "ink",
+            "__caseLower", "removeFormat", "superscript", "subscript", "__border", "insertUnorderedList",
+            "insertOrderedList", "__multilevel", "outdent", "indent", "__sort", "__paraMarks", "__shading",
+            "justifyLeft", "justifyCenter", "justifyRight", "justifyFull", "__distribute", "datetime", "symbol",
+            "__sizeUp", "__sizeDown",
+        ]
+        # 1. format bar layout: primary buttons must stay compact (<=10)
         st = json.loads(c.ev("""JSON.stringify((function(){
             var row=document.querySelector('#fmt-row');
-            return {w:row?row.clientWidth:0, btns:row?row.querySelectorAll('.fmt-btn').length:0};
+            return {w:row?row.clientWidth:0, btns:row?row.querySelectorAll('.fmt-btn').length:0,
+                    sels:row?row.querySelectorAll('.fmt-sel').length:0,
+                    hasMore:!!(row&&row.querySelector('.fmt-btn[data-c="__more"]'))};
         })())"""))
-        checks.append(("format bar visible + 31 buttons", st["w"] > 200 and st["btns"] == 31, st))
+        checks.append(("format bar visible + compact primary (<=10 buttons)", st["w"] > 200 and st["btns"] <= 10 and st["hasMore"] and st["sels"] >= 2, st))
 
         # 2. selection -> superscript
         ok_sup = c.ev("""(function(){
@@ -151,8 +162,21 @@ def main():
             return 1;
         })()""")
         time.sleep(0.35)
-        c.ev("document.querySelector('#fmt-row .fmt-btn[data-c=\"superscript\"]').click()")
+        # 2. open "更多格式" popup: all 31 commands must be present & reachable
+        c.ev("document.querySelector('#fmt-row .fmt-btn[data-c=\"__more\"]').click()")
         time.sleep(0.15)
+        cmds = json.loads(c.ev("""JSON.stringify((function(){
+            var prim=Array.from(document.querySelectorAll('#fmt-row > .fmt-btn')).map(function(b){return b.dataset.c}).filter(function(x){return x!=='__more'});
+            var pop=Array.from(document.querySelectorAll('.fmt-more-pop .fmt-btn')).map(function(b){return b.dataset.c});
+            var popSels=document.querySelectorAll('.fmt-more-pop .fmt-sel').length;
+            return {prim:prim, pop:pop, popSels:popSels, popVisible:!!document.querySelector('.fmt-more-pop')};
+        })())"""))
+        all_cmds = set(cmds["prim"]) | set(cmds["pop"])
+        missing = [x for x in EXPECTED_CMDS if x not in all_cmds]
+        checks.append(("all 31 commands reachable in bar + more popup", cmds["popVisible"] and len(missing) == 0 and cmds["popSels"] >= 2, {"missing": missing, "primary": len(cmds["prim"]), "popup": len(cmds["pop"])}))
+        # 3. selected text -> superscript (inside more popup)
+        c.ev("document.querySelector('.fmt-more-pop .fmt-btn[data-c=\"superscript\"]').click()")
+        time.sleep(0.2)
         html1 = c.ev("document.querySelector('.b-text[contenteditable]').innerHTML")
         checks.append(("selected text -> superscript", "<sup>" in html1, html1[:80]))
 
@@ -167,8 +191,10 @@ def main():
             return 1;
         })()""")
         time.sleep(0.35)
-        c.ev("document.querySelector('#fmt-row .fmt-btn[data-c=\"justifyCenter\"]').click()")
+        c.ev("document.querySelector('#fmt-row .fmt-btn[data-c=\"__more\"]').click()")
         time.sleep(0.15)
+        c.ev("document.querySelector('.fmt-more-pop .fmt-btn[data-c=\"justifyCenter\"]').click()")
+        time.sleep(0.2)
         html2 = c.ev("document.querySelector('.b-text[contenteditable]').innerHTML")
         checks.append(("caret only -> align center whole block", "text-align: center" in html2, html2[:90]))
 
@@ -187,6 +213,35 @@ def main():
         checks.append(
             ("visible-notebooks modal row aligns", align.get("found") and align.get("display") == "flex" and align.get("delta", 99) < 10, align)
         )
+
+        # 6. narrow window (900x560): sidebar collapses into a toggleable overlay drawer
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 900, "height": 560, "deviceScaleFactor": 1, "mobile": False})
+        time.sleep(0.3)
+        narrow_closed = json.loads(c.ev("""JSON.stringify((function(){
+            var side=document.querySelector('#sidebar'), btn=document.querySelector('#btn-side');
+            var cs=side?getComputedStyle(side).display:'';
+            var bs=btn?getComputedStyle(btn).display:'';
+            var ed=document.querySelector('#editor').getBoundingClientRect();
+            return {side:cs, btn:bs, editorW:Math.round(ed.width)};
+        })())"""))
+        c.ev("document.querySelector('#btn-side').click()")
+        time.sleep(0.25)
+        narrow_open = json.loads(c.ev("""JSON.stringify((function(){
+            var side=document.querySelector('#sidebar'), pg=document.querySelector('#pagelist'), bd=document.querySelector('#side-backdrop');
+            return {side:side?getComputedStyle(side).display:'', sideRight:Math.round(side.getBoundingClientRect().right),
+                    pg:pg?getComputedStyle(pg).display:'', bd:bd?getComputedStyle(bd).display:''};
+        })())"""))
+        c.ev("document.querySelector('#side-backdrop').click()")
+        time.sleep(0.15)
+        narrow_after = c.ev("document.body.classList.contains('side-open')")
+        checks.append((
+            "narrow 900px: drawer toggle works",
+            narrow_closed["side"] == "none" and narrow_closed["btn"] != "none" and narrow_closed["editorW"] >= 880
+            and narrow_open["side"] == "flex" and narrow_open["pg"] == "flex" and narrow_open["bd"] == "block"
+            and narrow_open["sideRight"] > 150 and narrow_after is False,
+            {"closed": narrow_closed, "open": narrow_open, "after": narrow_after},
+        ))
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

@@ -33,7 +33,7 @@ inknote/
 | 模块 | 能力 |
 |---|---|
 | 腾讯云 COS 同步 | 工具栏 ☁ 按钮：填 Bucket/地域/SecretId/Key，**测试连接 → 开启自动同步**；保存后约 3.5 秒自动上传，启动时先核对云端、之后每 60 秒定时拉取；用内容指纹（SHA-256）判定哪边更新并逐页合并，冲突不再整份覆盖。密钥申请：腾讯云控制台 → 访问管理 → API 密钥；先在 COS 控制台建一个私有读写存储桶 |
-| 富文本格式条 | 点进文字块或选中文字时，块上方浮现格式条：**字体、字号、样式（正文/标题1-3）、行距、加粗、斜体、下划线、删除线、上标 x² / 下标 x₂、高亮色、文字色、清除格式、项目符号、编号列表、增减缩进、左/中/右对齐、插入日期时间、插入符号**（快捷键 Ctrl+B/I/U 可用） |
+| 富文本格式条 | 点进文字块或选中文字时可用。常驻精简为 **8 个按钮 + 2 个下拉**（样式、字号、加粗、斜体、下划线、文字色、高亮、项目符号、编号、`⋯ 更多`）；其余功能在「更多格式」分组面板（文字 / 段落 / 插入）：字体、A↑/A↓、删除线、上标 x² / 下标 x₂、大小写、清除格式、边框、底纹、格式刷、剪切/复制、行距、缩进、多级列表、排序、段落标记 ¶、左/中/右/两端/分散对齐、日期、符号，共 31 项全部可达（快捷键 Ctrl+B/I/U 可用） |
 | 界面规范 | **Material Design 3**：种子色（Teal）生成的色彩角色板、M3 类型标尺、形状/高度体系、状态层；导航轨 + 抽屉 + 顶部栏 + 卡片 + FAB + Snackbar 全部按 M3 规格（详见 `docs/UI设计规范-MD3.md`） |
 | 响应式 | 桌面为两列布局（笔记本/分区 236px + 页面列表 232px），竖排导航轨已并入顶部工具栏横排；960–1440 中等收窄 · <640 手机单栏（顶部栏 + 底部导航 + FAB + 内容块单列流式） |
 | 三级结构 | 笔记本 → 分区 → **子分区**（最多 3 层）→ 页面；新建 / 重命名 / 换色 / 删除；折叠；最近删除可恢复 |
@@ -66,10 +66,12 @@ inknote/
 ## 三、数据位置
 
 - 数据与附件：`%APPDATA%\com.inknote.app\`
-  - `inknote.json`：笔记本/页面/内容块全量数据
+  - `inknote.json`：笔记本/页面/内容块全量数据（**不含** API Key / COS SecretKey / WebDAV 应用密码等凭据）
+  - `mirror/vault/`：**Markdown 可读镜像**（每次保存后自动生成，`<笔记本>/<分区>/<页面>.md` + 同名 `.ink.json` 保留块结构），即使不再使用本软件也能用任意文本编辑器直接阅读
   - `assets/`：图片与附件（按内容 SHA-256 去重命名）
   - `backups/`：最近 20 份数据快照
   - `versions/<页面ID>/`：页面历史版本
+- 凭据存储：Windows 下 AI API Key、COS SecretKey、WebDAV 应用密码保存在**系统凭据管理器**（Windows Credential Manager，按当前用户加密）；其它平台（含 Android）写入应用私有目录 `secrets.json`。均不随 `inknote.json` 落盘、不进备份、不上传云端。
 - 左侧栏底部的文件夹图标可直接打开该目录。
 - 多设备同步：软件内置腾讯云 COS / 坚果云 WebDAV 云同步（见上方说明），也仍可把数据目录放到同步盘做文件级备份。
 
@@ -83,15 +85,11 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 前置：Rust 1.77+（MSVC 工具链）、Windows 10/11、WebView2 运行时（系统一般自带）。
 前端为静态文件，已被编译进 exe；改完 `ui/` 后重新 `cargo build` 即可。
 
-### 关于 WebView2 启动参数
+### 关于 WebView2 启动参数与 CSP
 
-本机 WebView2 在纯 GPU 合成下会崩溃（窗口空白），因此窗口默认带：
-
-```
---no-sandbox --disable-gpu
-```
-
-这是**本机环境适配**，代价是渲染走软件路径（切页/滚动仍流畅）。若换到 WebView2 正常的机器，可在 `src-tauri/tauri.conf.json` 的 `additionalBrowserArgs` 中删掉这两个参数以获得硬件加速。
+- 窗口默认只带 `--disable-gpu`（本机 WebView2 在纯 GPU 合成下会崩溃、窗口空白的环境适配，代价是渲染走软件路径）。**不再默认关闭 Chromium 沙箱**（已移除 `--no-sandbox` 与关闭 SmartScreen 保护的相关参数）。
+- 个别受限环境（如本机这类 WebView2 无法在沙箱下创建的机器）可显式用环境变量降级启动：`set INKNOTE_NO_SANDBOX=1`（追加 `--no-sandbox`）。首次设置后会在 `%APPDATA%\com.inknote.app\webview-nosandbox.flag` 记住这台机器，之后直接双击 exe 也会自动带该参数；想恢复默认沙箱，设 `INKNOTE_NO_SANDBOX=0` 启动一次即可清除标记。另可用 `INKNOTE_WEBVIEW_ARGS` 完全覆盖参数排障。属于按机器显式降级，默认不关闭沙箱。
+- `tauri.conf.json` 已设置严格 **CSP**：只允许本地脚本/样式/字体与内联样式、`data:`/`blob:` 图片与媒体、Tauri IPC；禁止远程脚本、远程请求、`frame` 与 `object`。所有联网请求（AI、COS/WebDAV、更新）都在 Rust 侧发出，不依赖 WebView 外连。
 
 ## 五、未实现 / 后续可做
 

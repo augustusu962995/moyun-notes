@@ -14,6 +14,7 @@ import * as T from "./table.js";
 import { makeGrid } from "./grid.js";
 import { initShell, syncTitle } from "./shell.js";
 import { initFormatBar } from "./format.js";
+import { initMirror } from "./mirror.js";
 import * as Ink from "./ink.js";
 import { initSync, openSyncModal, pushNow } from "./sync.js";
 import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
@@ -29,6 +30,7 @@ import {
 /* ================= 启动 ================= */
 
 (async function boot() {
+  initMirror(); // 先挂 saved 监听：首次保存也会生成 Markdown 可读镜像
   await init();
   initLang();
   applyLangToDom();
@@ -73,6 +75,17 @@ import {
     api.revealPath(S.ws.dir);
     toast("已打开工作区目录");
   };
+  // 窄桌面窗口（≤1100px）侧栏抽屉开关：选完页面 / 点遮罩 / 按 Esc 自动收起
+  {
+    const btnSide = $("#btn-side");
+    const setSide = (on) => document.body.classList.toggle("side-open", !!on);
+    if (btnSide) btnSide.onclick = () => setSide(!document.body.classList.contains("side-open"));
+    $("#side-backdrop")?.addEventListener("click", () => setSide(false));
+    $("#pagelist")?.addEventListener("click", (e) => {
+      if (e.target.closest && e.target.closest(".pg")) setTimeout(() => setSide(false), 80);
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
+  }
   $$("[data-rail]").forEach((btn) => {
     btn.onclick = () => {
       const k = btn.dataset.rail;

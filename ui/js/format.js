@@ -203,63 +203,112 @@ function closeColorPop() {
 
 // 点弹层外面就关掉（原来靠 refresh() 在失焦时关，会把正在挑颜色的弹层误关）
 document.addEventListener("pointerdown", (e) => {
-  if (!colorPop) return;
-  if (colorPop.contains(e.target)) return;
-  if (e.target.closest && e.target.closest(".fmt-btn")) return;
-  closeColorPop();
+  const inBtn = !!(e.target.closest && e.target.closest(".fmt-btn"));
+  if (colorPop && !colorPop.contains(e.target) && !inBtn) closeColorPop();
+  if (morePop && !morePop.contains(e.target) && !(e.target.closest && e.target.closest('[data-c="__more"]'))) closeMorePop();
 }, true);
 
+/* 常驻按钮只留最常用的 8 个 + 2 个下拉；其余收进「⋯ 更多」分组面板（文字 / 段落 / 插入），
+   避免 31 个按钮把格式栏挤成一条“工具栏墙”。所有 31 项功能仍全部可达。 */
 const TPL = `
-    <button class="fmt-btn" data-c="__cut" title="剪切 (Ctrl+X)" style="width:auto;padding:0 6px;font-size:12px">✂</button>
-    <button class="fmt-btn" data-c="__copy" title="复制 (Ctrl+C)" style="width:auto;padding:0 6px;font-size:12px">⧉</button>
-    <button class="fmt-btn" data-c="__brush" title="格式刷（点两次：取样式→套用）" style="width:auto;padding:0 6px;font-size:13px">🖌</button>
-    <i class="fmt-sep"></i>
-    <select class="fmt-sel" data-f="font" title="字体">
-      <option value="">字体</option>
-      ${FONTS.map((f) => `<option value="${f}">${f}</option>`).join("")}
-    </select>
-    <select class="fmt-sel" data-f="size" title="字号" style="max-width:60px">
-      <option value="">字号</option>
-      ${SIZES.map((s) => `<option value="${s}">${s}</option>`).join("")}
-    </select>
-    <button class="fmt-btn" data-c="__sizeUp" title="增大字号" style="width:auto;padding:0 5px;font-size:14px">A↑</button>
-    <button class="fmt-btn" data-c="__sizeDown" title="减小字号" style="width:auto;padding:0 5px;font-size:11px">A↓</button>
-    <select class="fmt-sel" data-f="block" title="样式" style="max-width:70px">
+    <select class="fmt-sel" data-f="block" title="样式" style="max-width:74px">
       <option value="">样式</option>
       <option value="p">正文</option>
       <option value="h1">标题 1</option>
       <option value="h2">标题 2</option>
       <option value="h3">标题 3</option>
     </select>
-    <select class="fmt-sel" data-f="lh" title="行距" style="max-width:58px">
-      <option value="">行距</option>
-      <option value="1.5">1.5</option>
-      <option value="1.75">1.75</option>
-      <option value="2">2</option>
-      <option value="2.5">2.5</option>
+    <select class="fmt-sel" data-f="size" title="字号" style="max-width:60px">
+      <option value="">字号</option>
+      ${SIZES.map((s) => `<option value="${s}">${s}</option>`).join("")}
     </select>
     <i class="fmt-sep"></i>
-    ${[["bold","bold","加粗 (Ctrl+B)"],["italic","italic","斜体 (Ctrl+I)"],["underline","underline","下划线 (Ctrl+U)"],["strikeThrough","strike","删除线"]]
+    ${[["bold","bold","加粗 (Ctrl+B)"],["italic","italic","斜体 (Ctrl+I)"],["underline","underline","下划线 (Ctrl+U)"]]
       .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
-    <button class="fmt-btn" data-c="hilite" title="高亮颜色">${icon("hilite")}</button>
     <button class="fmt-btn" data-c="ink" title="文字颜色">${icon("color")}</button>
-    <button class="fmt-btn" data-c="__caseLower" title="更改大小写：小写" style="width:auto;padding:0 5px;font-size:12px">Aa↓</button>
-    <button class="fmt-btn" data-c="removeFormat" title="清除格式">${icon("clearfmt")}</button>
-    <button class="fmt-btn" data-c="superscript" title="上标" style="width:auto;padding:0 5px;font-size:12px">x²</button>
-    <button class="fmt-btn" data-c="subscript" title="下标" style="width:auto;padding:0 5px;font-size:12px">x₂</button>
-    <button class="fmt-btn" data-c="__border" title="边框" style="width:auto;padding:0 5px;font-size:12px">▣</button>
+    <button class="fmt-btn" data-c="hilite" title="高亮颜色">${icon("hilite")}</button>
     <i class="fmt-sep"></i>
-    ${[["insertUnorderedList","ul","项目符号"],["insertOrderedList","ol","编号列表"],["__multilevel","ul","多级列表"],["outdent","outdent","减少缩进"],["indent","indent","增加缩进"]]
-      .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
-    <button class="fmt-btn" data-c="__sort" title="排序（选中多行）" style="width:auto;padding:0 5px;font-size:11px">A↓</button>
-    <button class="fmt-btn" data-c="__paraMarks" title="显示/隐藏段落标记 ¶" style="width:auto;padding:0 5px;font-size:13px">¶</button>
-    <button class="fmt-btn" data-c="__shading" title="段落底纹" style="width:auto;padding:0 5px;font-size:12px">▨</button>
-    <i class="fmt-sep"></i>
-    ${[["justifyLeft","alignl","左对齐 (Ctrl+L)"],["justifyCenter","alignc","居中 (Ctrl+E)"],["justifyRight","alignr","右对齐 (Ctrl+R)"],["justifyFull","alignl","两端对齐 (Ctrl+J)"],["__distribute","alignl","分散对齐"]]
-      .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
-    <button class="fmt-btn" data-c="datetime" title="插入日期时间" style="width:auto;padding:0 6px;font-size:11px">日期</button>
-    <button class="fmt-btn" data-c="symbol" title="插入符号" style="width:auto;padding:0 6px;font-size:11px">符号</button>
+    <button class="fmt-btn" data-c="insertUnorderedList" title="项目符号">${icon("ul")}</button>
+    <button class="fmt-btn" data-c="insertOrderedList" title="编号列表">${icon("ol")}</button>
+    <button class="fmt-btn fmt-more-btn" data-c="__more" title="更多格式（字体 / 段落 / 插入）" aria-haspopup="true">⋯</button>
   `;
+
+const btnT = (c, ic, t) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`;
+const txtBtnT = (c, label, t, size = 12) => `<button class="fmt-btn" data-c="${c}" title="${t}" style="width:auto;padding:0 6px;font-size:${size}px">${label}</button>`;
+
+const MORE_TPL = `
+    <div class="fmt-mg">
+      <div class="fmt-mg-title">文字</div>
+      <div class="fmt-mg-row">
+        <select class="fmt-sel" data-f="font" title="字体">
+          <option value="">字体</option>
+          ${FONTS.map((f) => `<option value="${f}">${f}</option>`).join("")}
+        </select>
+        ${txtBtnT("__sizeUp", "A↑", "增大字号", 14)}
+        ${txtBtnT("__sizeDown", "A↓", "减小字号", 11)}
+        ${btnT("strikeThrough", "strike", "删除线")}
+        ${txtBtnT("superscript", "x²", "上标")}
+        ${txtBtnT("subscript", "x₂", "下标")}
+        ${txtBtnT("__caseLower", "Aa↓", "更改大小写：小写")}
+        ${btnT("removeFormat", "clearfmt", "清除格式")}
+        ${txtBtnT("__border", "▣", "边框")}
+        ${txtBtnT("__shading", "▨", "段落底纹")}
+        ${txtBtnT("__brush", "🖌", "格式刷（点两次：取样式→套用）", 13)}
+        ${txtBtnT("__cut", "✂", "剪切 (Ctrl+X)")}
+        ${txtBtnT("__copy", "⧉", "复制 (Ctrl+C)")}
+      </div>
+    </div>
+    <div class="fmt-mg">
+      <div class="fmt-mg-title">段落</div>
+      <div class="fmt-mg-row">
+        <select class="fmt-sel" data-f="lh" title="行距" style="max-width:64px">
+          <option value="">行距</option>
+          <option value="1.5">1.5</option>
+          <option value="1.75">1.75</option>
+          <option value="2">2</option>
+          <option value="2.5">2.5</option>
+        </select>
+        ${btnT("outdent", "outdent", "减少缩进")}
+        ${btnT("indent", "indent", "增加缩进")}
+        ${btnT("__multilevel", "ul", "多级列表")}
+        ${txtBtnT("__sort", "A↓", "排序（选中多行）", 11)}
+        ${txtBtnT("__paraMarks", "¶", "显示/隐藏段落标记 ¶", 13)}
+        ${btnT("justifyLeft", "alignl", "左对齐 (Ctrl+L)")}
+        ${btnT("justifyCenter", "alignc", "居中 (Ctrl+E)")}
+        ${btnT("justifyRight", "alignr", "右对齐 (Ctrl+R)")}
+        ${btnT("justifyFull", "alignl", "两端对齐 (Ctrl+J)")}
+        ${txtBtnT("__distribute", "分散", "分散对齐", 11)}
+      </div>
+    </div>
+    <div class="fmt-mg">
+      <div class="fmt-mg-title">插入</div>
+      <div class="fmt-mg-row">
+        ${txtBtnT("datetime", "日期", "插入日期时间", 11)}
+        ${txtBtnT("symbol", "符号", "插入符号", 11)}
+      </div>
+    </div>
+  `;
+
+let morePop = null;
+function closeMorePop() {
+  if (morePop) { morePop.remove(); morePop = null; }
+}
+/** 「更多格式」面板：挂到 body 上按锚点定位（与颜色弹层同一套定位逻辑），
+ *  里面复用同一批 data-c / data-f 控件，bindBar 统一绑定事件。 */
+function openMorePop(anchor) {
+  closeColorPop();
+  closeMorePop();
+  morePop = document.createElement("div");
+  morePop.className = "fmt-more-pop";
+  morePop.innerHTML = MORE_TPL;
+  placePop(morePop, anchor);
+  bindBar(morePop);
+  markBtns(morePop);
+  // 改完下拉后收起面板（命令按钮在 bindBar 里收起；颜色、符号弹层独立挂在 body 上，不受影响）
+  morePop.addEventListener("change", (e) => {
+    if (e.target && e.target.classList && e.target.classList.contains("fmt-sel")) setTimeout(() => { if (morePop) closeMorePop(); }, 0);
+  });
+}
 
 function bindBar(box) {
   if (!box || box.dataset.bound) return;
@@ -272,6 +321,12 @@ function bindBar(box) {
     btn.onclick = (e) => {
       e.stopPropagation();
       const c = btn.dataset.c;
+      if (c === "__more") {
+        if (morePop) closeMorePop(); else openMorePop(btn);
+        return;
+      }
+      // 面板里的命令执行后收起面板（点击事件在按钮上 stopPropagation，所以在这里收）
+      if (box.classList.contains("fmt-more-pop")) setTimeout(() => { if (morePop) closeMorePop(); }, 0);
       closeColorPop();
       if (c === "hilite" || c === "ink") { openColorPop(c, btn); return; }
       if (c === "__copy") {
@@ -363,6 +418,7 @@ function refresh() {
   } else if (mbar) {
     mbar.hidden = true;
   }
+  if (!show) closeMorePop();
   if (!row) return;
   setEnabled(show);
   if (show) markBtns(row);

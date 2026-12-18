@@ -37,6 +37,13 @@ export async function saveDb(json) {
   return { saved_at: Date.now() };
 }
 
+/** 写入 Markdown 可读镜像（files: [{ path, content }]，path 相对 mirror/vault/）。
+ *  浏览器预览模式没有本地文件系统，直接跳过。 */
+export async function writeMirror(files) {
+  if (isTauri) return invoke("write_mirror", { files });
+  return 0;
+}
+
 /* ---------- 表格解析 ---------- */
 export async function importTable(path) {
   return invoke("import_table", { path });

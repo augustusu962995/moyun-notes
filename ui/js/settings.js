@@ -207,8 +207,8 @@ function tabHtml(tab) {
       <p class="set-desc">${tr("配置兼容 OpenAI 的接口，让 AI 帮你整理与记录")}</p>
       <label class="set-field"><span>${tr("AI 接口地址")}</span>
         <input data-ai="baseUrl" value="${esc(c.baseUrl || "")}" placeholder="https://api.openai.com/v1"></label>
-      <label class="set-field"><span>${tr("API Key")}</span>
-        <input data-ai="apiKey" type="password" value="${esc(c.apiKey || "")}" placeholder="sk-..."></label>
+      <label class="set-field"><span>${tr("API Key")} <em class="key-badge" data-key-badge="apiKey">${c.apiKey ? tr("已保存到系统凭据库") : tr("未设置")}</em></span>
+        <span class="key-row"><input data-ai="apiKey" data-secret type="password" value="" autocomplete="off" placeholder="${c.apiKey ? tr("已保存，留空不修改；输入则覆盖") : "sk-..."}">${c.apiKey ? `<button type="button" class="key-clear" data-ai-clear="apiKey">${tr("清除")}</button>` : ""}</span></label>
       <label class="set-field"><span>${tr("模型")}</span>
         <input data-ai="model" value="${esc(c.model || "")}" placeholder="gpt-4o-mini / deepseek-chat"></label>
       <label class="set-field"><span>${tr("识图模型（截图分析）")}</span>
@@ -217,8 +217,8 @@ function tabHtml(tab) {
         <input data-ai="audioModel" value="${esc(c.audioModel || "")}" placeholder="whisper-1（留空默认 whisper-1）"></label>
       <label class="set-field"><span>${tr("语音接口地址（可选，独立服务商时填）")}</span>
         <input data-ai="audioBaseUrl" value="${esc(c.audioBaseUrl || "")}" placeholder="https://api.groq.com/openai/v1（留空沿用上面接口地址）"></label>
-      <label class="set-field"><span>${tr("语音接口 Key（可选）")}</span>
-        <input data-ai="audioApiKey" type="password" value="${esc(c.audioApiKey || "")}" placeholder="sk-...（留空沿用上面的 Key）"></label>
+      <label class="set-field"><span>${tr("语音接口 Key（可选）")} <em class="key-badge" data-key-badge="audioApiKey">${c.audioApiKey ? tr("已保存到系统凭据库") : tr("未设置")}</em></span>
+        <span class="key-row"><input data-ai="audioApiKey" data-secret type="password" value="" autocomplete="off" placeholder="${c.audioApiKey ? tr("已保存，留空不修改；输入则覆盖") : tr("sk-...（留空沿用上面的 Key）")}">${c.audioApiKey ? `<button type="button" class="key-clear" data-ai-clear="audioApiKey">${tr("清除")}</button>` : ""}</span></label>
       <div class="set-actions">
         <button class="btn" data-ai-save>${tr("保存")}</button>
         <button class="btn" data-ai-test>${tr("测试连接")}</button>
@@ -294,8 +294,22 @@ function bindPanel(body) {
   });
 
   body.querySelectorAll("[data-ai]").forEach((el) => {
-    el.oninput = () => { aiCfg()[el.dataset.ai] = el.value; };
+    el.oninput = () => {
+      // 密钥框留空 = 不修改已保存的密钥（真实值由 Rust 从系统凭据库回填到 aiCfg 中，不在 DOM 明文展示）
+      if (el.dataset.secret && el.value === "") return;
+      aiCfg()[el.dataset.ai] = el.value;
+    };
     el.onchange = () => { markDirty(); };
+  });
+  body.querySelectorAll("[data-ai-clear]").forEach((btn) => {
+    btn.onclick = async () => {
+      const k = btn.dataset.aiClear;
+      aiCfg()[k] = "";
+      markDirty();
+      await saveNow();
+      renderTabs(body);
+      toast(tr("已清除") + " " + k, "ok");
+    };
   });
   body.querySelector("[data-ai-save]")?.addEventListener("click", async () => {
     await saveNow(); toast(tr("配置已保存"), "ok");

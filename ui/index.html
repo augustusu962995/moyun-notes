@@ -126,6 +126,7 @@
   </section>
 
   <div id="app">
+    <div id="side-backdrop"></div>
     <!-- 极左：功能轨 -->
     <!-- 笔记本 / 分区 -->
     <aside id="sidebar">
@@ -177,6 +178,7 @@
     <!-- 主编辑区 -->
     <main id="editor">
       <div id="toolbar" class="toolbar">
+        <button class="tb-btn icon-only" id="btn-side" title="显示 / 隐藏笔记本与页面列表"><svg><use href="#i-notebook"/></svg></button>
         <div class="tb-group">
           <button class="tb-btn" data-act="text" title="文本框"><svg><use href="#i-text"/></svg><span>文本</span></button>
           <button class="tb-btn" data-act="todo" title="待办清单"><svg><use href="#i-todo"/></svg><span>待办</span></button>

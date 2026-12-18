@@ -12,6 +12,7 @@ pub mod webdav;
 pub mod apk_install;
 mod docx;
 mod updater;
+mod secrets;
 mod store;
 mod tables;
 mod system_ext;
@@ -63,6 +64,25 @@ fn save_db(app: AppHandle, json: String) -> Result<serde_json::Value, String> {
     serde_json::from_str::<serde_json::Value>(&json).map_err(|e| format!("数据格式非法: {e}"))?;
     store::save(&dir, &json)?;
     Ok(serde_json::json!({ "saved_at": chrono::Local::now().timestamp_millis() }))
+}
+
+#[derive(serde::Deserialize)]
+struct MirrorFile {
+    path: String,
+    content: String,
+}
+
+/// 把前端生成的 Markdown 可读镜像写入 `<app_data>/mirror/vault/`（原子替换）。
+/// 即使以后不再使用本软件，用户也能直接用任意文本编辑器打开这些 .md 文件。
+#[tauri::command]
+fn write_mirror(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, String> {
+    let dir = data_dir(&app)?;
+    let items: Vec<(String, String)> = files
+        .into_iter()
+        .take(20_000)
+        .map(|f| (f.path, f.content))
+        .collect();
+    store::write_mirror(&dir, &items)
 }
 
 #[tauri::command]
@@ -680,6 +700,8 @@ fn mime_of(ext: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut ctx = tauri::generate_context!();
+    apply_webview_arg_overrides(&mut ctx);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -688,6 +710,7 @@ pub fn run() {
             ws_info,
             load_db,
             save_db,
+            write_mirror,
             import_table,
             import_table_bytes,
             parse_table_text,
@@ -731,7 +754,7 @@ pub fn run() {
             copy_asset_out,
             reveal_path
         ])
-        .build(tauri::generate_context!())
+        .build(ctx)
         .expect("墨云笔记启动失败")
         .run(|app, event| {
             if let tauri::RunEvent::Ready = event {
@@ -749,4 +772,50 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// WebView2 启动参数运行期兜底：
+/// 默认参数来自 `tauri.conf.json`（仅 `--disable-gpu`，保留 Chromium 沙箱与严格 CSP）。
+/// 个别受限环境（例如本机去掉沙箱后 WebView2 窗口空白/无法创建）可显式降级：
+///   - `INKNOTE_NO_SANDBOX=1`：追加 `--no-sandbox`，并在数据目录写入 `webview-nosandbox.flag`，
+///     之后直接双击 exe 也自动带该参数（仅记住这台机器，不改变默认安全配置）；
+///   - `INKNOTE_NO_SANDBOX=0`：清除该标记并恢复默认（沙箱开启）；
+///   - `INKNOTE_WEBVIEW_ARGS=...`：完全覆盖 additionalBrowserArgs（排障用）。
+fn apply_webview_arg_overrides<R: tauri::Runtime>(ctx: &mut tauri::Context<R>) {
+    #[cfg(windows)]
+    {
+        let flag = std::env::var("APPDATA")
+            .ok()
+            .map(|p| std::path::PathBuf::from(p).join("com.inknote.app").join("webview-nosandbox.flag"));
+        let env_mode = std::env::var("INKNOTE_NO_SANDBOX").unwrap_or_default();
+        let full = std::env::var("INKNOTE_WEBVIEW_ARGS").unwrap_or_default();
+        if env_mode == "0" {
+            if let Some(f) = &flag {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        let mut use_no_sandbox = env_mode == "1";
+        if use_no_sandbox {
+            if let Some(f) = &flag {
+                if let Some(dir) = f.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(f, "1");
+            }
+        } else if flag.as_ref().map(|f| f.exists()).unwrap_or(false) {
+            use_no_sandbox = true;
+        }
+        for w in ctx.config_mut().app.windows.iter_mut() {
+            if !full.trim().is_empty() {
+                w.additional_browser_args = Some(full.trim().to_string());
+            } else if use_no_sandbox {
+                let base = w.additional_browser_args.clone().unwrap_or_default();
+                w.additional_browser_args = Some(format!("{base} --no-sandbox").trim().to_string());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+    }
 }

@@ -1,5 +1,6 @@
 //! 工作区持久化：原子写入、滚动备份、附件去重、页面历史版本。
 
+use crate::secrets;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -247,11 +248,21 @@ pub fn load(dir: &Path) -> Result<String, String> {
     if !file.exists() {
         return Ok("null".into());
     }
-    std::fs::read_to_string(&file).map_err(|e| format!("读取笔记数据失败: {e}"))
+    let raw = std::fs::read_to_string(&file).map_err(|e| format!("读取笔记数据失败: {e}"))?;
+    // 旧版本把密钥明文写在 inknote.json 里：发现后顺手清理 backups/ 里同样带密钥的历史备份。
+    // 下次保存时明文会被迁移进系统凭据库并从数据文件中摘除。
+    if secrets::has_plaintext_secret(&raw) {
+        secrets::scrub_backup_files(dir);
+    }
+    // 从系统凭据库把密钥回填到内存 JSON（前端照常使用 prefs.ai.apiKey 等字段）
+    Ok(secrets::hydrate(&raw, dir))
 }
 
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     ensure_layout(dir)?;
+    // 落盘前把 AI Key / COS SecretKey / WebDAV 应用密码摘出写入系统凭据库（或应用私有凭据文件），
+    // 磁盘上的 inknote.json 不再含明文密钥。
+    let clean = secrets::scrub(json, dir);
     let file = dir.join("inknote.json");
     let tmp = dir.join("inknote.json.tmp");
 
@@ -259,14 +270,20 @@ pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     if file.exists() {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
         let backup = dir.join("backups").join(format!("inknote-{stamp}.json"));
-        let _ = std::fs::copy(&file, backup);
+        let prev = std::fs::read_to_string(&file).unwrap_or_default();
+        if !prev.is_empty() && secrets::has_plaintext_secret(&prev) {
+            // 旧文件仍含明文密钥：先清理再备份，避免密钥回流到 backups/
+            let _ = std::fs::write(&backup, secrets::scrub(&prev, dir));
+        } else {
+            let _ = std::fs::copy(&file, &backup);
+        }
         rotate(&dir.join("backups"), MAX_BACKUPS, "json");
     }
 
     {
         use std::io::Write;
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败: {e}"))?;
-        f.write_all(json.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
+        f.write_all(clean.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
         f.flush().map_err(|e| format!("落盘失败: {e}"))?;
     }
     // Windows 上 rename 覆盖需先移除目标
@@ -459,5 +476,103 @@ mod sync_tests {
         let merged = from_bytes(&merge_on_pull(&to_bytes(local), &to_bytes(cloud)));
         assert!(merged["pages"].get("p_local").is_some());
         assert!(merged["pages"].get("p_cloud").is_some());
+    }
+}
+
+/// 把前端生成的 Markdown 可读镜像原子写入 `<dir>/mirror/vault/`：
+/// 先完整写入 `vault.new`，再整体替换 `vault`，任何一步失败都不会破坏上一份镜像。
+/// 只接受 `/` 分隔的相对路径，拒绝 `..`、绝对路径、盘符与反斜杠。
+pub fn write_mirror(dir: &Path, files: &[(String, String)]) -> Result<usize, String> {
+    let mirror = dir.join("mirror");
+    std::fs::create_dir_all(&mirror).map_err(|e| format!("创建镜像目录失败: {e}"))?;
+    let next = mirror.join("vault.new");
+    let cur = mirror.join("vault");
+    let old = mirror.join("vault.old");
+    if next.exists() {
+        std::fs::remove_dir_all(&next).map_err(|e| format!("清理旧镜像临时目录失败: {e}"))?;
+    }
+    std::fs::create_dir_all(&next).map_err(|e| format!("创建镜像临时目录失败: {e}"))?;
+    for (rel, content) in files {
+        let comps: Vec<&str> = rel.split('/').collect();
+        let bad = comps.is_empty()
+            || comps.iter().any(|c| {
+                c.is_empty()
+                    || *c == "."
+                    || *c == ".."
+                    || c.contains('\\')
+                    || c.contains(':')
+                    || c.contains('\0')
+                    || c.len() > 200
+            });
+        if bad {
+            return Err(format!("镜像路径非法: {rel}"));
+        }
+        let mut p = next.clone();
+        for c in &comps[..comps.len() - 1] {
+            p.push(c);
+        }
+        std::fs::create_dir_all(&p).map_err(|e| format!("创建镜像子目录失败: {e}"))?;
+        let fp = p.join(comps[comps.len() - 1]);
+        std::fs::write(&fp, content).map_err(|e| format!("写入镜像文件失败({rel}): {e}"))?;
+    }
+    if old.exists() {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    if cur.exists() {
+        std::fs::rename(&cur, &old).map_err(|e| format!("替换旧镜像失败: {e}"))?;
+    }
+    if let Err(e) = std::fs::rename(&next, &cur) {
+        let _ = std::fs::rename(&old, &cur);
+        return Err(format!("启用新镜像失败: {e}"));
+    }
+    if old.exists() {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    Ok(files.len())
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[test]
+    fn write_mirror_writes_and_replaces_atomically() {
+        let dir = std::env::temp_dir().join(format!("inknote-mirror-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let n = write_mirror(
+            &dir,
+            &[
+                ("笔记本/分区/页面.md".into(), "# hi".into()),
+                ("README.txt".into(), "r".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        let p = dir
+            .join("mirror")
+            .join("vault")
+            .join("笔记本")
+            .join("分区")
+            .join("页面.md");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "# hi");
+        // 再次写入应整体替换旧文件集合
+        write_mirror(&dir, &[("新页面.md".into(), "# new".into())]).unwrap();
+        assert!(!p.exists(), "旧页面镜像应被替换掉");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("mirror").join("vault").join("新页面.md")).unwrap(),
+            "# new"
+        );
+        // 路径穿越 / 盘符路径必须拒绝，且不能破坏上一份镜像
+        assert!(write_mirror(&dir, &[("../evil.txt".into(), "x".into())]).is_err());
+        assert!(write_mirror(
+            &dir,
+            &[
+                ("ok.md".into(), "x".into()),
+                ("C:/evil.txt".into(), "x".into())
+            ]
+        )
+        .is_err());
+        assert!(dir.join("mirror").join("vault").join("新页面.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

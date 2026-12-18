@@ -34,6 +34,10 @@ quick-xml = "0.37"
 zip = "2"
 rust_xlsxwriter = "0.105"
 
+# Windows 系统凭据管理器（AI Key / COS SecretKey / WebDAV 应用密码加密存储）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

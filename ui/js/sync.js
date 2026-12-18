@@ -296,7 +296,7 @@ export function openSyncModal() {
     wide: true,
     body: `
       <div class="sync-form">
-        <p class="sync-tip">多台设备配同一个云端即可互相同步：保存后约 3 秒自动上传，另一端每分钟自动拉取一次（也可以手动点）。密码只保存在本机笔记数据里，请勿分享。</p>
+        <p class="sync-tip">多台设备配同一个云端即可互相同步：保存后约 3 秒自动上传，另一端每分钟自动拉取一次（也可以手动点）。SecretKey / 应用密码保存在系统凭据库（Android 为应用私有文件），不会明文写进笔记数据，也不会上传云端。</p>
         <div class="sync-provider-pick">
           <span class="spp-label">同步方式</span>
           <div class="spp-tabs">
@@ -308,13 +308,15 @@ export function openSyncModal() {
           <label>Bucket 名称（例如 my-notes-1250000000）<input id="sync-bucket" value="${esc(s.bucket)}" placeholder="bucket-125xxxxxx"></label>
           <label>地域（Region）<input id="sync-region" value="${esc(s.region)}" placeholder="ap-guangzhou"></label>
           <label>SecretId<input id="sync-id" value="${esc(s.id)}" placeholder="AKIDxxxxxxxx"></label>
-          <label>SecretKey<input id="sync-key" type="password" value="${esc(s.key)}" placeholder="请粘贴 SecretKey"></label>
+          <label>SecretKey <em class="key-badge" data-key-badge="key">${s.key ? "已保存到系统凭据库" : "未设置"}</em>
+            <span class="key-row"><input id="sync-key" type="password" value="" autocomplete="off" placeholder="${s.key ? "已保存，留空不修改" : "请粘贴 SecretKey"}">${s.key ? '<button type="button" class="key-clear" data-sync-clear="key">清除</button>' : ""}</span></label>
         </div>
         <div id="sync-fields-webdav" ${webdav ? "" : "hidden"}>
           <p class="sync-tip">坚果云请填 WebDAV 地址 https://dav.jianguoyun.com/dav/ ，账号为邮箱，密码需在坚果云网页端「安全选项 → 第三方应用」单独生成应用密码（不是登录密码）。其它标准 WebDAV 服务同样可用。</p>
           <label>WebDAV 地址<input id="sync-dav-url" value="${esc(s.davUrl)}" placeholder="https://dav.jianguoyun.com/dav/"></label>
           <label>账号（邮箱）<input id="sync-dav-user" value="${esc(s.davUser)}" placeholder="you@example.com"></label>
-          <label>应用密码<input id="sync-dav-key" type="password" value="${esc(s.davKey)}" placeholder="请粘贴应用密码"></label>
+          <label>应用密码 <em class="key-badge" data-key-badge="davKey">${s.davKey ? "已保存到系统凭据库" : "未设置"}</em>
+            <span class="key-row"><input id="sync-dav-key" type="password" value="" autocomplete="off" placeholder="${s.davKey ? "已保存，留空不修改" : "请粘贴应用密码"}">${s.davKey ? '<button type="button" class="key-clear" data-sync-clear="davKey">清除</button>' : ""}</span></label>
         </div>
         <div class="sync-row">
           <button class="btn" data-k="test">测试连接</button>
@@ -348,6 +350,20 @@ export function openSyncModal() {
         t.onclick = () => { provider = t.dataset.provider; toggleFields(); };
       });
       toggleFields();
+
+      // 密钥留空 = 不修改已保存的密钥；这里提供显式「清除」按钮（清掉后下次保存会同步删除系统凭据库条目）
+      body.querySelectorAll("[data-sync-clear]").forEach((btn) => {
+        btn.onclick = () => {
+          const f = btn.dataset.syncClear;
+          s[f] = "";
+          const inp = body.querySelector(f === "key" ? "#sync-key" : "#sync-dav-key");
+          if (inp) { inp.value = ""; inp.placeholder = f === "key" ? "请粘贴 SecretKey" : "请粘贴应用密码"; }
+          btn.remove();
+          const badge = btn.closest("label")?.querySelector(".key-badge");
+          if (badge) badge.textContent = "未设置";
+          saveSyncMeta();
+        };
+      });
 
       /* 本地 vs 云端 谁最新：用内容指纹（SHA-256）比较，不看设备时钟。
          - 云端 hash === 本地 baseHash：云端没被别的设备改过
@@ -456,10 +472,13 @@ export function openSyncModal() {
         s2.bucket = body.querySelector("#sync-bucket").value.trim();
         s2.region = body.querySelector("#sync-region").value.trim() || "ap-guangzhou";
         s2.id = body.querySelector("#sync-id").value.trim();
-        s2.key = body.querySelector("#sync-key").value.trim();
+        // 密钥框留空表示沿用已保存的密钥（真实值在内存 s2 中，由系统凭据库回填）
+        const newKey = body.querySelector("#sync-key").value.trim();
+        if (newKey) s2.key = newKey;
         s2.davUrl = body.querySelector("#sync-dav-url").value.trim() || "https://dav.jianguoyun.com/dav/";
         s2.davUser = body.querySelector("#sync-dav-user").value.trim();
-        s2.davKey = body.querySelector("#sync-dav-key").value.trim();
+        const newDavKey = body.querySelector("#sync-dav-key").value.trim();
+        if (newDavKey) s2.davKey = newDavKey;
         s2.enabled = body.querySelector("#sync-enabled").checked;
         saveSyncMeta(); // 配置变更静默落盘，避免“测试连接”就触发上传
       }
