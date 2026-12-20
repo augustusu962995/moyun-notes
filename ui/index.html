@@ -6,8 +6,40 @@
   <title>墨云笔记 InkNote</title>
   <link rel="stylesheet" href="css/app.css" />
   <link rel="stylesheet" href="css/mobile-redesign.css" />
+  <style>
+    /* 首帧启动屏：WebView 初始化与加载数据期间先显示品牌启动屏，避免启动时露出深色/空白窗口 */
+    html, body { background: #f7fbf8; }
+    html[data-theme="dark"], html[data-theme="dark"] body { background: #0f1513; }
+    #boot-splash {
+      position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      background: #f7fbf8; color: #1f5d54;
+      font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+      transition: opacity .18s ease;
+    }
+    html[data-theme="dark"] #boot-splash { background: #0f1513; color: #cfe3dd; }
+    #boot-splash .bs-logo {
+      width: 68px; height: 68px; border-radius: 19px; display: grid; place-items: center;
+      background: linear-gradient(145deg, #1f7a6f, #12564e);
+      box-shadow: 0 10px 28px rgba(18, 86, 78, .28);
+    }
+    #boot-splash .bs-logo svg { width: 38px; height: 38px; fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    #boot-splash .bs-name { font-size: 15px; font-weight: 600; letter-spacing: .6px; }
+    #boot-splash .bs-sub { font-size: 11.5px; opacity: .62; }
+    #boot-splash .bs-dots { display: flex; gap: 5px; margin-top: 2px; }
+    #boot-splash .bs-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .2; animation: bsDot 1.2s infinite ease-in-out; }
+    #boot-splash .bs-dots i:nth-child(2) { animation-delay: .16s; }
+    #boot-splash .bs-dots i:nth-child(3) { animation-delay: .32s; }
+    @keyframes bsDot { 0%, 80%, 100% { opacity: .18; transform: translateY(0); } 40% { opacity: .8; transform: translateY(-4px); } }
+  </style>
 </head>
 <body data-view="editor">
+  <div id="boot-splash" aria-hidden="true">
+    <div class="bs-logo"><svg viewBox="0 0 24 24"><path d="M6 3.5h9l4.5 4.5v12.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-16a1 1 0 0 1 1-1z"/><path d="M15 3.5V8h4.5M8.5 12h7M8.5 15.5h5"/></svg></div>
+    <div class="bs-name">墨云笔记</div>
+    <div class="bs-sub">正在打开你的笔记…</div>
+    <div class="bs-dots"><i></i><i></i><i></i></div>
+  </div>
   <svg style="display:none" aria-hidden="true">
     <symbol id="i-notebook" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M5 17.5h14M9 3v18"/></symbol>
     <symbol id="i-section" viewBox="0 0 24 24"><path d="M4 7.5h16M4 12h16M4 16.5h10"/></symbol>

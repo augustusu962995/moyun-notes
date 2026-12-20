@@ -69,11 +69,8 @@ fn field_of(id: &str) -> Option<(&'static str, &'static str)> {
     FIELDS.iter().find(|(_, _, i)| *i == id).map(|(s, f, _)| (*s, *f))
 }
 
-/// 未加密 JSON 中是否仍含明文敏感字段（用于旧版本升级时的迁移判断）
-pub fn has_plaintext_secret(json: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return false;
-    };
+/// 解析后的 JSON 是否仍含明文敏感字段（供 store::load 复用同一次解析结果）
+pub fn value_has_plaintext_secret(v: &serde_json::Value) -> bool {
     let Some(prefs) = v.get("prefs").and_then(|p| p.as_object()) else {
         return false;
     };
@@ -85,6 +82,18 @@ pub fn has_plaintext_secret(json: &str) -> bool {
             .map(|s| !s.is_empty())
             .unwrap_or(false)
     })
+}
+
+/// 未加密 JSON 中是否仍含明文敏感字段（用于旧版本升级时的迁移判断）
+pub fn has_plaintext_secret(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .map(|v| value_has_plaintext_secret(&v))
+        .unwrap_or(false)
+}
+
+/// 供 store::load 一次解析时直接读取系统凭据库
+pub fn backend_get(id: &str, dir: &Path) -> Option<String> {
+    backend::get(id, dir)
 }
 
 /// 落盘前：摘出敏感字段写入凭据库，返回不含明文密钥的 JSON 字符串。

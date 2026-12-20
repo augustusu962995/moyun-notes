@@ -16,7 +16,7 @@
         "minHeight": 420,
         "center": true,
         "resizable": true,
-        "backgroundColor": "#1b1d21",
+        "backgroundColor": "#f7fbf8",
         "additionalBrowserArgs": "--disable-gpu",
         "maximized": false,
         "width": 1440,

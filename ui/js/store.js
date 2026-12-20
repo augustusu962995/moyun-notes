@@ -48,7 +48,9 @@ export async function init() {
   const keep = S.db.prefs.lastPage && getPage(S.db.prefs.lastPage);
   const first = keep ? S.db.prefs.lastPage : S.db.notebooks[0].sections[0].pages[0];
   selectPage(first);
-  await saveNow();
+  // 注意：这里不再 await saveNow()。
+  // 启动时先等 4MB+ 数据写入 + 备份复制再渲染，会让窗口黑屏/空白明显更久；
+  // 首次落盘改由 main.js 在首屏绘制并显示窗口之后异步补做（种子/迁移结果照样会保存）。
 }
 
 /** 检测并修复重复 id（notebook / section / page）。

@@ -34,12 +34,6 @@ import {
   await init();
   initLang();
   applyLangToDom();
-  // 状态栏常驻显示版本，避免不知道自己用的是哪一版
-  try {
-    const v = await currentVersion();
-    const el = $("#st-version");
-    if (el) el.textContent = `v${v}`;
-  } catch {}
   ui.bindSidebar();
   ui.bindPageList();
   ui.bindPanel();
@@ -55,6 +49,18 @@ import {
   bindStatus();
   ui.renderAll();
   B.growSheet();
+  const firstPage = currentPage();
+  document.title = firstPage ? `${firstPage.title} · 墨云笔记` : "墨云笔记 InkNote";
+  // 首屏内容已经画好：移除 index.html 里的启动屏（#boot-splash），并异步补做启动时的首次落盘
+  // （种子/迁移结果照样保存；不再在渲染前 await saveNow 写 4MB+ 数据+备份，导致首屏干等）
+  {
+    const sp = document.getElementById("boot-splash");
+    if (sp) {
+      sp.style.opacity = "0";
+      setTimeout(() => sp.remove(), 200);
+    }
+  }
+  setTimeout(() => { saveNow().catch(() => {}); }, 0);
   // 表格显示格式升级必须在启动拉取前完成并落盘推送，否则会被云端旧数据 reload 覆盖。
   S.migrating = true;
   try {
@@ -68,8 +74,6 @@ import {
   } finally {
     S.migrating = false;
   }
-  const firstPage = currentPage();
-  document.title = firstPage ? `${firstPage.title} · 墨云笔记` : "墨云笔记 InkNote";
   $("#btn-theme").onclick = toggleTheme;
   $("#btn-ws").onclick = () => {
     api.revealPath(S.ws.dir);
@@ -102,6 +106,8 @@ import {
   currentVersion().then((v) => {
     const el = $("#mbar-ver");
     if (el) el.textContent = v ? `v${v}` : "";
+    const stv = $("#st-version");
+    if (stv && v) stv.textContent = `v${v}`;
     const btn = $("#update-btn");
     if (btn && v) btn.title = `更多（文件 / 同步 / 更新）· 当前 v${v}`;
   });

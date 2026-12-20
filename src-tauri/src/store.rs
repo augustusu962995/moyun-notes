@@ -249,12 +249,19 @@ pub fn load(dir: &Path) -> Result<String, String> {
         return Ok("null".into());
     }
     let raw = std::fs::read_to_string(&file).map_err(|e| format!("读取笔记数据失败: {e}"))?;
-    // 旧版本把密钥明文写在 inknote.json 里：发现后顺手清理 backups/ 里同样带密钥的历史备份。
-    // 下次保存时明文会被迁移进系统凭据库并从数据文件中摘除。
+    // 一次解析同时完成两件事（数据 4MB+ 时不重复解析，缩短启动到首屏的等待）：
+    //   1) 旧版本把密钥明文写在 inknote.json：发现后顺手清理 backups/ 里的明文（下次保存时迁移进系统凭据库）
+    //   2) 从系统凭据库把密钥回填到内存 JSON（前端照常使用 prefs.ai.apiKey 等字段）
+    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if secrets::value_has_plaintext_secret(&v) {
+            secrets::scrub_backup_files(dir);
+        }
+        secrets::hydrate_value(&mut v, |id| secrets::backend_get(id, dir));
+        return Ok(serde_json::to_string(&v).unwrap_or(raw));
+    }
     if secrets::has_plaintext_secret(&raw) {
         secrets::scrub_backup_files(dir);
     }
-    // 从系统凭据库把密钥回填到内存 JSON（前端照常使用 prefs.ai.apiKey 等字段）
     Ok(secrets::hydrate(&raw, dir))
 }
 
