@@ -1384,8 +1384,18 @@ export function bindCanvas() {
     setTimeout(() => { try { maybeAutoTitle(); } catch {} }, 60);
   });
 
-  // 点击文本里的链接
+  // 点击文本里的链接：[[页面链接]] 站内跳转；http(s)/mailto 外链用系统浏览器打开
   document.addEventListener("click", async (e) => {
+    const anchor = e.target.closest(".b-text a[href]");
+    if (anchor) {
+      e.preventDefault();
+      if (document.activeElement?.isContentEditable) return; // 编辑态不跳转，避免打断输入
+      const href = (anchor.getAttribute("href") || "").trim();
+      if (/^(https?:|mailto:)/i.test(href)) {
+        try { await api.openUrl(href); } catch (err) { toast(`打开链接失败：${String(err?.message || err)}`, "err"); }
+      }
+      return;
+    }
     const link = e.target.closest(".pg-link");
     if (!link) return;
     const name = link.dataset.page;

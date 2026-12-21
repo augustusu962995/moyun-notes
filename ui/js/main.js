@@ -4,7 +4,7 @@
 document.documentElement.dataset.platform = /android/i.test(navigator.userAgent) ? "android" : "desktop";
 
 import {
-  S, init, allPages, currentPage, currentSection, createPage, selectPage, saveNow,
+  S, init, allPages, currentPage, currentSection, createPage, selectPage, createNotebook, createSection, saveNow,
   markDirty, undo, redo, pushUndo, on, touchPage, getSection, applyTheme, restorePage, restoreNotebook,
 } from "./store.js";
 import * as api from "./api.js";
@@ -19,7 +19,9 @@ import * as Ink from "./ink.js";
 import { initSync, openSyncModal, pushNow } from "./sync.js";
 import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
 import { openSettings } from "./settings.js";
-import { openAiMedia } from "./ai-media.js";
+import { openAiMedia, openSystemOcr } from "./ai-media.js";
+import { openWebClip } from "./clipper.js";
+import { oneDocToImport } from "./onenote.js";
 import { initLang, tr, applyLangToDom } from "./i18n.js";
 import { TEMPLATES } from "./templates.js";
 import { pageToMarkdown, pageToHtml, notebookToHtml } from "./exporters.js";
@@ -281,6 +283,7 @@ function bindToolbar() {
           { label: "模板库", icon: "template", run: openTemplates },
           { label: "最近删除", icon: "trash", run: openTrash },
           "-",
+          { label: "系统 OCR（图片转文字）", icon: "image", run: openSystemOcr },
           { label: "AI 识别（语音 / 截图）", icon: "sticky", run: () => openAiMedia("vision") },
           { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
         ]);
@@ -307,6 +310,7 @@ function bindMenuBar() {
       file: [
         { label: "新建笔记本", icon: "plus", run: () => ui.addNotebookFlow?.() },
         { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
+        { label: "网页剪藏…", icon: "link", run: () => openWebClip() },
         { label: "导入…", icon: "import", run: importMenu },
         { label: "导出…", icon: "export", run: exportMenu },
         { label: "打印…", icon: "printer", run: () => window.print() },
@@ -840,8 +844,9 @@ function importMenu() {
     body: `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
       ${[
         ["md", "Markdown / 文本", "把 .md / .txt 拆成文本块、待办、代码与表格", "text"],
+        ["webclip", "网页剪藏", "粘贴网页链接，正文 / 表格 / 图片存进新页面", "link"],
         ["table", "本地表格", "把 Excel / CSV 导入为新页面（内嵌预览）", "table"],
-        ["onenote", "OneNote 内容", "从 OneNote 导出 PDF/Markdown 后再导入", "notebook"],
+        ["onenote", "OneNote 源文件 (.one)", "直接读取 .one 分区：页面、文字、列表、表格与图片", "notebook"],
         ["paste", "粘贴表格", "从 Excel/WPS 复制单元格后 Ctrl+V 直接粘贴", "import"],
       ]
         .map(
@@ -861,13 +866,89 @@ function importMenu() {
           const k = card.dataset.k;
           closeModal();
           if (k === "md") importMarkdown();
+          else if (k === "webclip") openWebClip();
           else if (k === "table") importTableAsPage();
-          else if (k === "onenote") toast("请先在 OneNote 中「导出 → PDF/Markdown」，再用左侧入口导入");
+          else if (k === "onenote") importOneFlow();
           else toast("复制 Excel 单元格后，在页面空白处按 Ctrl+V");
         };
       });
     },
   });
+}
+
+/* ================= OneNote .one 导入 ================= */
+
+async function importOneFlow() {
+  const path = await api.pickFile({ filters: [{ name: "OneNote 源文件", extensions: ["one"] }] });
+  if (!path) return;
+  const fileName = path.split(/[\\/]/).pop() || "导入.one";
+  toast("正在读取 OneNote 文件…");
+  try {
+    const doc = await api.importOne(path);
+    finishOneImport(doc, fileName);
+  } catch (e) {
+    importOneError(String(e?.message || e), fileName);
+  }
+}
+
+function finishOneImport(doc, fileName) {
+  const model = oneDocToImport(doc, fileName);
+  if (!model.pages.length) {
+    toast("这个 .one 文件里没有找到页面", "err");
+    return;
+  }
+  // 一个 .one 分区文件 = 一本笔记本（按文件名）+ 一个分区（按分区显示名）+ 多个页面
+  const nb = createNotebook(model.notebookName, "#2b579a");
+  const sec = nb.sections[0];
+  if (sec) {
+    sec.name = model.sectionName || "OneNote 分区";
+    sec.pages = [];
+  }
+  const targetSec = sec || createSection(nb.id, model.sectionName || "OneNote 分区");
+  let firstPage = null;
+  let blockCount = 0;
+  for (const p of model.pages) {
+    const created = createPage(targetSec.id, { title: p.title, blocks: p.blocks });
+    if (!firstPage) firstPage = created;
+    blockCount += p.blocks.length;
+  }
+  S.notebookId = nb.id;
+  markDirty();
+  ui.renderAll();
+  if (firstPage) selectPage(firstPage.id);
+  B.growSheet();
+  const warn = doc.warnings?.length ? `（${doc.warnings[0]}）` : "";
+  toast(`已导入「${model.sectionName}」：${model.pages.length} 个页面、${blockCount} 个内容块${model.totalImages ? `、${model.totalImages} 张图片` : ""}${warn}`, "ok");
+}
+
+function importOneError(message, fileName) {
+  openModal({
+    title: "这个 .one 文件没能读出来",
+    body: `<div style="font-size:13px;line-height:1.85">
+      <p style="margin:0 0 10px">文件：<b>${esc(fileName || ".one")}</b></p>
+      <p style="margin:0 0 10px;color:var(--danger)">${esc(message)}</p>
+      <p style="margin:0 0 6px"><b>可以这样处理：</b></p>
+      <ul style="margin:0;padding-left:20px;color:var(--ink-2)">
+        <li>只支持 OneNote 2010 及以后保存的 <code>.one</code> 分区文件；<code>.onetoc2</code> 是目录文件，不用选它</li>
+        <li>设置了密码的分区：先在 OneNote 里「文件 → 信息 → 密码」取消密码并保存，再导入</li>
+        <li>在线版 / 新版包格式：在 OneNote 桌面版里打开后「另存为」新的 .one</li>
+        <li>实在不行：在 OneNote 里导出 PDF，再用其他工具转成 Markdown 后导入</li>
+      </ul>
+    </div>`,
+    foot: `<button class="btn" data-k="ok">知道了</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="ok"]').onclick = () => closeModal();
+    },
+  });
+}
+
+async function importOneBuffer(name, bytesLoader) {
+  try {
+    const doc = await bytesLoader();
+    finishOneImport(doc, name || "导入.one");
+  } catch (e) {
+    importOneError(String(e?.message || e), name);
+  }
 }
 
 async function importMarkdown() {
@@ -1286,6 +1367,8 @@ function bindDrop() {
           const meta = await api.importAssetFile(file);
           const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
           if (nb) cur = advanceDropPos(at, nb);
+        } else if (ext === "one") {
+          importOneBuffer(file.name, () => api.importOneBytes(file.name, file));
         } else if (ext === "docx") {
           const meta = await api.importAssetFile(file);
           const assetPath = await api.assetPath(meta.asset);
@@ -1369,6 +1452,8 @@ async function insertDroppedPaths(paths, pos) {
         });
         if (nb) cur = advanceDropPos(at, nb);
         toast(`已插入 Word 文档「${meta.name}」（只读预览）`, "ok");
+      } else if (ext === "one") {
+        await importOneBuffer(name, () => api.importOne(path));
       } else {
         const meta = await api.importAsset(path);
         const nb = B.addBlock("file", at, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
@@ -1419,6 +1504,10 @@ async function insertPastedFiles(files, startPos) {
         const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
         if (nb) cur = advanceDropPos(at, nb);
       } else {
+        if (ext === "one") {
+          await importOneBuffer(name, () => api.importOneBytes(name, file));
+          continue;
+        }
         const meta = await api.importAssetFile(file);
         if (ext === "docx") {
           try {

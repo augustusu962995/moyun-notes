@@ -314,6 +314,103 @@ def main():
             and o["importInFile"] and not o["importInMore"] and o["exportInFile"] and not o["exportInMore"] and o["updateInMore"],
             {"dups": menus["dups"], "file": len(menus["file"]), "more": menus["more"], "ownership": o}))
 
+        # 11. web clip: article extraction drops nav/script/ads, keeps text/list/table/code/images, blocks conversion works
+        clip = json.loads(c.ev("""import('./js/clipper.js').then(async cl=>{
+          const html = `<!doctype html><html><head><title>测试文章 - 某站点</title><meta property="og:site_name" content="墨云测试站"></head><body>
+            <header><nav><a href="/">首页</a></nav></header>
+            <article>
+              <h1>测试文章</h1>
+              <p>这是第一段<strong>加粗</strong>和<a href="/rel/link">相对链接</a>，还有<a href="javascript:alert(1)">坏链接</a>。</p>
+              <script>window.__xss=1</script>
+              <ul><li>条目一</li><li>条目二</li></ul>
+              <table><tr><th>姓名</th><th>分数</th></tr><tr><td>张三</td><td>95</td></tr></table>
+              <pre><code class="language-js">const a = 1;</code></pre>
+              <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAAIBRAA7" data-src="/img/pic.png" alt="示意图">
+              <figure><img src="https://cdn.example.com/b.jpg" alt="第二图"><figcaption>图注</figcaption></figure>
+            </article>
+            <aside class="sidebar">侧栏推荐</aside>
+            <footer>页脚版权</footer></body></html>`;
+          const art = cl.extractArticle(html, 'https://example.com/post/1');
+          const kinds = art.blocks.map(b=>b.kind);
+          const firstP = art.blocks.find(b=>b.kind==='paragraph');
+          const res = await cl.articleToBlocks(art, { fetchImage: async (u)=>({asset:'a_'+u.length+'.png', data_url:'data:image/png;base64,AA'}) });
+          const blob = JSON.stringify(art.blocks);
+          return JSON.stringify({title:art.title, site:art.site, kinds,
+            firstHtml:firstP?firstP.html:'',
+            imgSrcs: art.blocks.filter(b=>b.kind==='image').map(b=>b.src),
+            table: (art.blocks.find(b=>b.kind==='table')||{}).rows,
+            linkSafe: !(firstP?firstP.html:'').includes('javascript:'),
+            xssOut: !blob.includes('__xss') && !blob.includes('侧栏推荐') && !blob.includes('页脚版权'),
+            nb: res.blocks.length, imgs: res.images,
+            types: res.blocks.map(b=>b.type),
+            hasAsset: res.blocks.filter(b=>b.type==='image').every(b=>!!b.asset),
+            ordered: res.blocks.map(b=>b.y).every((y,i,a)=>i===0||y>=a[i-1])});
+        })""", True))
+        ck = clip["kinds"]
+        checks.append(("web clip: extract article + build note blocks",
+            clip["title"] == "测试文章" and clip["site"] == "墨云测试站"
+            and ck.count("list_item") == 2 and "table" in ck and "code" in ck and ck.count("image") == 2 and "paragraph" in ck
+            and "<b>加粗</b>" in clip["firstHtml"] and "https://example.com/rel/link" in clip["firstHtml"]
+            and clip["linkSafe"] and clip["xssOut"]
+            and clip["imgSrcs"] == ["https://example.com/img/pic.png", "https://cdn.example.com/b.jpg"]
+            and clip["table"] == [["姓名", "分数"], ["张三", "95"]]
+            and clip["nb"] >= 6 and clip["imgs"] == 2 and clip["hasAsset"] and clip["ordered"],
+            clip))
+
+        # 12. system OCR: standalone modal exists (offline) + button inside AI vision modal
+        ocr = json.loads(c.ev("""import('./js/ai-media.js').then(async ai=>{
+          const u = await import('./js/util.js');
+          u.closeModal(); ai.openSystemOcr(); await new Promise(r=>setTimeout(r,180));
+          const mb = document.querySelector('#modal-body');
+          const o = {drop:!!mb.querySelector('#ocr-drop'), goDisabled:(mb.querySelector('#ocr-go')||{}).disabled===true,
+            result:!!mb.querySelector('#ocr-result'), note:(mb.innerText||'').includes('离线'), title:document.querySelector('#modal-title').textContent};
+          u.closeModal(); ai.openAiMedia('vision'); await new Promise(r=>setTimeout(r,180));
+          o.aiSysBtn = !!document.querySelector('#aiv-sysocr');
+          u.closeModal();
+          return JSON.stringify(o);
+        })""", True))
+        checks.append(("system OCR: offline modal + button in AI vision tab",
+            ocr.get("drop") and ocr.get("goDisabled") and ocr.get("result") and ocr.get("note") and ocr.get("aiSysBtn")
+            and "系统 OCR" in ocr.get("title", ""), ocr))
+
+        # 13. .one import: converter builds notebook/section/pages + blocks; import dialog lists web clip & OneNote .one
+        one = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          const on = await import('./js/onenote.js');
+          const doc = {title:'测试分区', pages:[{title:'第一页', blocks:[
+            {kind:'heading', text:'小标题', html:'小标题'},
+            {kind:'paragraph', text:'正文', html:'这是<b>正文</b>'},
+            {kind:'list_item', text:'一', html:'一', ordered:true, level:0},
+            {kind:'list_item', text:'二', html:'二', ordered:true, level:0},
+            {kind:'table', rows:[['A','B'],['1','2']]},
+            {kind:'image', asset:'pic.png', alt:'示意图'},
+            {kind:'note', text:'[OneNote 附件] a.pdf'}
+          ]}]};
+          const m = on.oneDocToImport(doc, '我的笔记.one');
+          const p0 = m.pages[0].blocks;
+          const o = {nb:m.notebookName, sec:m.sectionName, pages:m.pages.length, title:m.pages[0].title,
+            kinds:p0.map(b=>b.type), tableRows:(p0.find(b=>b.type==='table')||{}).sheets?.[0]?.rows||[],
+            imgAsset:(p0.find(b=>b.type==='image')||{}).asset||'',
+            orderedNum:p0.some(b=>b.type==='text' && b.html.includes('1. ')),
+            bold:p0.some(b=>b.type==='text' && b.html.includes('<b>正文</b>')),
+            note:p0.some(b=>b.type==='text' && b.html.includes('OneNote 附件'))};
+          // open 文件 -> 导入…
+          document.querySelector('[data-menu="file"]').click(); await new Promise(r=>setTimeout(r,80));
+          const item=[...document.querySelectorAll('#menu .ctx-item span')].find(s=>s.textContent.trim()==='导入…');
+          item.closest('.ctx-item').click(); await new Promise(r=>setTimeout(r,180));
+          const body=document.querySelector('#modal-body');
+          o.cards=[...body.querySelectorAll('.tpl-card')].map(card=>card.querySelector('.tpl-name').textContent.trim());
+          u.closeModal();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append((".one import: converter + import dialog entries",
+            one["nb"] == "我的笔记" and one["sec"] == "测试分区" and one["pages"] == 1 and one["title"] == "第一页"
+            and one["kinds"].count("text") == 5 and one["kinds"].count("table") == 1 and one["kinds"].count("image") == 1
+            and one["tableRows"] == [["A", "B"], ["1", "2"]] and one["imgAsset"] == "pic.png"
+            and one["orderedNum"] and one["bold"] and one["note"]
+            and "网页剪藏" in one["cards"] and any("OneNote" in x and ".one" in x for x in one["cards"]),
+            one))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:160])

@@ -78,6 +78,170 @@ async function imageToDataURL(file) {
   }
 }
 
+/* ---------- 系统 OCR（Windows 自带 OCR，离线） ---------- */
+
+/** 把任意图片转成 OCR 友好的 JPEG：最长边压到 2400、透明底铺白、不支持 WebP 的引擎也能读 */
+async function toOcrDataUrl(dataUrl) {
+  try {
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error("decode"));
+      im.src = dataUrl;
+    });
+    const iw = img.naturalWidth || img.width || 1;
+    const ih = img.naturalHeight || img.height || 1;
+    const max = 2400;
+    const scale = Math.min(1, max / Math.max(iw, ih));
+    const w = Math.max(1, Math.round(iw * scale));
+    const h = Math.max(1, Math.round(ih * scale));
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return cv.toDataURL("image/jpeg", 0.92);
+  } catch {
+    return dataUrl;
+  }
+}
+
+function mergeOcrTexts(texts) {
+  const list = (texts || []).map((t) => String(t || "").trim());
+  const nonEmpty = list.filter(Boolean);
+  if (nonEmpty.length <= 1) return nonEmpty[0] || "";
+  return list.map((t, i) => `—— ${tr("第")} ${i + 1} ${tr("张")} ——\n${t || `（${tr("未识别到文字")}）`}`).join("\n\n");
+}
+
+async function ocrDataUrls(dataUrls, onProgress) {
+  const out = [];
+  for (let i = 0; i < dataUrls.length; i++) {
+    onProgress?.(i + 1, dataUrls.length);
+    const prepared = await toOcrDataUrl(dataUrls[i]);
+    const text = await api.systemOcr(prepared, `ocr-${i + 1}.jpg`);
+    out.push(String(text || ""));
+  }
+  return out;
+}
+
+/** 独立的「系统 OCR（图片转文字）」弹窗：粘贴/拖入/选择图片 → 离线识别 → 修改后插入当前页 */
+export function openSystemOcr() {
+  openModal({
+    title: tr("系统 OCR（图片转文字）"),
+    wide: true,
+    body: `
+      <div class="ai-media">
+        <div class="ai-drop" id="ocr-drop" tabindex="0">
+          ${tr("粘贴截图（Ctrl+V）、拖入图片，或点击这里选择图片（可多张）")}
+        </div>
+        <input type="file" id="ocr-files" accept="image/*" multiple hidden>
+        <div class="ai-thumbs" id="ocr-thumbs" hidden></div>
+        <div class="ai-actions">
+          <button type="button" class="btn primary" id="ocr-go" disabled>${tr("开始识别（离线）")}</button>
+          <span class="ai-status" id="ocr-status">${tr("使用系统自带 OCR，离线、免配置、不消耗 AI 额度")}</span>
+        </div>
+        <textarea id="ocr-result" class="ai-result" rows="9" placeholder="${tr("识别结果会显示在这里，可先修改再插入…")}" hidden></textarea>
+        <div class="ai-actions" id="ocr-result-actions" hidden>
+          <button type="button" class="btn primary" id="ocr-insert">${tr("插入当前页")}</button>
+          <button type="button" class="btn" id="ocr-copy">${tr("复制结果")}</button>
+        </div>
+        <p class="set-note">${tr("适合截图、扫描件、聊天记录、纸质文档；支持 PNG / JPG / BMP 等常见图片。识别语言取决于 Windows 已安装的 OCR 语言包（设置 → 时间和语言 → 语言）。")}</p>
+      </div>`,
+    foot: `<button class="btn" data-k="cancel">${tr("关闭")}</button>`,
+    onMount: (body, foot) => {
+      foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      const drop = body.querySelector("#ocr-drop");
+      const fileInput = body.querySelector("#ocr-files");
+      const thumbs = body.querySelector("#ocr-thumbs");
+      const goBtn = body.querySelector("#ocr-go");
+      const statusEl = body.querySelector("#ocr-status");
+      const resultEl = body.querySelector("#ocr-result");
+      const resultActions = body.querySelector("#ocr-result-actions");
+      const insertBtn = body.querySelector("#ocr-insert");
+      const copyBtn = body.querySelector("#ocr-copy");
+      const shots = [];
+      const setStatus = (msg, bad = false) => {
+        statusEl.textContent = msg || "";
+        statusEl.style.color = bad ? "var(--md-error, #b3261e)" : "var(--md-on-surface-variant)";
+      };
+      const renderThumbs = () => {
+        thumbs.hidden = !shots.length;
+        thumbs.innerHTML = shots.map((s, i) => `<div class="ai-thumb" title="${esc(s.name)}"><img src="${s.dataUrl}" alt=""><button type="button" data-rm="${i}" title="${tr("移除")}">×</button></div>`).join("");
+        thumbs.querySelectorAll("[data-rm]").forEach((b) => {
+          b.onclick = () => { shots.splice(Number(b.dataset.rm), 1); renderThumbs(); };
+        });
+        goBtn.disabled = !shots.length || goBtn.dataset.busy === "1";
+      };
+      const addImages = async (files) => {
+        for (const f of Array.from(files || [])) {
+          if (!f || !/^image\//i.test(f.type || "")) continue;
+          if (shots.length >= 12) { toast(tr("最多添加 12 张图片"), "err"); break; }
+          try { shots.push({ name: f.name || "screenshot.png", dataUrl: await fileToDataURL(f) }); } catch {}
+        }
+        renderThumbs();
+        if (shots.length) setStatus(`${tr("已添加")} ${shots.length} ${tr("张图片，点击「开始识别」")}`);
+      };
+      drop.onclick = () => fileInput.click();
+      drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") fileInput.click(); };
+      fileInput.onchange = async () => { await addImages(fileInput.files); fileInput.value = ""; };
+      drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("is-over"); };
+      drop.ondragleave = () => drop.classList.remove("is-over");
+      drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("is-over"); await addImages(e.dataTransfer?.files); };
+      const onPaste = async (e) => {
+        const items = Array.from(e.clipboardData?.items || []);
+        const files = items.filter((it) => it.kind === "file" && /^image\//i.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+        if (files.length) { e.preventDefault(); await addImages(files); }
+      };
+      body.addEventListener("paste", onPaste);
+      body.tabIndex = -1;
+      const onDocPaste = async (e) => {
+        if (!body.isConnected) { document.removeEventListener("paste", onDocPaste, true); return; }
+        if (!body.contains(document.activeElement) && document.activeElement !== body) return;
+        const items = Array.from(e.clipboardData?.items || []);
+        const files = items.filter((it) => it.kind === "file" && /^image\//i.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+        if (files.length) { e.preventDefault(); e.stopPropagation(); await addImages(files); }
+      };
+      document.addEventListener("paste", onDocPaste, true);
+
+      goBtn.onclick = async () => {
+        if (!shots.length || goBtn.dataset.busy === "1") return;
+        goBtn.dataset.busy = "1";
+        goBtn.disabled = true;
+        const old = goBtn.textContent;
+        goBtn.textContent = tr("识别中…");
+        try {
+          const texts = await ocrDataUrls(shots.map((s) => s.dataUrl), (i, n) => setStatus(`${tr("正在识别")} ${i}/${n}…`));
+          const merged = mergeOcrTexts(texts);
+          if (!merged.trim()) {
+            resultEl.hidden = true;
+            resultActions.hidden = true;
+            setStatus(tr("没有识别到文字（图片可能太模糊，或系统缺少 OCR 语言包）"), true);
+            return;
+          }
+          resultEl.value = merged;
+          resultEl.hidden = false;
+          resultActions.hidden = false;
+          setStatus(`${tr("识别完成")}（${texts.filter((t) => String(t || "").trim()).length}/${shots.length} ${tr("张有文字")}），${tr("可修改后插入笔记")}`);
+        } catch (err) {
+          setStatus(`${tr("识别失败")}: ${err?.message || err}`, true);
+        } finally {
+          delete goBtn.dataset.busy;
+          goBtn.textContent = old;
+          goBtn.disabled = !shots.length;
+        }
+      };
+      insertBtn.onclick = () => {
+        if (insertAsBlock(resultEl.value)) { toast(tr("已插入当前页"), "ok"); closeModal(); }
+      };
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(resultEl.value); toast(tr("已复制"), "ok"); }
+        catch { toast(tr("复制失败"), "err"); }
+      };
+    },
+  });
+}
+
 export function openAiMedia(tab = "vision") {
   openModal({
     title: tr("AI 识别与分析"),
@@ -103,6 +267,7 @@ export function openAiMedia(tab = "vision") {
           <textarea id="aiv-prompt" class="ai-result" rows="4" placeholder="${tr("告诉 AI 要从截图里提取/分析什么…")}">${esc(PROMPT_CHAT)}</textarea>
           <div class="ai-actions">
             <button class="btn primary" id="aiv-analyze" disabled>${tr("开始分析")}</button>
+            <button class="btn" id="aiv-sysocr" disabled title="${tr("调用 Windows 自带 OCR，离线、免配置、不消耗 AI 额度")}">${tr("系统 OCR（离线）")}</button>
             <span class="ai-status" id="aiv-status"></span>
           </div>
           <textarea id="aiv-result" class="ai-result" rows="8" placeholder="${tr("分析结果会显示在这里，可先修改再插入")}" hidden></textarea>
@@ -169,6 +334,8 @@ export function openAiMedia(tab = "vision") {
           b.onclick = () => { shots.splice(Number(b.dataset.rm), 1); renderThumbs(); };
         });
         goBtn.disabled = !shots.length;
+        const sysBtn = body.querySelector("#aiv-sysocr");
+        if (sysBtn) sysBtn.disabled = !shots.length;
       };
       const addImages = async (files) => {
         for (const f of Array.from(files || [])) {
@@ -230,6 +397,32 @@ export function openAiMedia(tab = "vision") {
         goBtn.disabled = !shots.length;
         goBtn.textContent = oldText;
       };
+      /* 系统 OCR（离线）：不调用 AI 接口，直接对已添加的截图做本地文字识别 */
+      const sysBtn = body.querySelector("#aiv-sysocr");
+      if (sysBtn) {
+        sysBtn.onclick = async () => {
+          if (!shots.length) { setStatus(statusEl, tr("请先添加截图或图片"), true); return; }
+          const old = sysBtn.textContent;
+          sysBtn.disabled = true;
+          goBtn.disabled = true;
+          sysBtn.textContent = tr("识别中…");
+          try {
+            const texts = await ocrDataUrls(shots.map((s) => s.dataUrl), (i, n) => setStatus(statusEl, `${tr("正在识别")} ${i}/${n}…`));
+            const merged = mergeOcrTexts(texts);
+            if (!merged.trim()) { setStatus(statusEl, tr("没有识别到文字（图片可能太模糊）"), true); return; }
+            resultEl.value = merged;
+            resultEl.hidden = false;
+            resultActions.hidden = false;
+            setStatus(statusEl, tr("系统 OCR 完成（离线），可修改后插入笔记"));
+          } catch (err) {
+            setStatus(statusEl, `${tr("系统 OCR 失败")}: ${err?.message || err}`, true);
+          }
+          sysBtn.textContent = old;
+          sysBtn.disabled = !shots.length;
+          goBtn.disabled = !shots.length;
+        };
+      }
+
       insertBtn.onclick = () => {
         if (insertAsBlock(resultEl.value)) { toast(tr("已插入当前页"), "ok"); closeModal(); }
       };

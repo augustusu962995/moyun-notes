@@ -10,7 +10,10 @@
 pub mod cos;
 pub mod webdav;
 pub mod apk_install;
+mod clip;
 mod docx;
+mod ocr;
+mod onenote;
 mod updater;
 mod e2ee;
 mod secrets;
@@ -667,6 +670,72 @@ fn read_docx(path: String) -> Result<docx::DocPreview, String> {
     docx::parse(&bytes)
 }
 
+// ---------------- 网页剪藏 / 系统 OCR / OneNote .one 导入 ----------------
+
+#[tauri::command]
+fn clip_fetch(url: String) -> Result<clip::FetchedPage, String> {
+    clip::fetch_page(&url)
+}
+
+#[tauri::command]
+fn clip_image(app: AppHandle, url: String, referer: String) -> Result<AssetMeta, String> {
+    let dir = data_dir(&app)?;
+    clip::fetch_image(&dir, &url, &referer)
+}
+
+#[tauri::command]
+fn system_ocr(data_url: String, name: String) -> Result<String, String> {
+    ocr::recognize_data_url(&data_url, &name)
+}
+
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    let u = url.trim();
+    let lower = u.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return Err("只支持打开 http / https / mailto 链接".into());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(u, None::<&str>)
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+const MAX_ONE_BYTES: u64 = 256 * 1024 * 1024;
+
+fn import_one_inner(app: &AppHandle, bytes: &[u8], file_name: &str) -> Result<onenote::OneDoc, String> {
+    let mut doc = onenote::parse(bytes, file_name)?;
+    let dir = data_dir(app)?;
+    onenote::store_images(&mut doc, &dir)?;
+    Ok(doc)
+}
+
+#[tauri::command]
+fn import_one(app: AppHandle, path: String) -> Result<onenote::OneDoc, String> {
+    let p = Path::new(&path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("读取文件失败: {e}"))?;
+    if meta.len() > MAX_ONE_BYTES {
+        return Err("文件太大（超过 256 MB），无法导入".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("读取文件失败: {e}"))?;
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "导入.one".into());
+    import_one_inner(&app, &bytes, &name)
+}
+
+#[tauri::command]
+fn import_one_bytes(app: AppHandle, name: String, b64: String) -> Result<onenote::OneDoc, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("文件解码失败: {e}"))?;
+    if bytes.len() as u64 > MAX_ONE_BYTES {
+        return Err("文件太大（超过 256 MB），无法导入".into());
+    }
+    import_one_inner(&app, &bytes, &name)
+}
+
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("读取失败: {e}"))?;
@@ -770,6 +839,12 @@ pub fn run() {
             download_update,
             apply_update,
             read_docx,
+            clip_fetch,
+            clip_image,
+            system_ocr,
+            open_url,
+            import_one,
+            import_one_bytes,
             copy_asset_out,
             reveal_path
         ])

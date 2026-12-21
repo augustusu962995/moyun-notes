@@ -228,6 +228,40 @@ export async function readDocx(path) {
   return invoke("read_docx", { path });
 }
 
+/* ---------- 网页剪藏 / 系统 OCR / OneNote .one 导入 ---------- */
+export async function clipFetch(url) {
+  if (!isTauri) throw new Error("浏览器预览模式无法联网，请在桌面版使用网页剪藏");
+  return invoke("clip_fetch", { url });
+}
+
+export async function clipImage(url, referer = "") {
+  if (!isTauri) throw new Error("浏览器预览模式无法下载图片，请在桌面版使用网页剪藏");
+  return invoke("clip_image", { url, referer });
+}
+
+export async function systemOcr(dataUrl, name = "image.png") {
+  if (!isTauri) throw new Error("系统 OCR 仅在桌面版可用");
+  return invoke("system_ocr", { dataUrl, name });
+}
+
+export async function importOne(path) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导入 .one，请在桌面版使用");
+  return invoke("import_one", { path });
+}
+
+export async function importOneBytes(name, file) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导入 .one，请在桌面版使用");
+  return invoke("import_one_bytes", { name, b64: await fileToB64(file) });
+}
+
+export async function openUrl(url) {
+  const u = String(url || "").trim();
+  if (!u) return false;
+  if (isTauri) return invoke("open_url", { url: u });
+  window.open(u, "_blank", "noopener,noreferrer");
+  return true;
+}
+
 export async function readTextFile(path) {
   if (isTauri) return invoke("read_text_file", { path });
   return "";
