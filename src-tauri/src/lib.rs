@@ -12,6 +12,7 @@ pub mod webdav;
 pub mod apk_install;
 mod clip;
 mod docx;
+mod migrate;
 mod ocr;
 mod onenote;
 mod updater;
@@ -701,6 +702,62 @@ fn open_url(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("打开链接失败: {e}"))
 }
 
+// ---------------- 外部笔记仓库导入导出（Obsidian 仓库 / Notion ZIP） ----------------
+
+#[tauri::command]
+fn import_markdown_folder(path: String) -> Result<migrate::VaultImport, String> {
+    migrate::import_folder(&path)
+}
+
+#[tauri::command]
+fn import_notion_zip(path: String) -> Result<migrate::VaultImport, String> {
+    migrate::import_zip(&path)
+}
+
+#[tauri::command]
+fn export_vault_zip(
+    app: AppHandle,
+    path: String,
+    files: Vec<migrate::ExportFile>,
+    assets: Vec<String>,
+) -> Result<usize, String> {
+    let dir = data_dir(&app)?;
+    migrate::export_zip(&dir, &path, &files, &assets)
+}
+
+#[derive(Serialize)]
+struct AssetLite {
+    asset: String,
+    name: String,
+    size: u64,
+    mime: String,
+}
+
+/// 仅返回入库后的附件名（不把 data URL 再回传一遍，迁移大量图片时省流量）
+#[tauri::command]
+fn import_asset_b64(app: AppHandle, name: String, b64: String) -> Result<AssetLite, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("图片解码失败: {e}"))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("文件太大（超过 20 MB）".into());
+    }
+    let ext = Path::new(&name)
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "png".into());
+    let asset = store::put_asset(&dir, &bytes, &ext)?;
+    let mime = mime_of(&ext);
+    Ok(AssetLite {
+        asset,
+        name,
+        size: bytes.len() as u64,
+        mime,
+    })
+}
+
 const MAX_ONE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn import_one_inner(app: &AppHandle, bytes: &[u8], file_name: &str) -> Result<onenote::OneDoc, String> {
@@ -845,6 +902,10 @@ pub fn run() {
             open_url,
             import_one,
             import_one_bytes,
+            import_markdown_folder,
+            import_notion_zip,
+            export_vault_zip,
+            import_asset_b64,
             copy_asset_out,
             reveal_path
         ])

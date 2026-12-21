@@ -262,6 +262,27 @@ export async function openUrl(url) {
   return true;
 }
 
+/* ---------- 外部笔记仓库迁移：Obsidian 仓库文件夹 / Notion 导出 ZIP ---------- */
+export async function importMarkdownFolder(path) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导入文件夹，请在桌面版使用");
+  return invoke("import_markdown_folder", { path });
+}
+
+export async function importNotionZip(path) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导入 Notion ZIP，请在桌面版使用");
+  return invoke("import_notion_zip", { path });
+}
+
+export async function exportVaultZip(path, files, assets) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导出仓库 ZIP，请在桌面版使用");
+  return invoke("export_vault_zip", { path, files, assets });
+}
+
+export async function importAssetB64(name, b64) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持导入附件");
+  return invoke("import_asset_b64", { name, b64 });
+}
+
 export async function readTextFile(path) {
   if (isTauri) return invoke("read_text_file", { path });
   return "";
@@ -309,6 +330,11 @@ export async function revealPath(path) {
 }
 
 /* ---------- 对话框 ---------- */
+export async function pickFolder({ title = "选择文件夹" } = {}) {
+  if (!dialog) return null;
+  return dialog.open({ directory: true, multiple: false, title });
+}
+
 export async function pickFile({ filters, multiple = false } = {}) {
   if (!dialog) return null;
   return dialog.open({ multiple, filters, title: "选择文件" });

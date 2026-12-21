@@ -20,8 +20,9 @@ import { initSync, openSyncModal, pushNow } from "./sync.js";
 import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
 import { openSettings } from "./settings.js";
 import { openAiMedia, openSystemOcr } from "./ai-media.js";
-import { openWebClip } from "./clipper.js";
+import { openWebClip, parseInkClipHtml, clipHtmlToPage } from "./clipper.js";
 import { oneDocToImport } from "./onenote.js";
+import { vaultMdToBlocks, vaultPageTitle, collectPageAssets, rewriteVaultAssetLinks } from "./importers.js";
 import { initLang, tr, applyLangToDom } from "./i18n.js";
 import { TEMPLATES } from "./templates.js";
 import { pageToMarkdown, pageToHtml, notebookToHtml } from "./exporters.js";
@@ -847,6 +848,8 @@ function importMenu() {
         ["webclip", "网页剪藏", "粘贴网页链接，正文 / 表格 / 图片存进新页面", "link"],
         ["table", "本地表格", "把 Excel / CSV 导入为新页面（内嵌预览）", "table"],
         ["onenote", "OneNote 源文件 (.one)", "直接读取 .one 分区：页面、文字、列表、表格与图片", "notebook"],
+        ["obsidian", "Obsidian 仓库", "选仓库文件夹：Markdown 笔记按目录归档，图片转附件", "folder"],
+        ["notion", "Notion 导出 ZIP", "选 Notion「导出 → Markdown & CSV」的 ZIP 包", "export"],
         ["paste", "粘贴表格", "从 Excel/WPS 复制单元格后 Ctrl+V 直接粘贴", "import"],
       ]
         .map(
@@ -869,11 +872,31 @@ function importMenu() {
           else if (k === "webclip") openWebClip();
           else if (k === "table") importTableAsPage();
           else if (k === "onenote") importOneFlow();
+          else if (k === "obsidian") importVaultFlow("obsidian");
+          else if (k === "notion") importVaultFlow("notion");
           else toast("复制 Excel 单元格后，在页面空白处按 Ctrl+V");
         };
       });
     },
   });
+}
+
+/* ================= 剪贴板网页剪藏（浏览器扩展 → Ctrl+V） ================= */
+
+async function clipFromClipboard(clip) {
+  try {
+    toast("正在整理剪贴板里的网页…");
+    const out = await clipHtmlToPage(clip.html, clip.url || "", {
+      title: clip.title || "",
+      includeImages: clip.withImages !== false,
+    });
+    const short = out.title.length > 16 ? `${out.title.slice(0, 16)}…` : out.title;
+    const extra = out.images ? `、${out.images} 张图片` : "";
+    const failed = out.imagesFailed ? `（${out.imagesFailed} 张图片下载失败）` : "";
+    toast(`已剪藏「${short}」：${out.blocks} 个内容块${extra}${failed}`, "ok");
+  } catch (e) {
+    toast(`剪贴板网页剪藏失败：${String(e?.message || e)}`, "err");
+  }
 }
 
 /* ================= OneNote .one 导入 ================= */
@@ -940,6 +963,110 @@ function importOneError(message, fileName) {
       foot.querySelector('[data-k="ok"]').onclick = () => closeModal();
     },
   });
+}
+
+/* ================= Obsidian 仓库 / Notion 导出包 导入 ================= */
+
+async function importVaultFlow(type) {
+  let path = null;
+  if (type === "obsidian") {
+    path = await api.pickFolder({ title: "选择 Obsidian 仓库文件夹（含 .md 笔记）" });
+  } else {
+    path = await api.pickFile({ filters: [{ name: "Notion 导出 ZIP", extensions: ["zip"] }] });
+  }
+  if (!path) return;
+  const label = String(path).split(/[\\/]/).filter(Boolean).pop() || (type === "obsidian" ? "Obsidian 仓库" : "Notion 导出.zip");
+  toast(type === "obsidian" ? "正在读取 Obsidian 仓库…" : "正在读取 Notion 导出包…");
+  try {
+    const data = type === "obsidian" ? await api.importMarkdownFolder(path) : await api.importNotionZip(path);
+    await finishVaultImport(data, label, type);
+  } catch (e) {
+    importError(String(e?.message || e), label);
+  }
+}
+
+async function finishVaultImport(data, label, type) {
+  const files = data?.files || [];
+  if (!files.length) {
+    toast(type === "notion" ? "ZIP 里没有找到 .md 笔记（Notion 导出时请选择「Markdown & CSV」）" : "这个文件夹里没有找到 .md / .markdown / .txt 笔记", "err");
+    return;
+  }
+  // 1) 附件入库（图片 → 应用附件库），建立 相对路径/文件名/去扩展名 → 附件名 的查找表
+  const byPath = {};
+  const byBase = {};
+  let assetCount = 0;
+  for (const a of data.assets || []) {
+    try {
+      const meta = await api.importAssetB64(a.name || "image.png", a.b64);
+      const rel = String(a.path || a.name || "").toLowerCase();
+      const base = String(a.name || "").toLowerCase();
+      byPath[rel] = meta.asset;
+      byPath[base] = meta.asset;
+      byBase[base] = meta.asset;
+      byBase[base.replace(/\.[^.]+$/, "")] = meta.asset;
+      // Notion 图片名常带 32 位哈希前缀/后缀，额外登记去哈希后的名字
+      const clean = base.replace(/\s+[0-9a-f]{32}(?=\.[^.]+$)/, "").replace(/^[0-9a-f]{32}\s+/, "");
+      if (clean) byBase[clean] = meta.asset;
+      assetCount++;
+    } catch (e) {
+      console.warn("附件入库失败", a?.name, e);
+    }
+  }
+  const resolveAsset = (raw) => {
+    let s = String(raw || "").split("|")[0].split("#")[0].trim();
+    try { s = decodeURIComponent(s); } catch {}
+    s = s.replace(/^\.?\//, "").replace(/\\/g, "/");
+    const low = s.toLowerCase();
+    const base = low.split("/").pop() || "";
+    return byPath[low] || byPath[base] || byBase[base] || byPath[s.replace(/\s+/g, "%20").toLowerCase()] || "";
+  };
+
+  // 2) 新建笔记本：顶层文件夹 → 分区，其余层级在页面标题前保留目录名提示（简化）
+  const nbName = String(label || (type === "obsidian" ? "Obsidian 仓库" : "Notion 导出")).replace(/\.zip$/i, "").slice(0, 50);
+  const nb = createNotebook(nbName || "导入的笔记", type === "obsidian" ? "#7c5cff" : "#2f3437");
+  const rootSec = nb.sections[0];
+  rootSec.name = type === "obsidian" ? "根目录笔记" : "导入的页面";
+  rootSec.pages = [];
+  const secMap = {};
+  const pickSection = (rel) => {
+    const parts = String(rel || "").split("/");
+    if (parts.length <= 1) return rootSec;
+    const top = parts[0].trim() || "其他";
+    if (!secMap[top]) secMap[top] = createSection(nb.id, top.slice(0, 40)) || rootSec;
+    return secMap[top];
+  };
+
+  let count = 0;
+  let totalBlocks = 0;
+  let firstPage = null;
+  const MAX_PAGES = 500;
+  for (const f of files.slice(0, MAX_PAGES)) {
+    try {
+      const blocks = vaultMdToBlocks(f.content || "", resolveAsset);
+      let title = vaultPageTitle(f.name || "无标题笔记", f.content || "");
+      // 嵌套目录的笔记：标题前保留一段目录名，避免同名混淆
+      const parts = String(f.path || "").split("/");
+      if (type === "obsidian" && parts.length > 2) {
+        const sub = parts.slice(1, -1).join(" / ");
+        if (sub && !title.includes(sub)) title = `${sub} · ${title}`.slice(0, 120);
+      }
+      const sec = pickSection(f.path || "");
+      const pg = createPage(sec.id, { title: title || "无标题笔记", blocks });
+      if (!firstPage) firstPage = pg;
+      count++;
+      totalBlocks += blocks.length;
+    } catch (e) {
+      console.warn("笔记转换失败", f?.path, e);
+    }
+  }
+  S.notebookId = nb.id;
+  markDirty();
+  ui.renderAll();
+  if (firstPage) selectPage(firstPage.id);
+  B.growSheet();
+  const more = files.length > MAX_PAGES ? `（仅导入前 ${MAX_PAGES} 篇）` : "";
+  const skip = data.skipped ? `，跳过 ${data.skipped} 个不支持的文件` : "";
+  toast(`已导入 ${count} 篇笔记、${totalBlocks} 个内容块、${assetCount} 个附件${more}${skip}`, "ok");
 }
 
 async function importOneBuffer(name, bytesLoader) {
@@ -1067,6 +1194,7 @@ function exportMenu() {
         ["html", "当前页面 → HTML", "带样式的单文件，双击即可看", "page"],
         ["pdf", "当前页面 → PDF", "通过系统打印保存为 PDF", "export"],
         ["book", "整本笔记本 → HTML", "含目录，一次打包全部页面", "notebook"],
+        ["vault", "Obsidian 兼容仓库 (.zip)", "当前笔记本 → .md 页面 + attachments/ 附件，可直接用 Obsidian 打开", "folder"],
         ...(hasTable ? [["xlsx", "页面内表格 → Excel", hasTable ? "导出第一个表格块" : "", "table"]] : []),
       ]
         .map(
@@ -1108,6 +1236,35 @@ function exportMenu() {
             await api.writeTextFile(path, notebookToHtml(nb, secs));
             toast("已导出整本笔记本", "ok");
             api.revealPath(path);
+          } else if (k === "vault") {
+            const nb = S.db.notebooks.find((n) => n.id === (p.notebookId || S.notebookId));
+            if (!nb) return;
+            const files = [];
+            const assets = new Set();
+            const walkSections = (secs, prefix) => {
+              for (const sec of secs || []) {
+                const dir = `${prefix}/${safeName(sec.name || "分区")}`;
+                for (const pid of sec.pages || []) {
+                  const pg = S.db.pages[pid];
+                  if (!pg) continue;
+                  let md = pageToMarkdown(pg);
+                  const as = collectPageAssets(pg);
+                  as.forEach((a) => assets.add(a));
+                  md = rewriteVaultAssetLinks(md, as);
+                  files.push({ path: `${dir}/${safeName(pg.title || "无标题页面")}.md`, content: md });
+                }
+                walkSections(sec.children || [], dir);
+              }
+            };
+            walkSections(nb.sections || [], safeName(nb.name || "笔记本"));
+            if (!files.length) { toast("这个笔记本里还没有页面", "err"); return; }
+            const path = await api.pickSave({ defaultPath: `${safeName(nb.name)}-Obsidian.zip`, filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }] });
+            if (!path) return;
+            try {
+              const n = await api.exportVaultZip(path, files, [...assets]);
+              toast(`已导出 Obsidian 仓库：${files.length} 篇 Markdown + ${assets.size} 个附件（共 ${n} 个文件）`, "ok");
+              api.revealPath(path);
+            } catch (err) { toast(`导出失败：${String(err?.message || err)}`, "err"); }
           } else if (k === "xlsx") {
             const blk = p.blocks.find((b) => b.type === "table");
             if (blk) T.exportTable(blk, "xlsx");
@@ -1549,6 +1706,14 @@ function bindPaste() {
       await insertPastedFiles(files);
       return;
     }
+    // 浏览器扩展「墨云笔记网页剪藏」：复制的内容开头带 <!--INKNOTE-CLIP:1:…-->，编辑态也接管，直接生成新页面
+    const clipHtml = e.clipboardData?.getData("text/html") || "";
+    const clip = parseInkClipHtml(clipHtml);
+    if (clip) {
+      e.preventDefault();
+      clipFromClipboard(clip);
+      return;
+    }
     if (B.isEditing()) return;
     const text = e.clipboardData?.getData("text/plain") || "";
     if (!text) return;
@@ -1578,3 +1743,32 @@ $("#sheet")?.addEventListener("click", (e) => {
   if ((currentPage()?.blocks || []).length) return;
   B.addBlock("text", { x: 0, y: 0 }, { focus: true, html: "" });
 });
+
+/* Android 系统分享（ACTION_SEND text/plain）：MainActivity 调用，把分享的文字存成新页面 */
+window.__inknoteShare = function (text, subject) {
+  try {
+    const raw = String(text || "").trim();
+    if (!raw) return false;
+    const lines = raw.split(/\r?\n/).map((l) => l.trim());
+    const html = lines.map((l) => (l ? `<div>${esc(l)}</div>` : "<div><br></div>")).join("");
+    const subj = String(subject || "").trim();
+    const first = (lines.find((l) => l) || "").slice(0, 28);
+    const title = (subj || first || "系统分享").slice(0, 60);
+    const secId = ui.preferredSectionId?.() || S.sectionId;
+    const p = createPage(secId, {
+      title,
+      blocks: [{ id: `b_${Date.now().toString(36)}sh`, type: "text", x: 0, y: 0, w: 700, html }],
+      top: true,
+    });
+    if (!p) return false;
+    markDirty();
+    ui.renderAll();
+    selectPage(p.id);
+    B.growSheet();
+    toast(`已从系统分享创建笔记「${title.slice(0, 16)}」`, "ok");
+    return true;
+  } catch (e) {
+    console.warn("share failed", e);
+    return false;
+  }
+};

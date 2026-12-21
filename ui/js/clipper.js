@@ -532,6 +532,65 @@ export async function articleToBlocks(article, opts = {}) {
 
 /* ---------------- 弹窗 ---------------- */
 
+/* ---------------- 浏览器扩展协议（剪贴板） ----------------
+ * 扩展把「页面 HTML + 标题/网址」编码进 text/html 开头的注释：
+ *   <!--INKNOTE-CLIP:1:<base64(JSON.stringify({v:1,title,url,html}))>--><h1>…</h1>
+ * 墨云笔记在粘贴（Ctrl+V）时识别该注释，直接用其中的 HTML 生成剪藏页面，无需联网再抓一次。 */
+const CLIP_MARK = "INKNOTE-CLIP:1:";
+
+export function buildInkClipHtml(payload) {
+  const json = JSON.stringify({ v: 1, ...payload });
+  const bytes = new TextEncoder().encode(json);
+  let bin = "";
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  const b64 = btoa(bin);
+  return `<!--${CLIP_MARK}${b64}--><h1>${esc(payload.title || "")}</h1><p>${esc(payload.url || "")}</p>`;
+}
+
+export function parseInkClipHtml(clipHtml) {
+  const m = /<!--INKNOTE-CLIP:1:([A-Za-z0-9+/=_-]+)-->/i.exec(String(clipHtml || ""));
+  if (!m) return null;
+  try {
+    const bin = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const data = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+    if (!data || typeof data !== "object" || typeof data.html !== "string") return null;
+    return { title: String(data.title || ""), url: String(data.url || ""), html: data.html, mode: String(data.mode || "page"), withImages: data.withImages !== false };
+  } catch {
+    return null;
+  }
+}
+
+/** 把「抓到的网页 HTML / 扩展剪贴板 HTML」整理成墨云笔记新页面（当前分区顶部）。 */
+export async function clipHtmlToPage(html, url, opts = {}) {
+  const article = extractArticle(html || "", url || "");
+  if (!/^https?:\/\//i.test(article.url || "") && /^https?:\/\//i.test(url || "")) article.url = url;
+  if (!article.blocks.length) {
+    throw new Error(tr("没有识别到正文内容（可能需要登录，或是纯图片 / 视频页面）"));
+  }
+  const res = await articleToBlocks(article, {
+    fetchImage: opts.includeImages === false ? null : (u) => api.clipImage(u, article.url),
+    onProgress: opts.onProgress,
+  });
+  if (!res.blocks.length) throw new Error(tr("没有可保存的内容"));
+  const now = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  const when = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())} ${p2(now.getHours())}:${p2(now.getMinutes())}`;
+  const siteLabel = article.site || article.url || tr("来源");
+  const sourceHtml = `<span style="color:var(--muted);font-size:12px">${tr("来源")}：<a href="${escAttr(article.url || "")}" target="_blank" rel="noopener noreferrer">${esc(siteLabel)}</a> · ${tr("剪藏于")} ${when}</span>`;
+  res.blocks.push({ id: `b_${Date.now().toString(36)}src`, type: "text", x: 0, y: res.endY + 8, w: 700, html: sourceHtml });
+  const title = String(opts.title || article.title || article.site || "网页剪藏").trim().slice(0, 120) || "网页剪藏";
+  const pageObj = createPage(S.sectionId, { title, blocks: res.blocks, top: true });
+  pageObj.sourceUrl = article.url || url || "";
+  pageObj.clippedAt = Date.now();
+  markDirty();
+  ui.renderAll();
+  selectPage(pageObj.id);
+  B.growSheet();
+  return { page: pageObj, title, blocks: res.blocks.length - 1, images: res.images, imagesFailed: res.imagesFailed, article };
+}
+
 export function openWebClip(prefillUrl = "") {
   openModal({
     title: tr("网页剪藏"),
@@ -549,7 +608,7 @@ export function openWebClip(prefillUrl = "") {
           <button type="button" class="btn primary" id="clip-go">${tr("开始剪藏")}</button>
           <span class="ai-status" id="clip-status"></span>
         </div>
-        <p class="set-note">${tr("适合公众号、博客、新闻等以文字为主的网页；需要登录、付费或纯视频页面无法剪藏。不会执行网页里的脚本。")}</p>
+        <p class="set-note">${tr("适合公众号、博客、新闻等以文字为主的网页；需要登录、付费或纯视频页面无法剪藏。不会执行网页里的脚本。")}<br>${tr("装了「墨云笔记网页剪藏」浏览器扩展后，在网页上点一下即可复制，回到这里（或任意页面）按 Ctrl+V 直接生成剪藏页面。")}</p>
       </div>`,
     foot: `<button class="btn" data-k="cancel">${tr("关闭")}</button>`,
     onMount: (body, foot) => {
@@ -589,36 +648,14 @@ export function openWebClip(prefillUrl = "") {
           setStatus(tr("正在获取网页…"));
           const page = await api.clipFetch(raw);
           setStatus(tr("正在提取正文…"));
-          const article = extractArticle(page.html || "", page.url || raw);
-          if (!article.url || !/^https?:\/\//i.test(article.url)) article.url = page.url || raw;
-          if (!article.blocks.length) {
-            throw new Error(tr("没有识别到正文内容（可能需要登录，或是纯图片 / 视频页面）"));
-          }
-          const localCount = article.blocks.filter((b) => b.kind !== "image").length;
-          setStatus(`${tr("已找到")} ${localCount} ${tr("段内容，正在整理…")}`);
-          const res = await articleToBlocks(article, {
-            fetchImage: imgChk.checked ? (u) => api.clipImage(u, article.url) : null,
+          const out = await clipHtmlToPage(page.html || "", page.url || raw, {
+            includeImages: imgChk.checked,
             onProgress: (i, total) => setStatus(`${tr("正在保存图片")} ${i}/${total}…`),
           });
-          if (!res.blocks.length) throw new Error(tr("没有可保存的内容"));
-          const now = new Date();
-          const p2 = (n) => String(n).padStart(2, "0");
-          const when = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())} ${p2(now.getHours())}:${p2(now.getMinutes())}`;
-          const siteLabel = article.site || article.url;
-          const sourceHtml = `<span style="color:var(--muted);font-size:12px">${tr("来源")}：<a href="${escAttr(article.url)}" target="_blank" rel="noopener noreferrer">${esc(siteLabel)}</a> · ${tr("剪藏于")} ${when}</span>`;
-          res.blocks.push({ id: `b_${Date.now().toString(36)}src`, type: "text", x: 0, y: res.endY + 8, w: 700, html: sourceHtml });
-          const title = (article.title || article.site || "网页剪藏").slice(0, 120);
-          const pageObj = createPage(S.sectionId, { title, blocks: res.blocks, top: true });
-          pageObj.sourceUrl = article.url;
-          pageObj.clippedAt = Date.now();
-          markDirty();
           closeModal();
-          ui.renderAll();
-          selectPage(pageObj.id);
-          B.growSheet();
-          const extra = res.images ? `、${res.images} ${tr("张图片")}` : "";
-          const failed = res.imagesFailed ? `（${res.imagesFailed} ${tr("张图片下载失败已跳过")}）` : "";
-          toast(`${tr("已剪藏")}「${title.length > 16 ? `${title.slice(0, 16)}…` : title}」：${res.blocks.length - 1} ${tr("个内容块")}${extra}${failed}`, "ok");
+          const extra = out.images ? `、${out.images} ${tr("张图片")}` : "";
+          const failed = out.imagesFailed ? `（${out.imagesFailed} ${tr("张图片下载失败已跳过")}）` : "";
+          toast(`${tr("已剪藏")}「${out.title.length > 16 ? `${out.title.slice(0, 16)}…` : out.title}」：${out.blocks} ${tr("个内容块")}${extra}${failed}`, "ok");
         } catch (e) {
           setStatus(String(e?.message || e), true);
         } finally {

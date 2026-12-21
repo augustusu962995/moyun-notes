@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "墨云笔记网页剪藏",
+  "short_name": "墨云剪藏",
+  "version": "1.0.0",
+  "description": "在浏览器里一键剪藏网页：自动提取正文、表格与图片，复制后到墨云笔记里 Ctrl+V 即可生成笔记页面（无需额外账号，不向任何服务器上传数据）。",
+  "permissions": ["activeTab", "scripting", "clipboardWrite"],
+  "action": {
+    "default_title": "剪藏到墨云笔记",
+    "default_popup": "popup.html"
+  },
+  "minimum_chrome_version": "99"
+}

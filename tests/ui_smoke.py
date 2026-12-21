@@ -191,12 +191,14 @@ def main():
             return 1;
         })()""")
         time.sleep(0.35)
-        c.ev("document.querySelector('#fmt-row .fmt-btn[data-c=\"__more\"]').click()")
+        c.ev("(function(){ if(!document.querySelector('.fmt-more-pop')) document.querySelector('#fmt-row .fmt-btn[data-c=\"__more\"]').click(); return 1; })()")
         time.sleep(0.15)
         c.ev("document.querySelector('.fmt-more-pop .fmt-btn[data-c=\"justifyCenter\"]').click()")
         time.sleep(0.2)
         html2 = c.ev("document.querySelector('.b-text[contenteditable]').innerHTML")
         checks.append(("caret only -> align center whole block", "text-align: center" in html2, html2[:90]))
+        # 面板现在不会因命令自动收起：用完按 Esc 关闭，避免影响后续用例
+        c.ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
 
         # 4. visibility modal row alignment
         c.ev("import('./js/ui.js').then(m=>{m.openNotebookVisibility();return 1})", True)
@@ -364,7 +366,8 @@ def main():
           const mb = document.querySelector('#modal-body');
           const o = {drop:!!mb.querySelector('#ocr-drop'), goDisabled:(mb.querySelector('#ocr-go')||{}).disabled===true,
             result:!!mb.querySelector('#ocr-result'), note:(mb.innerText||'').includes('离线'), title:document.querySelector('#modal-title').textContent};
-          u.closeModal(); ai.openAiMedia('vision'); await new Promise(r=>setTimeout(r,180));
+          u.closeModal(); ai.openAiMedia('vision');
+          await new Promise(r=>setTimeout(r,280));
           o.aiSysBtn = !!document.querySelector('#aiv-sysocr');
           u.closeModal();
           return JSON.stringify(o);
@@ -410,6 +413,107 @@ def main():
             and one["orderedNum"] and one["bold"] and one["note"]
             and "网页剪藏" in one["cards"] and any("OneNote" in x and ".one" in x for x in one["cards"]),
             one))
+
+        # 14. format "more" panel: labeled chips, stays open for chained formats, closes on outside click
+        fmt = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const ed = document.querySelector('.b-text[contenteditable]'); ed.focus();
+          ed.innerHTML = '格式面板测试文字'; ed.dispatchEvent(new Event('input', {bubbles:true}));
+          const r = document.createRange(); r.selectNodeContents(ed);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,220));
+          const more = document.querySelector('#fmt-row .fmt-btn[data-c="__more"]');
+          if (!more) return JSON.stringify({noMore:true});
+          more.click(); await new Promise(r=>setTimeout(r,150));
+          const pop = document.querySelector('.fmt-more-pop');
+          if (!pop) return JSON.stringify({noPop:true});
+          const rect = pop.getBoundingClientRect();
+          const o = {w: Math.round(rect.width), groups:[...pop.querySelectorAll('.fmt-mg-title')].map(x=>x.textContent.trim()),
+            chips: pop.querySelectorAll('.fmt-chip').length,
+            labels: [...pop.querySelectorAll('.fmt-chip .fc-lb')].map(x=>x.textContent.trim()),
+            sizeSel: pop.querySelectorAll('select[data-f="size"]').length,
+            inView: rect.left >= 0 && rect.right <= innerWidth + 1 && rect.top >= 0 && rect.bottom <= innerHeight + 1,
+            before: ed.innerHTML};
+          const st = pop.querySelector('.fmt-chip[data-c="strikeThrough"]'); st.click();
+          await new Promise(r=>setTimeout(r,180));
+          o.after = ed.innerHTML; o.stillOpen = !!document.querySelector('.fmt-more-pop');
+          const cbtn = document.querySelector('.fmt-more-pop .fmt-chip[data-c="justifyCenter"]'); if (cbtn) cbtn.click();
+          await new Promise(r=>setTimeout(r,180));
+          o.after2 = ed.innerHTML; o.stillOpen2 = !!document.querySelector('.fmt-more-pop');
+          document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,100));
+          o.closed = !document.querySelector('.fmt-more-pop');
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("format more panel: labels + wide layout + stays open + outside click closes",
+            fmt.get("w", 0) >= 480 and fmt.get("groups") == ["文字", "段落", "插入"] and fmt.get("chips") == 24
+            and all(x in fmt.get("labels", []) for x in ["删除线", "上标", "居中", "分散对齐", "日期时间"])
+            and fmt.get("sizeSel") == 1 and fmt.get("inView") and fmt.get("stillOpen") and fmt.get("stillOpen2")
+            and fmt.get("closed") and ("<s>" in fmt.get("after", "") or "line-through" in fmt.get("after", "")), fmt))
+
+        # 15. browser-extension clip protocol roundtrip + Android share hook
+        proto = json.loads(c.ev("""(async function(){
+          const cl = await import('./js/clipper.js');
+          const html = cl.buildInkClipHtml({title:'测试 & 标题<1>', url:'https://example.com/a?b=1&c=2', html:'<article><h1>测试</h1><p>正文</p></article>', withImages:false});
+          const back = cl.parseInkClipHtml(html);
+          const o = {marker: html.startsWith('<!--INKNOTE-CLIP:1:'), title: back && back.title, url: back && back.url,
+            htmlOk: !!back && back.html.includes('<h1>测试</h1>'), withImages: back && back.withImages,
+            plain: cl.parseInkClipHtml('<p>hello</p>'), bad: cl.parseInkClipHtml('<!--INKNOTE-CLIP:1:!!!notbase64-->'),
+            note: html.includes('测试 &amp; 标题') || html.includes('测试 &amp;amp; 标题')};
+          const st = await import('./js/store.js');
+          const before = Object.keys(st.S.db.pages).length;
+          const ok = window.__inknoteShare('分享第一行\\n分享第二行', '分享标题');
+          const pg = st.currentPage();
+          o.share = {returned: ok, added: Object.keys(st.S.db.pages).length === before + 1, title: pg && pg.title,
+            html: pg && pg.blocks[0] && pg.blocks[0].html};
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("browser extension clip protocol + Android share hook",
+            proto.get("marker") and proto.get("title") == "测试 & 标题<1>" and proto.get("url") == "https://example.com/a?b=1&c=2"
+            and proto.get("htmlOk") and proto.get("withImages") is False and proto.get("plain") is None and proto.get("bad") is None
+            and proto.get("share", {}).get("returned") and proto["share"].get("added") and proto["share"].get("title") == "分享标题"
+            and "分享第一行" in proto["share"].get("html", "") and "分享第二行" in proto["share"].get("html", ""), proto))
+
+        # 16. Obsidian / Notion migration: markdown conversion + import/export dialog entries
+        vault = json.loads(c.ev("""(async function(){
+          const im = await import('./js/importers.js');
+          const u = await import('./js/util.js'); u.closeModal();
+          const md = `---\\ntitle: 迁移标题\\ntags: [a]\\n---\\n# 原H1\\n\\n第一段有 **加粗** 和 [[双链页]] 以及 ==高亮==。\\n\\n- [x] 已完成\\n- [ ] 待办二\\n\\n- 列表项\\n\\n1. 有序一\\n\\n> 引用一句\\n\\n\\x60\\x60\\x60js\\nconst x = 1;\\n\\x60\\x60\\x60\\n\\n![[pic.png|300]]\\n\\n![](attachments/x.png)\\n\\n| 名称 | 数值 |\\n| --- | --- |\\n| 甲 | 1 |\\n\\n---\\n收尾段落`;
+          const resolve = (r) => ({'pic.png':'a1.png','attachments/x.png':'a2.png'}[String(r).replace(/^\\.\\//,'')] || '');
+          const blocks = im.vaultMdToBlocks(md, resolve);
+          const types = blocks.map(b=>b.type);
+          const texts = blocks.filter(b=>b.type==='text').map(b=>b.html).join('\\n');
+          const o = {types, title: im.vaultPageTitle('My Note abcdef0123456789abcdef0123456789.md', md),
+            title2: im.vaultPageTitle('plain-name.md', '# Hello World\\nbody'),
+            bold: texts.includes('<b>加粗</b>'), wikilink: texts.includes('[[双链页]]'), hl: texts.includes('ffe58a'),
+            todo: blocks.find(b=>b.type==='todo')?.items || [],
+            table: blocks.find(b=>b.type==='table')?.sheets?.[0]?.rows || [],
+            imgs: blocks.filter(b=>b.type==='image').map(b=>b.asset),
+            code: blocks.find(b=>b.type==='code')?.code || '', quote: texts.includes('引用一句'), ordered: /1\\./.test(texts),
+            assets: im.collectPageAssets({blocks:[{type:'image',asset:'a.png'},{type:'combo',items:[{asset:'b.png'},{asset:'a.png'}]},{type:'todo'}]}),
+            rw: im.rewriteVaultAssetLinks('![x](a.png) [f](b.zip)', ['a.png'])};
+          document.querySelector('[data-menu="file"]').click(); await new Promise(r=>setTimeout(r,80));
+          const items = [...document.querySelectorAll('#menu .ctx-item')];
+          items.find(x=>(x.innerText||'').trim()==='导入…')?.click(); await new Promise(r=>setTimeout(r,160));
+          o.importCards = [...document.querySelectorAll('#modal-body .tpl-name')].map(e=>e.textContent.trim()); u.closeModal();
+          document.querySelector('[data-menu="file"]').click(); await new Promise(r=>setTimeout(r,80));
+          [...document.querySelectorAll('#menu .ctx-item')].find(x=>(x.innerText||'').trim()==='导出…')?.click(); await new Promise(r=>setTimeout(r,160));
+          o.exportCards = [...document.querySelectorAll('#modal-body .tpl-name')].map(e=>e.textContent.trim()); u.closeModal();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("Obsidian / Notion migration: markdown blocks + import/export entries",
+            vault.get("title") == "迁移标题" and vault.get("title2") == "Hello World"
+            and vault.get("bold") and vault.get("wikilink") and vault.get("hl") and vault.get("quote") and vault.get("ordered")
+            and vault.get("todo") == [{"text": "已完成", "done": True}, {"text": "待办二", "done": False}]
+            and vault.get("table") == [["名称", "数值"], ["甲", "1"]] and vault.get("imgs") == ["a1.png", "a2.png"]
+            and vault.get("code") == "const x = 1;" and vault.get("assets") == ["a.png", "b.png"]
+            and vault.get("rw") == "![x](attachments/a.png) [f](b.zip)"
+            and any("Obsidian" in x for x in vault.get("importCards", [])) and any("Notion" in x for x in vault.get("importCards", []))
+            and any("Obsidian" in x for x in vault.get("exportCards", [])), vault))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

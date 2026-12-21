@@ -69,3 +69,39 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Cargo check (library)
         run: cargo check --lib --manifest-path src-tauri/Cargo.toml
+
+  # macOS / Linux 桌面安装包：每次推送 main 自动构建并上传 Artifact（未签名；正式签名/公证需另配证书 Secrets）
+  desktop-bundles:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundles: deb,appimage
+            artifact: inknote-linux
+          - os: macos-latest
+            bundles: app,dmg
+            artifact: inknote-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Linux Tauri deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build desktop bundles (shared crate: 系统 OCR 仅 Windows，其它平台编译为非 Windows 提示版)
+        run: tauri build --bundles "${{ matrix.bundles }}"
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            src-tauri/target/release/bundle/**
+          if-no-files-found: warn

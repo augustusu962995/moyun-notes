@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.3.53
+
+- **「⋯ 更多格式」面板重做（可用性修复）**：原来是挤在一起的 30px 小图标（无文字、2px 间距），点一个命令/改一次下拉就自动收起，连续套格式要反复打开。现改为 560px 宽 4 列卡片：分「文字 / 段落 / 插入」三组，24 个命令全部「图标 + 中文名」小按钮（删除线、上标、下标、清除格式、格式刷、边框、底纹、剪切、复制、多级列表、缩进、排序、段落标记、左/中/右/两端/分散对齐、日期时间、特殊符号…），并新增 **字号下拉**（与字体、行距并列）；点击命令后**面板保持打开**，可连续套用多种格式，点面板外 / 按 Esc / 再点「⋯」才收起；弹层右边缘对齐「⋯」按钮，不再超出窗口；窄屏（≤520px）自动变 2 列。
+- **官方浏览器扩展（Chrome / Edge，Manifest V3）**：新增 `browser-extension/`（同步一份到桌面 `墨云笔记浏览器扩展`，Chrome `chrome://extensions` 开发者模式「加载已解压的扩展程序」即可）。扩展只申请 `activeTab / scripting / clipboardWrite`，无后台脚本、无网络请求：在任意网页点扩展 →「剪藏整页到墨云笔记」或「只剪藏选中的内容」→ 把页面 HTML/选区 + 标题/网址编码进 `text/html` 剪贴板（`<!--INKNOTE-CLIP:1:<base64>-->`）→ 回到墨云笔记在任意位置 `Ctrl+V`，直接复用网页剪藏的正文提取（标题、段落、列表、代码、表格、图片）生成新页面。编辑态粘贴也接管；可取消「下载正文图片」。安全：不执行网页脚本、正文白名单转义、外链仅 http/https/mailto。
+- **Obsidian / Notion 迁移（双向 Markdown 生态）**：
+  - 导入 Obsidian 仓库：选仓库文件夹（Rust 递归读取，跳过 `.obsidian`/隐藏目录/符号链接，单篇 ≤2MB、最多 2000 篇、图片 ≤300 张/60MB）→ 顶层文件夹建成分区、页面按 frontmatter `title`/首个 H1/文件名命名；支持 `[[双链]]`（保留为墨云页面链接）、`![[图片]]` / `![](路径)` 图片转附件、YAML frontmatter、标题、待办、无序/有序列表、引用、围栏代码、表格、`**加粗**`、`*斜体*`、`==高亮==`、`~~删除~~`、行内代码与 http/mailto 链接。
+  - 导入 Notion 导出包：选「导出 → Markdown & CSV」的 `.zip`（忽略 `__MACOSX`、数据库 CSV 并计数提示；图片转附件，标题去掉 32 位哈希后缀）。
+  - 导出：文件 → 导出… →「Obsidian 兼容仓库 (.zip)」把当前笔记本打成 `<笔记本>/<分区>/<页面>.md` + `attachments/<附件>`，Markdown 内图片/附件链接自动改写，可直接用 Obsidian 打开。
+  - Rust 新增 `import_markdown_folder` / `import_notion_zip` / `export_vault_zip` / `import_asset_b64` 命令与 2 项单测（目录、ZIP 导入导出往返、路径穿越与非法附件名拒绝、跳过隐藏文件/CSV）。
+- **Android 系统分享到墨云笔记**：`AndroidManifest.xml` 增加 `ACTION_SEND text/plain` 接收器；`MainActivity.onNewIntent/onCreate` 把分享的文字与标题经 `window.__inknoteShare(text, subject)` 交给前端，在当前分区新建页面（标题取分享主题或首行，最多 60 字），WebView 未就绪时自动重试、导入后清空 EXTRA 防重复。**已编入新 APK，尚未真机实测**。
+- **macOS / Linux 构建与图标**：用 Tauri CLI 重新生成完整图标集（新增 `icon.icns`、各尺寸 Store/Square 图标与 iOS 图标），`tauri.conf.json` bundle 图标加入 `icon.icns`；`.github/workflows/ci.yml` 新增 `desktop-bundles` 矩阵：ubuntu 构建 deb/appimage、macos 构建 app/dmg 并上传 Artifact（未签名；本机未验证真机构建）。非 Windows 平台系统 OCR 自动编译为「请使用 AI 识图」提示版。
+- **其他**：浏览器预览模式（`!isTauri`）不再执行自动更新检查（无桌面壳时原本会拿空版本号对比内置清单、误弹「发现新版本」）；新增 `docs/生态路线图.md` 记录各生态位状态与后续排期（本机直连接收端、主题/模板包、OneDrive/Google Drive OAuth、iCloud、`.one` 加密/包格式、实时协作）。
+- **测试**：Rust 单测 44 项通过（4 项手动/真机用例默认忽略）；UI 冒烟扩到 16 项全过（新增格式面板可用性、扩展剪藏协议往返、Android 分享钩子、Obsidian/Notion 转换与导入导出入口）。
+
 ## v1.3.52
 
 - **网页剪藏**：新增「文件 → 网页剪藏…」（导入面板同入口）。粘贴网页链接后由 Rust 侧抓取（不受 WebView CSP / CORS 限制，自动处理重定向、超时与 GBK / GB18030 / UTF-8 等字符集），前端用 DOMParser 提取正文（标题、段落、小标题、列表、引用、代码块、表格、图片，剔除导航/侧栏/广告/脚本），生成当前分区的新页面并附来源链接；正文图片默认下载存入附件库（按字节魔数校验只收 PNG/JPG/GIF/WebP/BMP，单张 ≤ 8MB、最多 24 张），离线可看。正文渲染白名单转义，外链仅允许 http/https/mailto，点击用系统浏览器打开。Rust 新增 `clip_fetch` / `clip_image` / `open_url` 命令与字符集/URL 校验单测 4 项。

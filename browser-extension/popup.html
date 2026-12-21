@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>墨云笔记网页剪藏</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hd">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M6 3.5h9l4.5 4.5v12.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-16a1 1 0 0 1 1-1z"/><path d="M15 3.5V8h4.5M8.5 12h7M8.5 15.5h5"/></svg>
+    </div>
+    <div class="ttl">
+      <b>墨云笔记 · 网页剪藏</b>
+      <small>提取正文 / 表格 / 图片，生成笔记页面</small>
+    </div>
+  </header>
+
+  <section class="page-card">
+    <div class="page-title" id="pageTitle">正在读取当前标签页…</div>
+    <div class="page-url" id="pageUrl"></div>
+  </section>
+
+  <label class="opt"><input type="checkbox" id="withImages" checked /> 下载正文图片（存进笔记附件，离线可看）</label>
+
+  <div class="actions">
+    <button class="btn primary" id="clipPage" type="button">
+      <span class="bi">✂</span><span>剪藏整页到墨云笔记</span>
+    </button>
+    <button class="btn" id="clipSelection" type="button">
+      <span class="bi">▤</span><span>只剪藏选中的内容</span>
+    </button>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+
+  <ol class="steps">
+    <li>点上面的按钮：剪藏内容会复制到剪贴板</li>
+    <li>切到 <b>墨云笔记</b>，在页面空白处按 <kbd>Ctrl</kbd>+<kbd>V</kbd>（Mac：<kbd>⌘</kbd>+<kbd>V</kbd>）</li>
+    <li>自动生成新页面（含来源链接、表格与图片）</li>
+  </ol>
+
+  <footer class="ft">纯本地运行：只读取当前标签页，不上传任何数据 · 需配合墨云笔记 v1.3.53+</footer>
+  <script src="popup.js"></script>
+</body>
+</html>

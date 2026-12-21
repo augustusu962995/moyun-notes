@@ -345,6 +345,8 @@ export function openUpdateSourceModal() {
 }
 
 export function initUpdater() {
+  // 浏览器预览模式（无桌面壳）：没有安装包与替换能力，不自动检查更新，避免误弹更新框
+  if (!api.isTauri) return;
   // 启动 5 秒后自动检查并及时推送，之后每 2 小时一次；回到前台也再查一次
   setTimeout(() => autoUpdate(), 5000);
   setInterval(() => autoUpdate(), 2 * 3600 * 1000);
