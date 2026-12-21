@@ -15,9 +15,8 @@
 - 小窗口适配：窗口最小尺寸 1080×660 → 860×420；641–1100px 宽度下侧栏与页面列表改为可开关的覆盖式抽屉（工具栏新增开关；点遮罩 / Esc / 选页自动收起）。
 - 数据可读性：每次保存后自动生成 Markdown 可读镜像 `%APPDATA%\com.inknote.app\mirror\vault\<笔记本>\<分区>\<页面>.md`（同名 `.ink.json` 保留块结构），整体原子替换，不依赖本软件即可阅读；格式说明见 `docs/DATA-FORMAT.md`。
 - 测试：Rust 单测新增凭据摘除/回填/迁移检测与镜像原子写入/路径穿越拒绝（共 18 项）；UI 冒烟测试改为校验「常驻 ≤10 按钮 + 31 项命令全部可达 + 900×560 抽屉开关」。
-- 项目转为**闭源专有软件**：GitHub 源码仓库 `augustusu962995/moyun-notes` 设为私有；`LICENSE` 由 MIT 改为专有许可；移除公开的 `CONTRIBUTING.md` 与 Issue 模板；`SECURITY.md`、README 同步改为闭源口径。
-- Gitee `one1eno/inknote` 保持**公开的纯发布仓库**（仅 `update/latest.json` 与安装包附件，原本就不含源码），并更新其 README 与许可说明为闭源口径，确保已有设备的应用内自动更新继续可用。
-- 历史说明：v1.3.50 及更早版本曾以 MIT 发布，已分发副本的 MIT 授权无法撤回；自本条目之后发布的版本不再开源。
+- 项目**以 MIT 开源**：GitHub 源码仓库 `augustusu962995/moyun-notes` 公开（源码、Issue、PR）；`LICENSE` 为 MIT，恢复 `CONTRIBUTING.md` 与 Issue 模板；`SECURITY.md`、README、本日志同步为开源口径。
+- Gitee `one1eno/inknote` 保持**公开的纯发布仓库**（仅 `update/latest.json` 与安装包附件，不含源码），承担已有设备的应用内自动更新；源码只在 GitHub。
 
 ## v1.3.50
 

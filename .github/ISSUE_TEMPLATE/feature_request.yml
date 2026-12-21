@@ -1,0 +1,20 @@
+name: Feature request / 功能建议
+description: 提出新功能或改进建议
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的使用场景 / 痛点
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+    validations:
+      required: true
+  - type: textarea
+    id: alt
+    attributes:
+      label: 你试过的替代方案或同类软件做法（可选）
