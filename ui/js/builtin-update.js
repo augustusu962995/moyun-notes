@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.50",
-  notes: "安全加固与质量补齐：云端数据脱敏同时移除同步凭据（COS SecretKey/WebDAV 密码不再上传云端，旧云端副本已清理）；AI 语音识别支持独立接口地址/Key 与明确报错提示；新增同步合并/去重/表格格式/脱敏单元测试与无头浏览器 UI 冒烟测试；CI 跨平台检查；开源社区文档与已知限制说明",
+  version: "1.3.51",
+  notes: "v1.3.51：安全与体验加固 — 启动先黑屏修复（浅色窗口底 + 品牌启动屏）、严格 CSP、密钥存系统凭据库并清理历史明文、格式栏精简（8 常驻 + 更多面板，31 项全保留）、960–1100px 窄窗抽屉与 860×420 最小尺寸、Markdown 可读镜像；AI 服务商预设 / 刷新模型列表 / 对话·识图·语音分项测试；同步三步向导、同步体检、加密配对码换设备、可选端到端加密（AES-256-GCM + Argon2id）；菜单去重与 Android 端新版。",
   publishedAt: 1797088000000,
   files: {
     windows: {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.50/inknote-1.3.50.exe",
-      size: 16135680,
-      sha256: "c22d64ced65e34547682a0534b00e4a3088ecef8b7b8498b222ecd7dbb48d031",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.51/inknote-1.3.51.exe",
+      size: 16254464,
+      sha256: "4202ebf63feb9f95bd292c8149b5755e946941f97bb301ec56852511547da1d1",
     },
     android: {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.50/inknote-1.3.50.apk",
-      size: 25438108,
-      sha256: "b9b7f228599432d24a3a511acfdba1d399e8af550d0182348b8f9799240d1032",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.51/inknote-1.3.51.apk",
+      size: 25615984,
+      sha256: "6dc2fa007a6bf840c1ff5b51e6eb01cbe8632aeed81f3932f73f706d0c5779a3",
     },
   },
 };
