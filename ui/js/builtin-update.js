@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  "version": "1.3.52",
-  "notes": "v1.3.52：新增网页剪藏（粘贴网址，正文/表格/图片存成新页面）、系统 OCR（Windows 自带 OCR，离线图片转文字，免配置）、OneNote .one 源文件导入（直接读取页面/文字格式/列表/表格/图片）；外链改用系统浏览器打开。",
-  "publishedAt": 1797861429071,
-  "files": {
-    "windows": {
-      "url": "https://gitee.com/one1eno/inknote/releases/download/v1.3.52/inknote-1.3.52.exe",
-      "size": 16491008,
-      "sha256": "b6b1c91a49945dbb20cbd8cda07de12a87fbbcce3cb9615e9c62d281a0f327c9"
-    },
-    "android": {
-      "url": "https://gitee.com/one1eno/inknote/releases/download/v1.3.52/inknote-1.3.52.apk",
-      "size": 25898496,
-      "sha256": "bbfd6d6071651640a3e3deb5461994e6790e57977ebb2c52d84ad398f7c84bb8"
+  version: "1.3.53",
+  notes: "v1.3.53：重做「更多格式」面板（图标+中文名卡片、字号下拉、连续套格式不自动关闭）；官方浏览器扩展一键剪藏（复制后墨云笔记 Ctrl+V 生成页面）；Obsidian 仓库 / Notion 导出 ZIP 导入与 Obsidian 兼容仓库 ZIP 导出；Android 系统分享文字到墨云笔记；Linux / macOS 自动构建。 ",
+  publishedAt: 1797862998485,
+  files: {
+    windows:     {
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.53/inknote-1.3.53.exe",
+      size: 17068544,
+      sha256: "356f114e61e7a526f38e02e359e0c6c79f472c6e8eaba2011d453e4b161f5c2e",
     }
-  }
+    android:     {
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.53/inknote-1.3.53.apk",
+      size: 27160944,
+      sha256: "60cce1585d11bbd0731bd73f7e58d2268b3be6e6552740d354df3a939d3885e6",
+    }
+  },
 };
