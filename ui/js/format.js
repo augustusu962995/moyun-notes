@@ -226,10 +226,12 @@ const TPL = `
       <option value="h2">标题 2</option>
       <option value="h3">标题 3</option>
     </select>
-    <select class="fmt-sel" data-f="size" title="字号" style="max-width:60px">
+    <button class="fmt-btn fmt-step" data-c="__sizeDown" title="缩小一号（字号 −1 档）">A−</button>
+    <select class="fmt-sel fmt-size-sel" data-f="size" title="字号大小（px）">
       <option value="">字号</option>
-      ${SIZES.map((s) => `<option value="${s}">${s}</option>`).join("")}
+      ${SIZES.map((s) => `<option value="${s}">${s} px</option>`).join("")}
     </select>
+    <button class="fmt-btn fmt-step" data-c="__sizeUp" title="放大一号（字号 +1 档）">A+</button>
     <i class="fmt-sep"></i>
     ${[["bold","bold","加粗 (Ctrl+B)"],["italic","italic","斜体 (Ctrl+I)"],["underline","underline","下划线 (Ctrl+U)"]]
       .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
@@ -263,8 +265,8 @@ const MORE_TPL = `
             ${SIZES.map((s) => `<option value="${s}">${s} px</option>`).join("")}
           </select>
         </label>
-        ${chip("__sizeUp", "A↑", "增大", "增大字号")}
-        ${chip("__sizeDown", "A↓", "减小", "减小字号")}
+        ${chip("__sizeUp", "A↑", "放大一号", "放大一号（字号 +1 档）")}
+        ${chip("__sizeDown", "A↓", "缩小一号", "缩小一号（字号 −1 档）")}
         ${iconChip("strikeThrough", "strike", "删除线", "删除线")}
         ${chip("superscript", "x²", "上标", "上标")}
         ${chip("subscript", "x₂", "下标", "下标")}
@@ -363,6 +365,7 @@ function bindBar(box) {
       } else if (c === "symbol") { openSymbolPop(btn); return; }
       else cmd(c);
       markBtns(box);
+      syncSize(box);
     };
   });
 
@@ -379,8 +382,43 @@ function bindBar(box) {
         else if (sel.dataset.f === "block") cmd("formatBlock", v);
         else if (sel.dataset.f === "lh") cmd("__lh", v);
       }
+      if (sel.dataset.f === "size") { syncSize(box); return; }
       sel.selectedIndex = 0;
     };
+  });
+}
+
+/* 当前选区的实际字号（px）：优先看计算样式，块默认字号/继承字号都能读到 */
+function currentFontPx() {
+  const sel = getSelection();
+  let el = null;
+  if (sel && sel.rangeCount && sel.anchorNode) {
+    el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  }
+  const ed = activeEditor();
+  if ((!el || !ed || !ed.contains(el)) && ed) el = ed;
+  if (!el) return null;
+  try {
+    const px = parseFloat(getComputedStyle(el).fontSize || "");
+    return Number.isFinite(px) ? Math.round(px * 10) / 10 : null;
+  } catch { return null; }
+}
+
+/* 字号下拉显示当前字号；不在常用档位时临时补一个当前值选项 */
+function syncSize(box) {
+  if (!box) return;
+  const px = currentFontPx();
+  box.querySelectorAll('.fmt-sel[data-f="size"]').forEach((sel) => {
+    sel.querySelectorAll('option[data-cur="1"]').forEach((o) => o.remove());
+    if (px == null) { sel.selectedIndex = 0; return; }
+    const v = String(px);
+    let opt = [...sel.options].find((o) => o.value === v);
+    if (!opt) {
+      opt = new Option(`${px} px`, v);
+      opt.dataset.cur = "1";
+      sel.appendChild(opt);
+    }
+    sel.value = v;
   });
 }
 
@@ -407,6 +445,7 @@ function markBtns(box) {
     } catch {}
     btn.classList.toggle("is-on", !!on);
   });
+  syncSize(bar);
 }
 
 /** 只切「可用/变灰」两种状态，始终占着同一块位置 —— 界面不会因为选词而跳 */

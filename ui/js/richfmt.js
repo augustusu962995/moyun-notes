@@ -310,10 +310,19 @@ function currentFontSize() {
   if (!r) return 16;
   let n = r.startContainer;
   n = n.nodeType === 1 ? n : n.parentElement;
+  const anchorEl = n;
   while (n && snap && n !== snap.editor) {
     const fs = n.style && n.style.fontSize;
     if (fs) { const m = /^([\d.]+)px$/.exec(fs); if (m) return parseFloat(m[1]); }
     n = n.parentElement;
+  }
+  // 没有显式行内字号时读计算样式（块级字号/默认字号），否则 14px 的正文会按 16 跳档
+  const host = (anchorEl && anchorEl.nodeType === 1 ? anchorEl : null) || (snap && snap.editor);
+  if (host && host.isConnected) {
+    try {
+      const px = parseFloat(getComputedStyle(host).fontSize || "");
+      if (Number.isFinite(px) && px > 0) return Math.round(px * 10) / 10;
+    } catch {}
   }
   return 16;
 }
@@ -321,7 +330,7 @@ function currentFontSize() {
 /** 增大/减小字号：按常用档位步进，避免浮点漂移 */
 export function fontStep(delta) {
   const cur = currentFontSize();
-  const steps = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64];
+  const steps = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
   let next = cur;
   if (delta > 0) next = steps.find((s) => s > cur + 0.5) || cur * 1.2;
   else next = [...steps].reverse().find((s) => s < cur - 0.5) || cur / 1.2;

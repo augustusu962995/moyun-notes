@@ -14,7 +14,7 @@ export const BUILTIN_MANIFEST = {
       url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.53/inknote-1.3.53.exe",
       size: 17068544,
       sha256: "356f114e61e7a526f38e02e359e0c6c79f472c6e8eaba2011d453e4b161f5c2e",
-    }
+    },
     android:     {
       url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.53/inknote-1.3.53.apk",
       size: 27160944,

@@ -515,9 +515,41 @@ def main():
             and any("Obsidian" in x for x in vault.get("importCards", [])) and any("Notion" in x for x in vault.get("importCards", []))
             and any("Obsidian" in x for x in vault.get("exportCards", [])), vault))
 
+        # 17. font size controls on main bar: A- / 字号(显示当前值) / A+ 放大缩小一号
+        fs = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const ed = document.querySelector('.b-text[contenteditable]'); ed.focus();
+          ed.innerHTML = '字号测试文字'; ed.dispatchEvent(new Event('input', {bubbles:true}));
+          const r = document.createRange(); r.selectNodeContents(ed);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,220));
+          const row = document.querySelector('#fmt-row');
+          const sel = row.querySelector('select[data-f="size"]');
+          const up = row.querySelector('.fmt-btn[data-c="__sizeUp"]');
+          const dn = row.querySelector('.fmt-btn[data-c="__sizeDown"]');
+          const o = {hasUp: !!up, hasDown: !!dn, hasSel: !!sel, upText: up && up.textContent.trim(), downText: dn && dn.textContent.trim()};
+          if (!up || !dn || !sel) return JSON.stringify(o);
+          const pick = () => { const t = ed.innerHTML; const i = t.lastIndexOf('font-size:'); return i < 0 ? null : parseFloat(t.slice(i + 10)); };
+          o.before = sel.value;
+          up.click(); await new Promise(r=>setTimeout(r,80));
+          o.upHtml = ed.innerHTML; o.upPx = pick(); o.upVal = sel.value;
+          dn.click(); await new Promise(r=>setTimeout(r,80));
+          o.downHtml = ed.innerHTML; o.downPx = pick(); o.downVal = sel.value;
+          // 插入符号命令此前受 CSP 影响：内联 style 属性确保仍能生成
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("font size: A- / current size select / A+ step buttons",
+            fs.get("hasUp") and fs.get("hasDown") and fs.get("hasSel") and fs.get("upText") == "A+" and fs.get("downText") == "A−"
+            and fs.get("upPx") is not None and fs.get("downPx") is not None and fs.get("downPx", 0) < fs.get("upPx", 0)
+            and str(fs.get("upPx")) == str(fs.get("upVal")) and str(fs.get("downPx")) == str(fs.get("downVal")), fs))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
-            print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:160])
+            print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:260])
         print(json.dumps({"ok": not failed, "checks": len(checks), "failed": failed}, ensure_ascii=False))
         return 0 if not failed else 1
     finally:

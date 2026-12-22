@@ -1539,6 +1539,8 @@ html[data-theme="dark"] .block:hover { outline-color: color-mix(in srgb, var(--m
   display: grid; place-items: center; flex: 0 0 auto;
 }
 .fmt-btn svg { width: 16px; height: 16px; }
+.fmt-btn.fmt-step { width: auto; min-width: 30px; padding: 0 6px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.fmt-sel.fmt-size-sel { width: 64px; max-width: 64px; text-align: center; }
 .fmt-btn:hover { background: var(--md-on-surface-12); color: var(--md-on-surface); }
 .fmt-btn.is-on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
 .fmt-colorpop {
