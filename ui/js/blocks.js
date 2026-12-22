@@ -99,11 +99,12 @@ export function renderCanvas() {
   }
   observeBlocks();
   $("#sheet-hint").style.display = (page.blocks || []).length ? "none" : "block";
-  // 在线表格的单元格也跟随默认文字格式
+  // 在线表格的单元格也跟随默认文字格式（默认 14px、宋体）
   const d = S.db?.prefs?.defaults || {};
   const sheet = $("#sheet");
-  sheet.style.setProperty("--note-font", d.fontFamily ? `"${String(d.fontFamily).replace(/["'<>;]/g, "")}",sans-serif` : "");
-  sheet.style.setProperty("--note-size", `${d.fontSize || 14.5}px`);
+  const defFont = String(d.fontFamily || "SimSun").replace(/["'<>;]/g, "");
+  sheet.style.setProperty("--note-font", `"${defFont}",SimSun,"宋体",serif`);
+  sheet.style.setProperty("--note-size", `${Number(d.fontSize) || 14}px`);
   sheet.style.setProperty("--note-line", String(d.lineHeight || 1.6));
   updateStatus();
   growSheet();
@@ -285,10 +286,13 @@ export function decorate(html) {
 }
 
 function renderText(b) {
-  const safeFont = String(b.fontFamily || "").replace(/["'<>;]/g, "");
+  const d = S.db?.prefs?.defaults || {};
+  // 默认文字：14px、宋体（SimSun）；块里显式设置过字体/字号则按块的来
+  const safeFont = String(b.fontFamily || d.fontFamily || "SimSun").replace(/["'<>;]/g, "");
+  const fontSize = Number(b.size) || Number(d.fontSize) || 14;
   const style = [
-    b.fontFamily ? `font-family:'${safeFont}',sans-serif` : "",
-    `font-size:${b.size || 14.5}px`,
+    `font-family:'${safeFont}',SimSun,'宋体',serif`,
+    `font-size:${fontSize}px`,
     b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
     b.bold ? "font-weight:600" : "",
   ].filter(Boolean).join(";");
@@ -692,9 +696,10 @@ function comboItemHtml(it, i) {
 function renderCombo(b) {
   b.items ||= [];
   const safeFont = String(b.fontFamily || "").replace(/["'<>;]/g, "");
+  const dd = S.db?.prefs?.defaults || {};
   const style = [
-    b.fontFamily ? `font-family:'${safeFont}',sans-serif` : "",
-    `font-size:${b.size || 14.5}px`,
+    `font-family:'${String(b.fontFamily || dd.fontFamily || "SimSun").replace(/["'<>;]/g, "")}',SimSun,'宋体',serif`,
+    `font-size:${Number(b.size) || Number(dd.fontSize) || 14}px`,
     b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
     b.bold ? "font-weight:600" : "",
   ].filter(Boolean).join(";");

@@ -390,10 +390,6 @@ function bindBar(box) {
       else ok = cmd(c);
       markBtns(box);
       syncSize(box);
-      if (ok && (c === "__sizeUp" || c === "__sizeDown")) {
-        const px = currentFontPx();
-        if (px != null) toast(`字号 ${px} px`, "ok");
-      }
     };
   });
 
@@ -413,8 +409,6 @@ function bindBar(box) {
       }
       if (sel.dataset.f === "size") {
         syncSize(box);
-        const px = currentFontPx();
-        if (ok && px != null && Number(v) === px) toast(`字号 ${px} px`, "ok");
         return;
       }
       sel.selectedIndex = 0;

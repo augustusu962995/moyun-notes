@@ -608,7 +608,7 @@ def main():
             and packs.get("chips", 0) >= 2 and packs.get("importBtn") and packs.get("codeBtn") and packs.get("codeInBtn") and packs.get("exportBtn")
             and packs.get("sum") == [1, 1] and packs.get("cleanedVar") != "#123456", packs))
 
-        # 19. editable grid table: column width / row height drag handles
+        # 19. editable grid table: drag any cell border to resize column width / row height
         grid = json.loads(c.ev("""(async function(){
           const G = await import('./js/grid.js');
           const host = document.createElement('div'); host.style.cssText='position:fixed;left:10px;top:10px;width:600px;z-index:99999;background:#fff';
@@ -616,30 +616,45 @@ def main():
           const b = {id:'gtest', type:'grid', rows:[['名称','数量','备注'],['甲','1','x'],['乙','2','y']], cols:3, headerRow:true, widths:[], heights:[]};
           G.renderGridBlock(b, host);
           const table = host.querySelector('.b-grid');
-          const o = {cols: table.querySelectorAll('colgroup col').length, colGrips: table.querySelectorAll('.grid-col-grip').length,
-            rowGrips: table.querySelectorAll('.grid-row-grip').length, resetBtn: !!host.querySelector('[data-g="reset-size"]')};
-          const cg = table.querySelector('.grid-col-grip[data-gcol="0"]');
-          cg.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:200, pointerId:1}));
-          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:260, pointerId:1}));
-          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:260, pointerId:1}));
+          const td = table.querySelector('tbody tr td[data-c="0"]');
+          const rc = td.getBoundingClientRect();
+          const o = {cols: table.querySelectorAll('colgroup col').length, grips: table.querySelectorAll('.grid-col-grip,.grid-row-grip').length,
+            resetBtn: !!host.querySelector('[data-g="reset-size"]'), tip: !!host.querySelector('.grid-tip')};
+          // hover near right border of first cell -> col-resize cursor + guide line
+          td.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:rc.right-2, clientY:rc.top+12, pointerId:1}));
+          o.cursor = td.style.cursor;
+          o.hoverGuide = !!document.querySelector('.grid-guide');
+          // drag right border +60px
+          td.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:rc.right-2, clientY:rc.top+12, pointerId:1}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:rc.right+58, clientY:rc.top+12, pointerId:1}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:rc.right+58, clientY:rc.top+12, pointerId:1}));
           o.widths = (b.widths || []).slice();
           o.col0Style = table.querySelectorAll('colgroup col')[0].style.width;
           o.tableW = table.style.width;
-          const rg = table.querySelector('.grid-row-grip[data-grow="0"]');
-          rg.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientY:100, pointerId:2}));
-          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientY:140, pointerId:2}));
-          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientY:140, pointerId:2}));
+          // drag bottom border of first cell +40px (row height)
+          const rc2 = td.getBoundingClientRect();
+          td.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:rc2.left+30, clientY:rc2.bottom-2, pointerId:2}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:rc2.left+30, clientY:rc2.bottom+38, pointerId:2}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:rc2.left+30, clientY:rc2.bottom+38, pointerId:2}));
           o.heights = (b.heights || []).slice();
           o.tr0Height = table.querySelector('tbody tr').style.height;
+          o.guideGone = !document.querySelector('.grid-guide');
+          // reset size button
+          host.querySelector('[data-g="reset-size"]').click();
+          o.afterReset = {widths:b.widths, heights:b.heights, col0:host.querySelector('.b-grid colgroup col').style.width, tr:host.querySelector('.b-grid tbody tr').style.height || ''};
           host.remove();
           return JSON.stringify(o);
         })()""", True))
-        checks.append(("editable grid: drag column width & row height + reset size",
-            grid.get("cols") == 3 and grid.get("colGrips") == 3 and grid.get("rowGrips") == 3 and grid.get("resetBtn")
+        checks.append(("editable grid: drag any cell border to resize column width & row height + reset",
+            grid.get("cols") == 3 and grid.get("grips") == 0 and grid.get("resetBtn") and grid.get("tip")
+            and grid.get("cursor") == "col-resize" and grid.get("hoverGuide")
             and isinstance(grid.get("widths"), list) and len(grid.get("widths", [])) == 3
             and grid["widths"][0] == grid["widths"][1] + 60 and grid["widths"][2] == grid["widths"][1]
             and grid.get("col0Style") == f"{grid['widths'][0]}px" and grid.get("tableW") == f"{sum(grid['widths'])}px"
-            and isinstance(grid.get("heights"), list) and grid["heights"][0] >= 60 and grid.get("tr0Height") == f"{grid['heights'][0]}px", grid))
+            and isinstance(grid.get("heights"), list) and grid["heights"][0] >= 60 and grid.get("tr0Height") == f"{grid['heights'][0]}px"
+            and grid.get("guideGone")
+            and grid.get("afterReset", {}).get("widths") == [] and grid["afterReset"].get("heights") == []
+            and grid["afterReset"].get("col0") == "" and grid["afterReset"].get("tr") == "", grid))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

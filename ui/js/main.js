@@ -193,7 +193,7 @@ function toggleTheme() {
 /* ================= 默认文字格式 ================= */
 
 function openFormatModal() {
-  const d = S.db.prefs.defaults || (S.db.prefs.defaults = { fontFamily: "", fontSize: 14.5, lineHeight: 1.6, bold: false });
+  const d = S.db.prefs.defaults || (S.db.prefs.defaults = { fontFamily: "SimSun", fontSize: 14, lineHeight: 1.6, bold: false });
   const fonts = [
     ["", "系统默认"],
     ["Segoe UI", "Segoe UI"],
@@ -209,7 +209,7 @@ function openFormatModal() {
     body: `<div class="fmt-defaults">
       <p class="sync-tip">只影响之后新建的文字块和在线表格单元格；已经写好的内容不会被改动。</p>
       <label>字体<select id="df-font" class="btn">${fontOpts}</select></label>
-      <label>字号（px）<input id="df-size" class="btn" type="number" min="10" max="28" step="0.5" value="${Number(d.fontSize) || 14.5}"></label>
+      <label>字号（px）<input id="df-size" class="btn" type="number" min="10" max="28" step="0.5" value="${Number(d.fontSize) || 14}"></label>
       <label>行距<select id="df-line" class="btn">${lineOpts}</select></label>
       <label class="df-check"><input id="df-bold" type="checkbox" ${d.bold ? "checked" : ""}> 默认加粗</label>
       <div id="df-preview" class="df-preview">这是默认格式的预览：墨云笔记 · 示例文字 123</div>
@@ -221,7 +221,7 @@ function openFormatModal() {
       const preview = body.querySelector("#df-preview");
       const applyPreview = () => {
         preview.style.fontFamily = font.value ? `"${font.value}",sans-serif` : "inherit";
-        preview.style.fontSize = `${Math.max(10, Math.min(28, Number(size.value) || 14.5))}px`;
+        preview.style.fontSize = `${Math.max(10, Math.min(28, Number(size.value) || 14))}px`;
         preview.style.lineHeight = line.value;
         preview.style.fontWeight = bold.checked ? "600" : "400";
       };
@@ -231,7 +231,7 @@ function openFormatModal() {
       foot.querySelector('[data-k="ok"]').onclick = () => {
         S.db.prefs.defaults = {
           fontFamily: font.value,
-          fontSize: Math.max(10, Math.min(28, Number(size.value) || 14.5)),
+          fontSize: Math.max(10, Math.min(28, Number(size.value) || 14)),
           lineHeight: Number(line.value) || 1.6,
           bold: bold.checked,
         };

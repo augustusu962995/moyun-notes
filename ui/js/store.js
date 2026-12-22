@@ -164,7 +164,34 @@ function migrate(db) {
   db.trashed ||= [];
   db.prefs ||= { theme: "light", lastPage: null };
   // 新页面的默认文字格式（只影响之后新建的块，已有块保持原样）
-  db.prefs.defaults ||= { fontFamily: "", fontSize: 14.5, lineHeight: 1.6, bold: false };
+  // 默认：14px、宋体（SimSun）。老版本种子的空字体 + 14.5px 一次性升级为新默认，用户改过的默认保留。
+  const oldSeedDefaults = (d) => !d || ((!d.fontFamily || d.fontFamily === "") && Math.abs((Number(d.fontSize) || 14.5) - 14.5) < 0.01);
+  if (!db.prefs.defaultsV2) {
+    if (oldSeedDefaults(db.prefs.defaults)) {
+      db.prefs.defaults = {
+        ...(db.prefs.defaults || {}),
+        fontFamily: "SimSun",
+        fontSize: 14,
+        lineHeight: (db.prefs.defaults && db.prefs.defaults.lineHeight) || 1.6,
+        bold: !!(db.prefs.defaults && db.prefs.defaults.bold),
+      };
+    }
+    db.prefs.defaultsV2 = true;
+  }
+  db.prefs.defaults ||= { fontFamily: "SimSun", fontSize: 14, lineHeight: 1.6, bold: false };
+  // 老版本新建文字块时会把旧默认 14.5px 写进每个块：一次性迁到新默认 14px 宋体（显式改过字体/字号的块保留）
+  if (!db.prefs.textDefaultV2) {
+    for (const p of Object.values(db.pages || {})) {
+      for (const b of p?.blocks || []) {
+        if (!b || (b.type !== "text" && b.type !== "combo")) continue;
+        if (!b.fontFamily && Math.abs(Number(b.size || 0) - 14.5) < 0.01) {
+          b.size = 14;
+          b.fontFamily = "SimSun";
+        }
+      }
+    }
+    db.prefs.textDefaultV2 = true;
+  }
   for (const nb of db.notebooks) {
     nb.sections ||= [];
     nb.color ||= "#1f7a6f";
@@ -886,7 +913,7 @@ function seedDb() {
         x: 0, y: 106, w: 690,
         html:
           "<b>三步上手</b><br>1. 左侧新建笔记本 → 分区 → 页面；<br>2. 把 Excel 文件拖进页面，表格会直接渲染成可用预览；<br>3. Ctrl+F 全局搜索，连单元格里的文字也能搜到。",
-        size: 14.5,
+        size: 14,
       },
       {
         id: uid("b"),
@@ -989,6 +1016,6 @@ function seedDb() {
     ],
     pages,
     trashed: [],
-    prefs: { theme: "light", lastPage: pgWelcome },
+    prefs: { theme: "light", lastPage: pgWelcome, defaults: { fontFamily: "SimSun", fontSize: 14, lineHeight: 1.6, bold: false }, defaultsV2: true },
   };
 }

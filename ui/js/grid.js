@@ -100,10 +100,7 @@ export function renderGridBlock(b, host) {
       const cells = row
         .map((v, c) => {
           const cls = b.headerRow && r === 0 ? "hdr" : "";
-          // 首行右侧 → 列宽拖柄；首列底部 → 行高拖柄（拖边框即可调整）
-          const colGrip = r === 0 ? `<span class="grid-col-grip" contenteditable="false" data-gcol="${c}" title="左右拖动调整列宽，双击恢复自动列宽"></span>` : "";
-          const rowGrip = c === 0 ? `<span class="grid-row-grip" contenteditable="false" data-grow="${r}" title="上下拖动调整行高，双击恢复自动行高"></span>` : "";
-          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(v)}${colGrip}${rowGrip}</td>`;
+          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(v)}</td>`;
         })
         .join("");
       const h = heights[r] || 0;
@@ -126,6 +123,7 @@ export function renderGridBlock(b, host) {
       <button class="grid-btn" data-g="del-row" title="删除最后一行">−<span>行</span></button>
       <button class="grid-btn" data-g="del-col" title="删除最后一列">−<span>列</span></button>
       <span class="grow"></span>
+      <span class="grid-tip">拖单元格边框调列宽 / 行高，双击边框恢复</span>
       <button class="grid-btn" data-g="reset-size" title="清除自定义列宽与行高，恢复自动等分">重置尺寸</button>
       <button class="grid-btn ${b.headerRow ? "is-on" : ""}" data-g="header" title="首行加粗并加底色">首行标题</button>
       <button class="grid-btn ${b.pad === "s" ? "is-on" : ""}" data-g="pad" title="切换紧凑 / 宽松行距">紧凑</button>
@@ -156,113 +154,199 @@ export function renderGridBlock(b, host) {
     return td && table.contains(td) ? { r: +td.dataset.r, c: +td.dataset.c } : null;
   };
 
-  /* --- 调整列宽 / 行高：拖动首行右边缘 / 首列底边缘（斜线小点） --- */
-  const zoomK = () => (Number(S.zoom) > 0.1 ? Number(S.zoom) : 1);
-  const ensureColWidths = () => {
-    if (!Array.isArray(b.widths)) b.widths = [];
-    if (b.widths.length === b.cols && b.widths.every((w) => w > 0)) return;
-    const firstRow = table.querySelector("tbody tr");
-    const tds = firstRow ? [...firstRow.children] : [];
-    b.widths = Array.from({ length: b.cols }, (_, i) =>
-      Math.max(32, Math.round(b.widths[i] || tds[i]?.getBoundingClientRect().width || 110)));
+  /* --- 调整列宽 / 行高：拖任意单元格右边框 / 下边框（像 Excel 一样），双击边框恢复自动 --- */
+  const ZOOM = () => (Number(S.zoom) > 0.1 ? Number(S.zoom) : 1);
+  const EDGE = 6; // 边框命中范围（屏幕 px，左右各留一点，方便抓到线）
+  let guide = null;
+  let hoverTd = null;
+  let drag = null;
+  let lastBorder = { key: "", t: 0 };
+
+  const clearHoverCursor = () => {
+    if (hoverTd) { hoverTd.style.cursor = ""; hoverTd = null; }
   };
-  table.querySelectorAll(".grid-col-grip").forEach((grip) => {
-    const c = Number(grip.dataset.gcol);
-    let drag = null;
+  const hideHover = () => {
+    if (drag) return;
+    clearHoverCursor();
+    if (guide) { guide.remove(); guide = null; }
+  };
+  const showGuide = (type, pos, a, b) => {
+    if (!guide) {
+      guide = document.createElement("div");
+      guide.className = "grid-guide";
+      document.body.appendChild(guide);
+    }
+    guide.style.display = "block";
+    if (type === "col") {
+      guide.style.left = `${Math.round(pos) - 1}px`;
+      guide.style.top = `${Math.round(a)}px`;
+      guide.style.width = "2px";
+      guide.style.height = `${Math.max(0, Math.round(b - a))}px`;
+    } else {
+      guide.style.left = `${Math.round(a)}px`;
+      guide.style.top = `${Math.round(pos) - 1}px`;
+      guide.style.height = "2px";
+      guide.style.width = `${Math.max(0, Math.round(b - a))}px`;
+    }
+  };
+
+  /** 命中单元格边框：拖 col 改列宽，拖 row 改行高；返回 {type,index} 或 null */
+  const borderAt = (e) => {
+    if (!table.isConnected) return null;
+    const td = e.target?.closest?.("td[data-r]");
+    if (!td || !table.contains(td)) return null;
+    const rc = td.getBoundingClientRect();
+    if (!rc.width || !rc.height) return null;
+    const r = +td.dataset.r, c = +td.dataset.c;
+    const cands = [];
+    // 右边框（或右邻单元格的左边缘）
+    if (rc.right - e.clientX >= -1 && rc.right - e.clientX <= EDGE) cands.push({ type: "col", index: c, dist: Math.abs(rc.right - e.clientX) });
+    else if (e.clientX - rc.left >= -1 && e.clientX - rc.left <= EDGE && c > 0) cands.push({ type: "col", index: c - 1, dist: Math.abs(e.clientX - rc.left) });
+    // 下边框（或下邻单元格的上边缘）
+    if (rc.bottom - e.clientY >= -1 && rc.bottom - e.clientY <= EDGE) cands.push({ type: "row", index: r, dist: Math.abs(rc.bottom - e.clientY) });
+    else if (e.clientY - rc.top >= -1 && e.clientY - rc.top <= EDGE && r > 0) cands.push({ type: "row", index: r - 1, dist: Math.abs(e.clientY - rc.top) });
+    if (!cands.length) return null;
+    cands.sort((a, b) => a.dist - b.dist);
+    return { ...cands[0], td, rc };
+  };
+
+  const hoverGuide = (hit) => {
+    const tRect = table.getBoundingClientRect();
+    if (hit.type === "col") {
+      const x = hit.index === +hit.td.dataset.c ? hit.rc.right : hit.rc.left;
+      showGuide("col", x, tRect.top, tRect.bottom);
+    } else {
+      const y = hit.index === +hit.td.dataset.r ? hit.rc.bottom : hit.rc.top;
+      showGuide("row", y, tRect.left, tRect.right);
+    }
+  };
+
+  table.addEventListener("pointermove", (e) => {
+    if (drag) return;
+    const hit = borderAt(e);
+    if (!hit) { hideHover(); return; }
+    clearHoverCursor();
+    hoverTd = hit.td;
+    hoverTd.style.cursor = hit.type === "col" ? "col-resize" : "row-resize";
+    hoverGuide(hit);
+  });
+  table.addEventListener("pointerleave", () => { if (!drag) hideHover(); });
+
+  const ensureWidthsArr = () => {
+    if (!Array.isArray(b.widths)) b.widths = [];
+    if (b.widths.length === b.cols && b.widths.every((w) => Number(w) > 0)) return;
+    const tds = [...(table.querySelector("tbody tr")?.children || [])];
+    b.widths = Array.from({ length: b.cols }, (_, i) =>
+      Math.max(32, Math.round(Number(b.widths[i]) || tds[i]?.getBoundingClientRect().width || 110)));
+  };
+  const applyWidths = () => {
+    const colEls = table.querySelectorAll("colgroup col");
+    b.widths.forEach((w, i) => { if (colEls[i]) colEls[i].style.width = `${w}px`; });
+    const total = b.widths.reduce((a, v) => a + (Number(v) || 0), 0);
+    table.classList.add("fixed-cols");
+    table.style.width = `${total}px`;
+    table.style.minWidth = "0";
+  };
+
+  table.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const hit = borderAt(e);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = `${hit.type}:${hit.index}`;
+    const now = Date.now();
+    // 连续两次按在同一条边框 = 双击：恢复自动（列 → 自动列宽；行 → 该行自动行高）
+    if (lastBorder.key === key && now - lastBorder.t < 420) {
+      lastBorder = { key: "", t: 0 };
+      pushUndo();
+      if (hit.type === "col") b.widths = [];
+      else {
+        if (!Array.isArray(b.heights)) b.heights = [];
+        b.heights[hit.index] = 0;
+      }
+      markDirty();
+      hideHover();
+      rerender();
+      return;
+    }
+    lastBorder = { key, t: now };
+    clearHoverCursor();
+    hoverGuide(hit);
+    table.classList.add("grid-resizing");
+    const trs = table.querySelectorAll("tbody tr");
+    const tr = hit.type === "row" ? trs[hit.index] : null;
+    drag = {
+      type: hit.type,
+      index: hit.index,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      tr,
+      startW: 0,
+      startH: 0,
+    };
+
     const onMove = (ev) => {
       if (!drag) return;
-      const dx = (ev.clientX - drag.x) / zoomK();
-      const w = Math.max(40, Math.min(900, Math.round(drag.startW + dx)));
-      b.widths[c] = w;
-      const cols = table.querySelectorAll("colgroup col");
-      if (cols[c]) cols[c].style.width = `${w}px`;
-      const total = b.widths.reduce((a, v) => a + (v || 0), 0);
-      if (total) table.style.width = `${total}px`;
+      const k = ZOOM();
+      if (!drag.moved) {
+        const delta = drag.type === "col" ? ev.clientX - drag.startX : ev.clientY - drag.startY;
+        if (Math.abs(delta) < 2) return;
+        drag.moved = true;
+        pushUndo();
+        if (drag.type === "col") {
+          ensureWidthsArr();
+          applyWidths();
+          drag.startW = b.widths[drag.index] || 110;
+        } else {
+          if (!drag.tr) return;
+          if (!Array.isArray(b.heights)) b.heights = [];
+          // 补齐全长数组，避免稀疏数组在 JSON 里变成 null
+          b.heights = Array.from({ length: b.rows.length }, (_, i) => Number(b.heights[i]) || 0);
+          drag.startH = b.heights[drag.index] || Math.round(drag.tr.getBoundingClientRect().height);
+          b.heights[drag.index] = drag.startH;
+        }
+      }
+      if (drag.type === "col") {
+        const dx = (ev.clientX - drag.startX) / k;
+        const w = Math.max(40, Math.min(900, Math.round(drag.startW + dx)));
+        b.widths[drag.index] = w;
+        const colEls = table.querySelectorAll("colgroup col");
+        if (colEls[drag.index]) colEls[drag.index].style.width = `${w}px`;
+        const total = b.widths.reduce((a, v) => a + (Number(v) || 0), 0);
+        table.style.width = `${total}px`;
+        const td = table.querySelectorAll("tbody tr:first-child td")[drag.index];
+        const tRect = table.getBoundingClientRect();
+        const x = td ? td.getBoundingClientRect().right : ev.clientX;
+        showGuide("col", x, tRect.top, tRect.bottom);
+      } else {
+        const dy = (ev.clientY - drag.startY) / k;
+        const h = Math.max(24, Math.min(500, Math.round(drag.startH + dy)));
+        b.heights[drag.index] = h;
+        drag.tr.style.height = `${h}px`;
+        const tRect = table.getBoundingClientRect();
+        const rr = drag.tr.getBoundingClientRect();
+        showGuide("row", rr.bottom, tRect.left, tRect.right);
+      }
     };
     const onUp = () => {
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
       document.removeEventListener("pointercancel", onUp);
-      if (drag) {
-        grip.classList.remove("is-drag");
-        drag = null;
+      table.classList.remove("grid-resizing");
+      const moved = !!drag?.moved;
+      drag = null;
+      hideHover();
+      if (moved) {
         markDirty();
+        setTimeout(ensureSheetHeight, 0);
       }
     };
-    grip.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      pushUndo();
-      ensureColWidths();
-      const cols = table.querySelectorAll("colgroup col");
-      b.widths.forEach((w, i) => { if (cols[i]) cols[i].style.width = `${w}px`; });
-      table.classList.add("fixed-cols");
-      table.style.width = `${b.widths.reduce((a, v) => a + (v || 0), 0)}px`;
-      table.style.minWidth = "0";
-      drag = { x: e.clientX, startW: b.widths[c] || 110 };
-      grip.classList.add("is-drag");
-      document.addEventListener("pointermove", onMove);
-      document.addEventListener("pointerup", onUp);
-      document.addEventListener("pointercancel", onUp);
-    });
-    grip.addEventListener("dblclick", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      pushUndo();
-      b.widths = [];
-      markDirty();
-      rerender();
-    });
-  });
-  table.querySelectorAll(".grid-row-grip").forEach((grip) => {
-    const r = Number(grip.dataset.grow);
-    let drag = null;
-    const trOf = () => table.querySelectorAll("tbody tr")[r];
-    const onMove = (ev) => {
-      if (!drag) return;
-      const dy = (ev.clientY - drag.y) / zoomK();
-      const h = Math.max(24, Math.min(500, Math.round(drag.startH + dy)));
-      if (!Array.isArray(b.heights)) b.heights = [];
-      b.heights[r] = h;
-      const tr = trOf();
-      if (tr) tr.style.height = `${h}px`;
-    };
-    const onUp = () => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.removeEventListener("pointercancel", onUp);
-      if (drag) {
-        grip.classList.remove("is-drag");
-        drag = null;
-        markDirty();
-      }
-    };
-    grip.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      pushUndo();
-      const tr = trOf();
-      if (!tr) return;
-      if (!Array.isArray(b.heights)) b.heights = [];
-      const curH = b.heights[r] || Math.round(tr.getBoundingClientRect().height);
-      b.heights[r] = curH;
-      drag = { y: e.clientY, startH: curH };
-      grip.classList.add("is-drag");
-      document.addEventListener("pointermove", onMove);
-      document.addEventListener("pointerup", onUp);
-      document.addEventListener("pointercancel", onUp);
-    });
-    grip.addEventListener("dblclick", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      pushUndo();
-      if (Array.isArray(b.heights)) b.heights[r] = 0;
-      markDirty();
-      rerender();
-    });
-  });
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  }, true);
 
   /* --- 输入：同步回数据 --- */
   table.addEventListener("input", (e) => {
