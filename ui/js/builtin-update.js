@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.56",
-  notes: "v1.3.56：修复未进编辑态首次拖选文字被整块拖动拦截（选中文字后字号/格式按钮没反应的根因），移动文字块改用 Alt+拖或左侧⠿；在线表格（插入表格选择行列）支持拖首行右边缘调列宽、拖首列底边缘调行高，双击或「重置尺寸」恢复自动，宽高随笔记保存。",
+  version: "1.3.57",
+  notes: "v1.3.57：在线表格改为拖任意单元格边框调列宽/行高（蓝色参考线、悬停光标、双击边框恢复、重置尺寸）；默认输入文字 14px 宋体（含旧文字块一次性迁移）；字号调整成功不再弹提示；继续保留首次拖选文字修复。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.56/inknote-1.3.56.exe",
-      size: 17085440,
-      sha256: "a83e80cb14c442f19d5479e2f963826e44d8e60751300385e8c30ba71601a5d3",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.57/inknote-1.3.57.exe",
+      size: 17089536,
+      sha256: "9a3fd7855d3d35dfb406c616398e32914ca062a738fa372c5935248aee55f326",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.56/inknote-1.3.56.apk",
-      size: 27193252,
-      sha256: "13c959f41d24913984198c3a44222e10344ad049b879ad6a07e9b35a85d41483",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.57/inknote-1.3.57.apk",
+      size: 27194788,
+      sha256: "082ae6b75611e6aae433e4aea3b1b14ddd21af16d766415ce8f9ece54c01d1ea",
     }
   },
 };
