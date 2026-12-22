@@ -608,6 +608,39 @@ def main():
             and packs.get("chips", 0) >= 2 and packs.get("importBtn") and packs.get("codeBtn") and packs.get("codeInBtn") and packs.get("exportBtn")
             and packs.get("sum") == [1, 1] and packs.get("cleanedVar") != "#123456", packs))
 
+        # 19. editable grid table: column width / row height drag handles
+        grid = json.loads(c.ev("""(async function(){
+          const G = await import('./js/grid.js');
+          const host = document.createElement('div'); host.style.cssText='position:fixed;left:10px;top:10px;width:600px;z-index:99999;background:#fff';
+          document.body.appendChild(host);
+          const b = {id:'gtest', type:'grid', rows:[['名称','数量','备注'],['甲','1','x'],['乙','2','y']], cols:3, headerRow:true, widths:[], heights:[]};
+          G.renderGridBlock(b, host);
+          const table = host.querySelector('.b-grid');
+          const o = {cols: table.querySelectorAll('colgroup col').length, colGrips: table.querySelectorAll('.grid-col-grip').length,
+            rowGrips: table.querySelectorAll('.grid-row-grip').length, resetBtn: !!host.querySelector('[data-g="reset-size"]')};
+          const cg = table.querySelector('.grid-col-grip[data-gcol="0"]');
+          cg.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:200, pointerId:1}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:260, pointerId:1}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:260, pointerId:1}));
+          o.widths = (b.widths || []).slice();
+          o.col0Style = table.querySelectorAll('colgroup col')[0].style.width;
+          o.tableW = table.style.width;
+          const rg = table.querySelector('.grid-row-grip[data-grow="0"]');
+          rg.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientY:100, pointerId:2}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientY:140, pointerId:2}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientY:140, pointerId:2}));
+          o.heights = (b.heights || []).slice();
+          o.tr0Height = table.querySelector('tbody tr').style.height;
+          host.remove();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("editable grid: drag column width & row height + reset size",
+            grid.get("cols") == 3 and grid.get("colGrips") == 3 and grid.get("rowGrips") == 3 and grid.get("resetBtn")
+            and isinstance(grid.get("widths"), list) and len(grid.get("widths", [])) == 3
+            and grid["widths"][0] == grid["widths"][1] + 60 and grid["widths"][2] == grid["widths"][1]
+            and grid.get("col0Style") == f"{grid['widths'][0]}px" and grid.get("tableW") == f"{sum(grid['widths'])}px"
+            and isinstance(grid.get("heights"), list) and grid["heights"][0] >= 60 and grid.get("tr0Height") == f"{grid['heights'][0]}px", grid))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

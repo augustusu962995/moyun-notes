@@ -1,7 +1,7 @@
 /* 在线表格块：直接在页面上输入、增删行列、粘贴 Excel 数据
    与 table.js 的区别：table.js 是本地 Excel 文件的只读预览，这里是可编辑的空表 */
 
-import { markDirty, pushUndo } from "./store.js";
+import { S, markDirty, pushUndo } from "./store.js";
 import { esc, icon, toast } from "./util.js";
 
 const MAX_ROWS = 300;
@@ -23,7 +23,10 @@ export function normalizeGrid(b) {
   for (const r of b.rows) while (r.length < b.cols) r.push("");
   for (const r of b.rows) r.length = b.cols;
   b.headerRow = b.headerRow !== false;
-  b.widths ||= [];
+  if (!Array.isArray(b.widths)) b.widths = [];
+  if (!Array.isArray(b.heights)) b.heights = [];
+  b.widths = b.widths.slice(0, b.cols).map((w) => Math.max(0, Math.round(Number(w) || 0)));
+  b.heights = b.heights.slice(0, b.rows.length).map((h) => Math.max(0, Math.round(Number(h) || 0)));
   b.pad ||= "m";
 }
 
@@ -31,6 +34,7 @@ export function gridInsertRow(b, at = b.rows.length) {
   if (b.rows.length >= MAX_ROWS) return toast(`最多 ${MAX_ROWS} 行`, "err");
   const i = Math.max(0, Math.min(at, b.rows.length));
   b.rows.splice(i, 0, Array.from({ length: b.cols }, () => ""));
+  if (b.heights.length) b.heights.splice(Math.min(i, b.heights.length), 0, 0);
   markDirty();
   return i;
 }
@@ -48,6 +52,7 @@ export function gridInsertCol(b, at = b.cols) {
 export function gridDeleteRow(b, at) {
   if (b.rows.length <= 1) return toast("至少要留一行", "err");
   b.rows.splice(at, 1);
+  if (b.heights.length) b.heights.splice(at, 1);
   markDirty();
 }
 
@@ -83,30 +88,37 @@ export function renderGridBlock(b, host) {
   const colW = (c) => b.widths[c] || 0;
   const hasWidths = b.widths.some((x) => x > 0);
 
+  // 始终输出 colgroup：调整列宽时可由 JS 直接改 <col> 宽度，无需重建表格
   const head = Array.from({ length: b.cols }, (_, c) => {
     const w = colW(c);
     return `<col${w ? ` style="width:${w}px"` : ""}>`;
   }).join("");
 
+  const heights = b.heights || [];
   const body = b.rows
     .map((row, r) => {
       const cells = row
         .map((v, c) => {
           const cls = b.headerRow && r === 0 ? "hdr" : "";
-          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(v)}</td>`;
+          // 首行右侧 → 列宽拖柄；首列底部 → 行高拖柄（拖边框即可调整）
+          const colGrip = r === 0 ? `<span class="grid-col-grip" contenteditable="false" data-gcol="${c}" title="左右拖动调整列宽，双击恢复自动列宽"></span>` : "";
+          const rowGrip = c === 0 ? `<span class="grid-row-grip" contenteditable="false" data-grow="${r}" title="上下拖动调整行高，双击恢复自动行高"></span>` : "";
+          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(v)}${colGrip}${rowGrip}</td>`;
         })
         .join("");
-      return `<tr>${cells}</tr>`;
+      const h = heights[r] || 0;
+      return `<tr${h ? ` style="height:${h}px"` : ""}>${cells}</tr>`;
     })
     .join("");
 
   // 默认等分列宽（像 OneNote 那样，长文本换行而不是把表格撑宽）；
   // 列数多时给表格一个最小宽度，超出块宽就横向滚动。
   const minW = Math.min(b.cols * 92, 2400);
+  const sumW = hasWidths ? b.widths.reduce((a, w) => a + (w || 0), 0) : 0;
 
   host.innerHTML = `
     <div class="grid-wrap">
-      <table class="b-grid ${hasWidths ? "fixed-cols" : ""} ${b.pad === "s" ? "pad-s" : ""}" style="min-width:${minW}px">${hasWidths ? `<colgroup>${head}</colgroup>` : ""}<tbody>${body}</tbody></table>
+      <table class="b-grid ${hasWidths ? "fixed-cols" : ""} ${b.pad === "s" ? "pad-s" : ""}" style="${hasWidths && sumW ? `width:${sumW}px;min-width:0` : `min-width:${minW}px`}"><colgroup>${head}</colgroup><tbody>${body}</tbody></table>
     </div>
     <div class="grid-bar">
       <button class="grid-btn" data-g="add-row" title="在末尾新增一行">${icon("plus")}<span>行</span></button>
@@ -114,6 +126,7 @@ export function renderGridBlock(b, host) {
       <button class="grid-btn" data-g="del-row" title="删除最后一行">−<span>行</span></button>
       <button class="grid-btn" data-g="del-col" title="删除最后一列">−<span>列</span></button>
       <span class="grow"></span>
+      <button class="grid-btn" data-g="reset-size" title="清除自定义列宽与行高，恢复自动等分">重置尺寸</button>
       <button class="grid-btn ${b.headerRow ? "is-on" : ""}" data-g="header" title="首行加粗并加底色">首行标题</button>
       <button class="grid-btn ${b.pad === "s" ? "is-on" : ""}" data-g="pad" title="切换紧凑 / 宽松行距">紧凑</button>
     </div>`;
@@ -142,6 +155,114 @@ export function renderGridBlock(b, host) {
     const td = document.activeElement?.closest?.("td[data-r]");
     return td && table.contains(td) ? { r: +td.dataset.r, c: +td.dataset.c } : null;
   };
+
+  /* --- 调整列宽 / 行高：拖动首行右边缘 / 首列底边缘（斜线小点） --- */
+  const zoomK = () => (Number(S.zoom) > 0.1 ? Number(S.zoom) : 1);
+  const ensureColWidths = () => {
+    if (!Array.isArray(b.widths)) b.widths = [];
+    if (b.widths.length === b.cols && b.widths.every((w) => w > 0)) return;
+    const firstRow = table.querySelector("tbody tr");
+    const tds = firstRow ? [...firstRow.children] : [];
+    b.widths = Array.from({ length: b.cols }, (_, i) =>
+      Math.max(32, Math.round(b.widths[i] || tds[i]?.getBoundingClientRect().width || 110)));
+  };
+  table.querySelectorAll(".grid-col-grip").forEach((grip) => {
+    const c = Number(grip.dataset.gcol);
+    let drag = null;
+    const onMove = (ev) => {
+      if (!drag) return;
+      const dx = (ev.clientX - drag.x) / zoomK();
+      const w = Math.max(40, Math.min(900, Math.round(drag.startW + dx)));
+      b.widths[c] = w;
+      const cols = table.querySelectorAll("colgroup col");
+      if (cols[c]) cols[c].style.width = `${w}px`;
+      const total = b.widths.reduce((a, v) => a + (v || 0), 0);
+      if (total) table.style.width = `${total}px`;
+    };
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      if (drag) {
+        grip.classList.remove("is-drag");
+        drag = null;
+        markDirty();
+      }
+    };
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pushUndo();
+      ensureColWidths();
+      const cols = table.querySelectorAll("colgroup col");
+      b.widths.forEach((w, i) => { if (cols[i]) cols[i].style.width = `${w}px`; });
+      table.classList.add("fixed-cols");
+      table.style.width = `${b.widths.reduce((a, v) => a + (v || 0), 0)}px`;
+      table.style.minWidth = "0";
+      drag = { x: e.clientX, startW: b.widths[c] || 110 };
+      grip.classList.add("is-drag");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onUp);
+    });
+    grip.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pushUndo();
+      b.widths = [];
+      markDirty();
+      rerender();
+    });
+  });
+  table.querySelectorAll(".grid-row-grip").forEach((grip) => {
+    const r = Number(grip.dataset.grow);
+    let drag = null;
+    const trOf = () => table.querySelectorAll("tbody tr")[r];
+    const onMove = (ev) => {
+      if (!drag) return;
+      const dy = (ev.clientY - drag.y) / zoomK();
+      const h = Math.max(24, Math.min(500, Math.round(drag.startH + dy)));
+      if (!Array.isArray(b.heights)) b.heights = [];
+      b.heights[r] = h;
+      const tr = trOf();
+      if (tr) tr.style.height = `${h}px`;
+    };
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      if (drag) {
+        grip.classList.remove("is-drag");
+        drag = null;
+        markDirty();
+      }
+    };
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pushUndo();
+      const tr = trOf();
+      if (!tr) return;
+      if (!Array.isArray(b.heights)) b.heights = [];
+      const curH = b.heights[r] || Math.round(tr.getBoundingClientRect().height);
+      b.heights[r] = curH;
+      drag = { y: e.clientY, startH: curH };
+      grip.classList.add("is-drag");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onUp);
+    });
+    grip.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pushUndo();
+      if (Array.isArray(b.heights)) b.heights[r] = 0;
+      markDirty();
+      rerender();
+    });
+  });
 
   /* --- 输入：同步回数据 --- */
   table.addEventListener("input", (e) => {
@@ -285,6 +406,13 @@ export function renderGridBlock(b, host) {
       }
       if (act === "pad") {
         b.pad = b.pad === "s" ? "m" : "s";
+        markDirty();
+        rerender();
+      }
+      if (act === "reset-size") {
+        pushUndo();
+        b.widths = [];
+        b.heights = [];
         markDirty();
         rerender();
       }

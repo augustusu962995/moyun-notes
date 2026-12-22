@@ -1117,13 +1117,12 @@ export function bindCanvas() {
     const b = findBlock(el.dataset.id);
     if (!b) return;
     const editing = e.target.closest("[contenteditable='true']");
-    // 文字块：正在编辑的块保留 Alt+拖（不抢文字选区）；
-    // 没在编辑的块直接按住就能拖，单击才进入编辑。
-    // 用 activeElement 判断，比 S.editingBlock（靠 focus 事件）更即时可靠。
-    const inEdit = !!editing && (document.activeElement === editing || S.editingBlock === b.id);
-    if (inEdit && !e.altKey) return;
+    // 文字输入区：按下去就交给浏览器——首次按住拖动也能直接选字（之前未进入编辑态时
+    // 第一次拖选会被这里拦成「拖动整块」，表现为选不中文字、格式按钮没反应）。
+    // 移动文字块：按住 Alt 拖动，或抓住块左侧的 ⠿ 拖动点。
+    if (editing && !e.altKey) return;
     if (editing) {
-      e.preventDefault(); // 阻止浏览器默认聚焦/选区，拖动与单击由这里控制
+      e.preventDefault(); // Alt+拖：阻止浏览器默认聚焦/选区，由这里拖动整块
       try { getSelection()?.removeAllRanges(); } catch {}
     }
     // 按下即选中；真正开始移动后才露出四角缩放点，避免单击也弹出手柄
