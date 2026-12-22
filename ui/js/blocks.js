@@ -265,7 +265,7 @@ function renderBlock(b) {
 
 export function decorate(html) {
   const d = document.createElement("div");
-  d.innerHTML = html || "";
+  d.innerHTML = rf.sanitizeHtml(html || "");
   const walk = (node) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
@@ -402,7 +402,7 @@ const scheduleTextSync = debounce(() => {
 
 function normalizeHtml(html) {
   const d = document.createElement("div");
-  d.innerHTML = html.replace(/\u200b/g, "");
+  d.innerHTML = rf.sanitizeHtml(String(html || "").replace(/\u200b/g, ""));
   // 链接 span 还原成 [[名称]]，标签 span 还原成 #标签
   d.querySelectorAll(".pg-link").forEach((s) => s.replaceWith(document.createTextNode(`[[${s.dataset.page}]]`)));
   d.querySelectorAll(".tag").forEach((s) => s.replaceWith(document.createTextNode(s.textContent)));

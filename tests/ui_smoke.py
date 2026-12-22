@@ -656,6 +656,68 @@ def main():
             and grid.get("afterReset", {}).get("widths") == [] and grid["afterReset"].get("heights") == []
             and grid["afterReset"].get("col0") == "" and grid["afterReset"].get("tr") == "", grid))
 
+
+        # 20. repeated A+ / A- on a multi-line selection: update spans in place, never nest (v1.3.58)
+        step_case = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const ed = document.querySelector('.b-text[contenteditable]'); ed.focus();
+          ed.style.width = '';
+          ed.closest('.block').style.width = '160px';
+          ed.innerHTML = '支付宝 <div>简历 4块左右一</div>';
+          ed.dispatchEvent(new Event('input', {bubbles:true}));
+          const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), ns = []; let n; while (n = w.nextNode()) ns.push(n);
+          const a = ns.find(x => x.data.indexOf('支付') >= 0), b = ns.find(x => x.data.indexOf('简历') >= 0);
+          const r = document.createRange(); r.setStart(a, 0); r.setEnd(b, b.data.length);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,220));
+          const row = document.querySelector('#fmt-row');
+          const sel = row.querySelector('select[data-f="size"]');
+          const up = row.querySelector('.fmt-btn[data-c="__sizeUp"]');
+          const dn = row.querySelector('.fmt-btn[data-c="__sizeDown"]');
+          const px = () => { const sel2 = getSelection(); const node = sel2.anchorNode; const el = node.nodeType === 1 ? node : node.parentElement; return Math.round(parseFloat(getComputedStyle(el).fontSize) * 10) / 10; };
+          const o = {startVal: sel.value, startPx: px(), upSeq: [], dnSeq: [], spanCounts: [], htmlLens: [], barVals: []};
+          for (let i = 0; i < 6; i++) { up.click(); await new Promise(r=>setTimeout(r,70)); o.upSeq.push(px()); o.spanCounts.push(ed.querySelectorAll('span').length); o.htmlLens.push(ed.innerHTML.length); o.barVals.push(sel.value); }
+          o.htmlUp = ed.innerHTML;
+          for (let i = 0; i < 6; i++) { dn.click(); await new Promise(r=>setTimeout(r,70)); o.dnSeq.push(px()); o.spanCounts.push(ed.querySelectorAll('span').length); o.htmlLens.push(ed.innerHTML.length); o.barVals.push(sel.value); }
+          o.endPx = px();
+          o.invalidNest = !!ed.querySelector('span div, span p, span li, span h1, span h2, span h3');
+          o.selKept = String(getSelection()).replace(/\\s+/g, '') === '支付宝简历4块左右一';
+          o.blockW = Math.round(ed.closest('.block').getBoundingClientRect().width);
+          o.htmlDown = ed.innerHTML;
+          return JSON.stringify(o);
+        })()""", True))
+        up_ok = all(b > a for a, b in zip([step_case.get("startPx")] + step_case.get("upSeq", [])[:-1], step_case.get("upSeq", [])))
+        dn_ok = all(b < a for a, b in zip(step_case.get("dnSeq", []), step_case.get("dnSeq", [])[1:])) and step_case.get("endPx", 99) < step_case.get("upSeq", [999])[-1] if step_case.get("dnSeq") else False
+        checks.append(("font A+/A- repeat: in-place update, no span nesting, steps strictly monotonic",
+            up_ok and dn_ok and step_case.get("startVal") == str(int(step_case.get("startPx", 0)))
+            and step_case.get("spanCounts") and max(step_case["spanCounts"]) <= 4 and len(set(step_case["spanCounts"])) == 1
+            and step_case.get("htmlLens") and max(step_case["htmlLens"]) - min(step_case["htmlLens"]) < 120
+            and all(str(int(float(v))) == v for v in step_case.get("barVals", []))
+            and not step_case.get("invalidNest") and step_case.get("selKept"), step_case))
+
+        # 21. legacy 49-nested-span html is repaired automatically and keeps effective 12px
+        messy = "<span style=\"font-size: 16px;\"><span style=\"font-size: 18px;\"><span style=\"font-size: 20px;\"><span style=\"font-size: 24px;\"><span style=\"font-size: 28px;\"><span style=\"font-size: 24px;\"><span style=\"font-size: 20px;\"><span style=\"font-size: 18px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"></span></span></span></span></span><span style=\"font-size: 10px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span><span style=\"font-size: 10px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 18px;\"><span style=\"font-size: 20px;\"><span style=\"font-size: 24px;\"><span style=\"font-size: 28px;\"><span style=\"font-size: 24px;\"><span style=\"font-size: 20px;\"><span style=\"font-size: 18px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 10px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 16px;\"><span style=\"font-size: 14px;\"><span style=\"font-size: 12px;\">\u652f\u4ed8\u5b9d <div>\u7b80\u5386 4\u5757\u5de6\u53f3\u4e00</div></span></span></span></span></span><div>\u4e2a</div></span><div></div></span><div></div></span></span></span></span></span></span></span></span></span></span></span></span></span><div></div><div></div></span></span></span></span><div><br></div>"
+        sane = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const clean = B.decorate(%s);
+          const host = document.createElement('div');
+          host.style.cssText = 'position:fixed;left:-9999px;top:0;font-family:SimSun;font-size:14px';
+          host.innerHTML = clean; document.body.appendChild(host);
+          const spans = [...host.querySelectorAll('span')];
+          const bad = spans.some(s => s.querySelector('div,p,li,table'));
+          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT), firsts = [];
+          let n; while ((n = walker.nextNode())) { if (n.data.indexOf('支付') >= 0) firsts.push(getComputedStyle(n.parentElement).fontSize); if (n.data.indexOf('简历') >= 0) firsts.push(getComputedStyle(n.parentElement).fontSize); }
+          const o = {html: clean, spans: spans.length, bad: bad, px: firsts, text: host.textContent.replace(/\\s+/g, '')};
+          host.remove();
+          return JSON.stringify(o);
+        })()""" % json.dumps(messy), True))
+        checks.append(("legacy 49-span html sanitized: no span>div, effective 12px preserved",
+            sane.get("spans", 99) <= 8 and not sane.get("bad") and sane.get("px") == ["12px", "12px"]
+            and sane.get("text") == "支付宝简历4块左右一个", {k: v for k, v in sane.items() if k != "html"}))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

@@ -8,7 +8,7 @@ import * as rf from "./richfmt.js";
 import { pushUndo } from "./store.js";
 
 const FONTS = ["-apple-system", "PingFang SC", "微软雅黑", "宋体", "黑体", "楷体", "仿宋", "幼圆", "Arial", "Times New Roman", "Georgia", "Consolas"];
-const SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
+const SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
 const INK = ["#1c1c1e", "#0a84ff", "#ff3b30", "#ff9500", "#30d158", "#007aff", "#5e5ce6", "#8e8e93"];
 const HI = ["#fff3a3", "#ffd9a8", "#ffc9c9", "#b8f0cf", "#c3e6ff", "#e0d8ff", "#f8d4e8", "transparent"];
 const SYMBOLS = ["℃","±","×","÷","≈","≠","≤","≥","√","∑","π","①","②","③","④","⑤","→","←","↑","↓","★","☆","✓","✗","·","•","—","…","『』","【】","㎡","§","¶","‰","②","③"];
@@ -416,8 +416,11 @@ function bindBar(box) {
   });
 }
 
-/* 当前选区的实际字号（px）：优先看计算样式，块默认字号/继承字号都能读到 */
+/* 当前选区的实际字号（px）：直接问格式引擎（按选区内第一个文本节点的计算样式，
+   不会在选区起点落在元素边界时读到外层旧字号），无选区时退回光标所在节点 */
 function currentFontPx() {
+  const viaEngine = rf.currentPx();
+  if (viaEngine != null) return viaEngine;
   const sel = getSelection();
   let el = null;
   if (sel && sel.rangeCount && sel.anchorNode) {

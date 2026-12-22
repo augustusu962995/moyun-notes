@@ -3,6 +3,7 @@
 import * as api from "./api.js";
 import { uid, debounce, fmtTime } from "./util.js";
 import { applyCustomTheme } from "./theme.js";
+import { sanitizeHtml } from "./richfmt.js";
 
 export const S = {
   db: null,
@@ -191,6 +192,18 @@ function migrate(db) {
       }
     }
     db.prefs.textDefaultV2 = true;
+  }
+  // v1.3.58 一次性清洗旧格式引擎留下的超深嵌套 span / span 包 div（非法嵌套会把块挤成窄条、字号越点越不生效）
+  if (!db.prefs.richCleanV1) {
+    for (const p of Object.values(db.pages || {})) {
+      for (const b of p?.blocks || []) {
+        if (!b || (b.type !== "text" && b.type !== "combo") || typeof b.html !== "string") continue;
+        if (!/<span|<font/i.test(b.html)) continue;
+        const fixed = sanitizeHtml(b.html);
+        if (fixed !== b.html) b.html = fixed;
+      }
+    }
+    db.prefs.richCleanV1 = true;
   }
   for (const nb of db.notebooks) {
     nb.sections ||= [];

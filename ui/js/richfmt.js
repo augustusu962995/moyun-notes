@@ -1,15 +1,31 @@
 /* 纯 DOM 富文本格式引擎
    ------------------------------------------------------------------
-   不使用 document.execCommand：
-   - Android WebView 上 execCommand("styleWithCSS") + 中文 fontName /
-     formatBlock 是 native 崩溃高发点（表现为「闪退」）；
-   - 部分 WebView 对 execCommand 静默失败（表现为「功能不可用」）。
-   所有格式统一通过 Selection / Range + span / 语义标签实现，跨端一致。
+   不使用 document.execCommand：Android WebView 上与 styleWithCSS + 中文
+   fontName / formatBlock 组合会原生崩溃；部分 WebView 静默失败。
 
    选区用「文本偏移快照」保存：即使编辑器 blur 后 DOM 被 decorate() 重建，
-   也能按字符偏移重建 Range，不再产生指向孤儿节点的失效选区。  */
+   也能按字符偏移重建 Range，不再产生指向孤儿节点的失效选区。
+
+   v1.3.58 重写内联样式引擎：
+   - 旧实现每次字号/颜色/加粗都在选区外再包一层 <span>，点 N 次就嵌 N 层，
+     还会把 <div> 整行包进 <span>（非法嵌套）→ 块被挤成窄条、字号越点越不生效。
+   - 新实现按「文本节点」设置样式：能就地更新已覆盖的属性 span 就更新，
+     否则只在文本节点外包一层；同时清掉内部会覆盖该属性的子样式，
+     相邻同样式 span 自动合并，空 span 自动清除。重复点击不再增长 DOM。 */
 
 let snap = null;
+
+const INLINE_RE = /^(SPAN|FONT|B|STRONG|I|EM|U|S|STRIKE|SUB|SUP|MARK|A|CODE|SMALL|BIG)$/;
+const BLOCK_RE = /^(DIV|P|H[1-6]|LI|UL|OL|BLOCKQUOTE|PRE|TABLE|TBODY|THEAD|TFOOT|TR|TD|TH|FIGURE|FIGCAPTION|SECTION|ARTICLE|HR|DL|DT|DD)$/;
+const isInlineTag = (n) => n && n.nodeType === 1 && INLINE_RE.test(n.tagName);
+const isBlockTag = (n) => n && n.nodeType === 1 && BLOCK_RE.test(n.tagName);
+/** CSSStyleDeclaration 的 setProperty/getPropertyValue 只认 kebab-case（font-size），
+ *  传驼峰（fontSize）会静默失败 → 统一在这里转换 */
+const cssProp = (p) => (/[A-Z]/.test(String(p)) ? String(p).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase()) : String(p));
+const isPreservedSpan = (el) => {
+  const cls = el.getAttribute("class") || "";
+  return /(^|\s)(pg-link|tag)(\s|$)/.test(cls) || el.hasAttribute("data-page");
+};
 
 function editorOf(node) {
   const el = node && (node.nodeType === 1 ? node : node.parentElement);
@@ -81,69 +97,385 @@ function selectRange(r) {
   sel.addRange(r);
 }
 
-function wrap(makeEl, keepSelection = true) {
-  const r = liveRange();
-  if (!r || r.collapsed) return false;
-  try {
-    const frag = r.extractContents();
-    const el = makeEl();
-    el.appendChild(frag);
-    r.insertNode(el);
-    if (keepSelection) {
-      const nr = document.createRange();
-      nr.selectNodeContents(el);
-      selectRange(nr);
-      snap.range = nr.cloneRange();
-      const off = offsets(snap.editor, nr);
-      snap.start = off.start; snap.end = off.end;
-    }
-    return true;
-  } catch { return false; }
+/** 改完 DOM 后按字符偏移恢复选区并刷新快照 */
+function restoreByOffsets(ed, start, end) {
+  let r = fromOffsets(ed, start, end);
+  if (!r) {
+    try { r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); } catch { r = null; }
+  }
+  if (!r) return;
+  try { selectRange(r); } catch {}
+  const off = offsets(ed, r);
+  snap = { editor: ed, range: r.cloneRange(), start: off.start, end: off.end };
 }
 
-function findStyleAncestor(prop, values) {
-  const r = liveRange();
-  if (!r) return null;
-  let n = r.startContainer;
-  n = n.nodeType === 1 ? n : n.parentElement;
-  while (n && snap && n !== snap.editor) {
-    if (n.style && values.indexOf(n.style[prop]) >= 0) return n;
-    n = n.parentElement;
+/* ============================ 旧数据清洗 ============================ */
+
+function unwrapEl(el) {
+  const p = el.parentNode;
+  if (!p) return;
+  while (el.firstChild) p.insertBefore(el.firstChild, el);
+  p.removeChild(el);
+}
+
+function styleKey(el) {
+  const s = el.style;
+  const arr = [];
+  for (let i = 0; i < s.length; i++) arr.push(`${s[i]}:${s.getPropertyValue(s[i])}`);
+  return arr.sort().join(";");
+}
+
+/** 把「内含块级元素」的内联元素拆开：<span>a<div>b</div>c</span> → <span>a</span><div><span>b</span></div><span>c</span> */
+function splitInlineAtBlocks(el) {
+  const parent = el.parentNode;
+  if (!parent) return;
+  const frag = document.createDocumentFragment();
+  const bareSpan = el.tagName === "SPAN" && !el.attributes.length;
+  let run = null;
+  const flush = () => {
+    if (!run) return;
+    if (bareSpan) frag.appendChild(run);
+    else { const shell = el.cloneNode(false); shell.appendChild(run); frag.appendChild(shell); }
+    run = null;
+  };
+  for (const child of [...el.childNodes]) {
+    if (child.nodeType === 1 && BLOCK_RE.test(child.tagName)) {
+      flush();
+      if (bareSpan) { frag.appendChild(child); continue; }
+      const shell = el.cloneNode(false);
+      while (child.firstChild) shell.appendChild(child.firstChild);
+      child.appendChild(shell);
+      frag.appendChild(child);
+    } else {
+      if (!run) run = document.createDocumentFragment();
+      run.appendChild(child);
+    }
+  }
+  flush();
+  parent.replaceChild(frag, el);
+}
+
+function simplifyNode(node, isRoot) {
+  for (const c of [...node.childNodes]) if (c.nodeType === 1) simplifyNode(c, false);
+  if (isRoot) return;
+  const tag = node.tagName;
+  if (tag !== "SPAN" && tag !== "FONT") return;
+  if (isPreservedSpan(node)) return;
+  const hasStyle = !!(node.getAttribute("style") || "").trim();
+  const hasAttr = [...node.attributes].some((a) => a.name !== "style");
+  const hasMedia = !!node.querySelector("img,br,table,svg");
+  if (!node.textContent.trim() && !hasMedia) { node.remove(); return; }
+  if (!hasStyle && !hasAttr) { unwrapEl(node); return; }
+  // 只有一层内联子元素、没有其它内容：把外层样式并入子元素（子元素自身值优先），去掉多余壳
+  const meaningful = [...node.childNodes].filter((k) => k.nodeType === 1 || (k.nodeType === 3 && k.data.length));
+  if (meaningful.length === 1 && meaningful[0].nodeType === 1 && isInlineTag(meaningful[0])) {
+    const child = meaningful[0];
+    if (!isPreservedSpan(child) && child.tagName !== "A") {
+      if (hasStyle) {
+        for (let i = 0; i < node.style.length; i++) {
+          const prop = node.style[i];
+          if (!child.style.getPropertyValue(prop)) {
+            child.style.setProperty(prop, node.style.getPropertyValue(prop), node.style.getPropertyPriority(prop));
+          }
+        }
+      }
+      node.parentNode.replaceChild(child, node);
+    }
+  }
+}
+
+function mergeAdjacentSpans(node, dropEmptyDiv = false) {
+  for (const c of [...node.childNodes]) if (c.nodeType === 1) mergeAdjacentSpans(c, dropEmptyDiv);
+  let prev = null;
+  for (const c of [...node.childNodes]) {
+    if (c.nodeType === 3) {
+      if (!c.data.length) { c.remove(); continue; }
+      prev = null;
+      continue;
+    }
+    if (c.nodeType !== 1) { prev = null; continue; }
+    if (c.tagName === "SPAN" && prev && prev.tagName === "SPAN" && !isPreservedSpan(c) && !isPreservedSpan(prev)
+      && prev.attributes.length === 1 && c.attributes.length === 1
+      && prev.getAttribute("style") != null && c.getAttribute("style") != null
+      && styleKey(prev) === styleKey(c)) {
+      while (c.firstChild) prev.appendChild(c.firstChild);
+      c.remove();
+      continue;
+    }
+    // 空的无属性 div（旧版包裹产生的垃圾行）直接清掉；<div><br></div> 是真空行，保留
+    if (dropEmptyDiv && c.tagName === "DIV" && !c.attributes.length && !c.childNodes.length && c !== node.lastChild) { c.remove(); continue; }
+    prev = c;
+  }
+}
+
+/** 清洗文字块 HTML：修复非法嵌套、折叠超深 span 链、合并同样式 span、清空壳
+ *  旧版本点几十次字号留下的 49 层嵌套 → 渲染/编辑前自动还原成单层 span。 */
+export function sanitizeHtml(html) {
+  if (!html) return "";
+  const root = document.createElement("div");
+  root.innerHTML = String(html);
+  const findBad = () => [...root.querySelectorAll("span,font,b,strong,i,em,u,s,strike,sub,sup,mark,a,code")]
+    .find((el) => el.querySelector("div,p,h1,h2,h3,h4,h5,h6,li,ul,ol,blockquote,pre,table,figure"));
+  for (let guard = 0; guard < 16; guard++) {
+    const bad = findBad();
+    if (!bad) break;
+    splitInlineAtBlocks(bad);
+  }
+  simplifyNode(root, true);
+  mergeAdjacentSpans(root, true);
+  for (let guard = 0; guard < 16; guard++) {
+    const bad = findBad();
+    if (!bad) break;
+    splitInlineAtBlocks(bad);
+    simplifyNode(root, true);
+    mergeAdjacentSpans(root, true);
+  }
+  return root.innerHTML;
+}
+
+/* ============================ 内联样式引擎 ============================ */
+
+/** 文本节点在 range 内被覆盖的局部区间 [s, e)；不在范围内返回 null */
+function coverOf(n, range) {
+  const len = n.data.length;
+  let a, b;
+  try { a = range.comparePoint(n, 0); b = range.comparePoint(n, len); } catch { return null; }
+  if (a === 1 || b === -1) return null;
+  const s = range.startContainer === n ? range.startOffset : 0;
+  const e = range.endContainer === n ? range.endOffset : len;
+  if (e <= s) return null;
+  return { s: Math.max(0, Math.min(s, len)), e: Math.max(0, Math.min(e, len)) };
+}
+
+/** 把范围内所有文本节点在选区边界切开，返回完全落在选区内的文本节点列表 */
+function coveredTextNodes(editor, range) {
+  const out = [];
+  const w = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = w.nextNode())) {
+    if (!n.data.length) continue;
+    const c = coverOf(n, range);
+    if (!c) continue;
+    let tn = n;
+    if (c.e < tn.data.length) tn.splitText(c.e);
+    if (c.s > 0) tn = tn.splitText(c.s);
+    out.push(tn);
+  }
+  return out;
+}
+
+/** range 内第一个文本节点（用于读当前字号/状态，避免起点落在元素边界读到外层旧值） */
+function firstTextInRange(range) {
+  if (!range) return null;
+  const root = range.commonAncestorContainer;
+  if (root.nodeType === 3) return root.data.length ? root : null;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = w.nextNode())) {
+    if (!n.data.length) continue;
+    if (coverOf(n, range)) return n;
   }
   return null;
 }
 
-/* ---------------- 对外命令 ---------------- */
+function inlineAncestors(node, editor) {
+  const arr = [];
+  let n = node.nodeType === 1 ? node : node.parentElement;
+  while (n && n !== editor && isInlineTag(n)) {
+    arr.push(n);
+    n = n.parentElement;
+  }
+  return arr;
+}
+
+function allCovered(el, coveredSet) {
+  let any = false;
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = w.nextNode())) {
+    if (!n.data.length) continue;
+    any = true;
+    if (!coveredSet.has(n)) return false;
+  }
+  return any;
+}
+
+function unwrapMatching(root, re) {
+  [...root.querySelectorAll("b,strong,i,em,u,s,strike")].forEach((el) => {
+    if (re.test(el.tagName) && !isPreservedSpan(el)) unwrapEl(el);
+  });
+}
+
+/** 清除 root 内部会覆盖 prop 的样式/语义标签（值改为显式值后，内部旧值必须让位） */
+function stripPropFrom(root, prop, value) {
+  root.querySelectorAll("[style]").forEach((el) => {
+    if (el.style.getPropertyValue(cssProp(prop))) el.style.removeProperty(cssProp(prop));
+  });
+  if (prop === "fontWeight") {
+    const v = String(value).toLowerCase();
+    if (v === "normal" || v === "400") unwrapMatching(root, /^(B|STRONG)$/);
+  } else if (prop === "fontStyle") {
+    if (String(value).toLowerCase() === "normal") unwrapMatching(root, /^(I|EM)$/);
+  } else if (prop === "textDecorationLine" || prop === "textDecoration") {
+    if (/none/i.test(String(value))) unwrapMatching(root, /^(U|S|STRIKE)$/);
+  }
+}
+
+/** 「回到默认」的值：套用后若该 span 只剩这些属性，直接移除属性（不留空壳 span） */
+const NEUTRAL = {
+  fontWeight: ["normal", "400"],
+  fontStyle: ["normal"],
+  textDecorationLine: ["none"],
+};
+function isNeutralVal(prop, value) {
+  const list = NEUTRAL[prop];
+  return !!list && list.includes(String(value).toLowerCase());
+}
+
+function applyPropToNode(tn, prop, value, ed, coveredSet) {
+  // 1. 找最近的、已内联定义该属性的 span；若它的全部文字都在选区内 → 就地改值（不嵌套）
+  let target = null;
+  for (const el of inlineAncestors(tn, ed)) {
+    if (el.style && el.style.getPropertyValue(cssProp(prop))) { target = el; break; }
+  }
+  if (target && allCovered(target, coveredSet)) {
+    if (isNeutralVal(prop, value)) target.style.removeProperty(cssProp(prop));
+    else target.style.setProperty(cssProp(prop), value);
+    stripPropFrom(target, prop, value);
+    return;
+  }
+  // 2. 原本没有任何该属性、要设的又是「默认值」→ 无需包一层
+  if (!target && isNeutralVal(prop, value)) return;
+  // 3. 否则只在该文本节点外包一层（不跨越 <div> 等块级行）
+  const sp = document.createElement("span");
+  sp.style.setProperty(cssProp(prop), value);
+  tn.parentNode.insertBefore(sp, tn);
+  sp.appendChild(tn);
+}
+
+/** 清理空 span、无属性 span、合并相邻同样式 span（让重复点击不残留垃圾节点） */
+function cleanupInline(ed) {
+  let guard = 0;
+  while (guard++ < 3) {
+    const spans = [...ed.querySelectorAll("span")];
+    let changed = false;
+    for (const sp of spans) {
+      if (!sp.isConnected || isPreservedSpan(sp)) continue;
+      const hasStyle = !!(sp.getAttribute("style") || "").trim();
+      const hasAttr = [...sp.attributes].some((a) => a.name !== "style");
+      const hasMedia = !!sp.querySelector("img,br,table,svg");
+      if (!sp.textContent.trim() && !hasMedia) { sp.remove(); changed = true; continue; }
+      if (!hasStyle && !hasAttr) { unwrapEl(sp); changed = true; }
+    }
+    if (!changed) break;
+  }
+  mergeAdjacentSpans(ed);
+}
+
+/** 给当前选区套一组内联样式（唯一入口：字号 / 颜色 / 加粗 / 字体…） */
+export function inline(styleObj) {
+  const r = liveRange();
+  if (!r || !snap) return false;
+  const ed = snap.editor;
+  if (!ed || !ed.isConnected || r.collapsed) return false;
+  const props = Object.keys(styleObj || {}).filter((k) => styleObj[k] != null && styleObj[k] !== "");
+  if (!props.length) return false;
+  try {
+    const off = offsets(ed, r);
+    const nodes = coveredTextNodes(ed, r);
+    if (!nodes.length) return false;
+    const coveredSet = new Set(nodes);
+    for (const prop of props) {
+      const value = String(styleObj[prop]);
+      for (const tn of nodes) {
+        if (!tn.isConnected) continue;
+        applyPropToNode(tn, prop, value, ed, coveredSet);
+      }
+      cleanupInline(ed);
+    }
+    restoreByOffsets(ed, off.start, off.end);
+    return true;
+  } catch (e) {
+    try { console.warn("inline skipped:", e?.message || e); } catch {}
+    return false;
+  }
+}
+
+function queryAncestorChain(prop, values) {
+  const r = liveRange();
+  if (!r || !snap) return false;
+  const ed = snap.editor;
+  const tn = firstTextInRange(r);
+  let n = tn ? tn.parentElement : (r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement);
+  while (n && n !== ed) {
+    if (isBlockTag(n)) break;
+    const v = n.style ? n.style.getPropertyValue(cssProp(prop)) : "";
+    if (v) {
+      if (prop === "fontWeight") return v === "bold" || parseInt(v, 10) >= 600;
+      if (prop === "fontStyle") return /italic|oblique/i.test(v);
+      return values && values.length ? values.some((x) => v.toLowerCase().includes(String(x).toLowerCase())) : true;
+    }
+    if (prop === "fontWeight" && /^(B|STRONG|H[1-6])$/.test(n.tagName)) return true;
+    if (prop === "fontStyle" && /^(I|EM)$/.test(n.tagName)) return true;
+    if (prop === "textDecorationLine" && values) {
+      if (values.includes("underline") && n.tagName === "U") return true;
+      if (values.includes("line-through") && /^(S|STRIKE)$/.test(n.tagName)) return true;
+    }
+    n = n.parentElement;
+  }
+  return false;
+}
+
+export function query(prop, values) {
+  try { return queryAncestorChain(prop, values); } catch { return false; }
+}
 
 export function toggle(prop, onVal, offVal, values) {
-  const isOn = !!findStyleAncestor(prop, values && values.length ? values : [onVal]);
-  return wrap(() => {
-    const s = document.createElement("span");
-    s.style[prop] = isOn ? offVal : onVal;
-    return s;
-  });
+  const isOn = query(prop, values && values.length ? values : [onVal]);
+  return inline({ [prop]: isOn ? offVal : onVal });
 }
 
-export function inline(styleObj) {
-  return wrap(() => {
-    const s = document.createElement("span");
-    for (const k in styleObj) s.style[k] = styleObj[k];
-    return s;
-  });
+/** 当前选区的实际字号（px）：取选区内第一个文本节点的计算样式 */
+export function currentPx() {
+  const r = liveRange();
+  if (!r) return null;
+  const tn = firstTextInRange(r);
+  let el = tn ? tn.parentElement : (r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement);
+  if (el && !el.isConnected) el = snap && snap.editor;
+  if (!el) return null;
+  try {
+    const px = parseFloat(getComputedStyle(el).fontSize || "");
+    return Number.isFinite(px) ? Math.round(px * 10) / 10 : null;
+  } catch { return null; }
 }
 
+/* ---------------- 命令实现 ---------------- */
+
+function wrapTag(tag) {
+  const r = liveRange();
+  if (!r || r.collapsed || !snap) return false;
+  const ed = snap.editor;
+  const off = offsets(ed, r);
+  try {
+    const frag = r.extractContents();
+    const el = document.createElement(tag);
+    el.appendChild(frag);
+    r.insertNode(el);
+    restoreByOffsets(ed, off.start, off.end);
+    return true;
+  } catch { return false; }
+}
+
+/** 更换段落标签（正文 / 标题）：只改选区所在的第一个块级行 */
 export function block(tag) {
   const r = liveRange();
   if (!r || !snap || !snap.editor) return false;
   const ed = snap.editor;
   let n = r.startContainer;
   n = n.nodeType === 1 ? n : n.parentElement;
-  // 起点就是编辑器本身（手机上点格式条导致选区塌缩时常见）：
-  // 取编辑器内第一个块级子元素；没有就整块包一层，绝不能让下面的循环越过编辑器。
   if (!n || n === ed || !ed.contains(n)) {
     const first = [...ed.children].find((c) => c.tagName && !/^(BR|IMG|INPUT)$/i.test(c.tagName));
     if (!first) {
-      // 空内容：建一个目标标签放进编辑器，而不是替换 html/body（那会让 WebView 崩溃闪退）
       try {
         const h = document.createElement(String(tag).toLowerCase().replace(/[^a-z0-9]/g, "") || "div");
         while (ed.firstChild) ed.appendChild(ed.firstChild);
@@ -154,7 +486,6 @@ export function block(tag) {
     n = first;
   }
   let el = n;
-  // 只往上走到「编辑器的直接子元素」为止；越过编辑器就放弃，绝不碰 body/html。
   while (el && el !== ed && el.parentElement && el.parentElement !== ed && ed.contains(el.parentElement)) el = el.parentElement;
   if (!el || el === ed || el === document.body || el === document.documentElement || !el.tagName) return false;
   const t = String(tag).toLowerCase();
@@ -174,7 +505,8 @@ export function block(tag) {
 
 export function list(ordered) {
   const r = liveRange();
-  if (!r || r.collapsed) return false;
+  if (!r || r.collapsed || !snap) return false;
+  const ed = snap.editor;
   try {
     const frag = r.extractContents();
     const ul = document.createElement(ordered ? "ol" : "ul");
@@ -182,22 +514,67 @@ export function list(ordered) {
     li.appendChild(frag);
     ul.appendChild(li);
     r.insertNode(ul);
+    const nr = document.createRange();
+    nr.selectNodeContents(li);
+    selectRange(nr);
+    const o = offsets(ed, nr);
+    snap = { editor: ed, range: nr.cloneRange(), start: o.start, end: o.end };
     return true;
   } catch { return false; }
 }
 
+/** 段落对齐：按块级行设置（含 ul/ol 的 li）；顶层裸文字自动包成 div，不跨行乱套 */
+function applyAlign(ed, r, value) {
+  const kids = [...ed.childNodes];
+  for (let i = 0; i < kids.length; i++) {
+    const c = kids[i];
+    if (c.parentNode !== ed) continue; // 已被前面包进新 div 的节点
+    if (c.nodeType === 3 && !c.data.trim()) continue;
+    if (c.nodeType !== 1 && c.nodeType !== 3) continue;
+    let hit = false;
+    try { hit = r.intersectsNode(c); } catch { hit = false; }
+    if (!hit) continue;
+    if (c.nodeType === 1 && isBlockTag(c)) {
+      if (/^(UL|OL)$/.test(c.tagName)) [...c.children].forEach((li) => { li.style.textAlign = value; });
+      else c.style.textAlign = value;
+      continue;
+    }
+    // 顶层裸文字/内联节点：把连续的一段包成 div 后对齐
+    let j = i;
+    const run = [];
+    while (j < kids.length) {
+      const k = kids[j];
+      if (k.parentNode !== ed) { j++; continue; }
+      if (k.nodeType === 1 && isBlockTag(k)) break;
+      if (k.nodeType === 3 && !k.data.trim()) { j++; continue; }
+      run.push(k);
+      j++;
+    }
+    if (!run.length) continue;
+    const div = document.createElement("div");
+    div.style.textAlign = value;
+    ed.insertBefore(div, run[0]);
+    run.forEach((k) => div.appendChild(k));
+    i = j - 1;
+  }
+}
+
 export function align(value) {
-  return wrap(() => {
-    const s = document.createElement("span");
-    s.style.display = "block";
-    s.style.textAlign = value;
-    return s;
-  });
+  const r = liveRange();
+  if (!r || !snap || !snap.editor) return false;
+  const ed = snap.editor;
+  try {
+    const off = offsets(ed, r);
+    applyAlign(ed, r, value);
+    restoreByOffsets(ed, off.start, off.end);
+    return true;
+  } catch { return false; }
 }
 
 export function insert(text) {
   const r = liveRange();
-  if (!r) return false;
+  if (!r || !snap) return false;
+  const ed = snap.editor;
   try {
     r.deleteContents();
     const tn = document.createTextNode(text);
@@ -205,17 +582,18 @@ export function insert(text) {
     const nr = document.createRange();
     nr.setStartAfter(tn); nr.collapse(true);
     selectRange(nr);
-    snap.range = nr.cloneRange();
-    snap.start = snap.end = nr.toString().length;
+    const o = offsets(ed, nr);
+    snap = { editor: ed, range: nr.cloneRange(), start: o.start, end: o.end };
     return true;
   } catch { return false; }
 }
 
 export function clearFormat() {
   const r = liveRange();
-  if (!r || r.collapsed) return false;
+  if (!r || r.collapsed || !snap) return false;
   try {
     const ed = snap.editor;
+    const orig = offsets(ed, r);
     // 选区若完整覆盖了某个带样式的祖先元素（例如整段文字被 <span style="color:red"> 包着），
     // 必须把范围扩到整个元素；否则只会清掉抽出来的副本，原祖先的样式仍留在文档里。
     const isInline = (el) =>
@@ -240,7 +618,6 @@ export function clearFormat() {
         if (cover) break;
       }
       if (!cover) break;
-      // 连同这个带样式的祖先元素本身一起选进来，清理时才真正移除样式
       r.setStartBefore(cover);
       r.setEndAfter(cover);
       const nr = offsets(ed, r);
@@ -273,7 +650,7 @@ export function clearFormat() {
       const wrap = document.createElement("span");
       wrap.style.fontWeight = "normal";
       wrap.style.fontStyle = "normal";
-      wrap.style.textDecoration = "none";
+      wrap.style.textDecorationLine = "none";
       wrap.style.color = cs.color;
       wrap.style.fontSize = cs.fontSize;
       wrap.style.fontFamily = cs.fontFamily;
@@ -283,64 +660,51 @@ export function clearFormat() {
     } else {
       r.insertNode(out);
     }
+    cleanupInline(ed);
+    restoreByOffsets(ed, orig.start, orig.end);
     return true;
   } catch { return false; }
 }
 
-export function indent(delta) {
-  return inline({ marginLeft: delta > 0 ? "2em" : "0" });
-}
-export function lineHeight(v) { return inline({ lineHeight: v }); }
+export function indent(delta) { return inline({ marginLeft: delta > 0 ? "2em" : "0" }); }
+export function lineHeight(v) { return inline({ lineHeight: String(v) }); }
 
 export function fontFamily(f) {
   const safe = String(f).replace(/["'<>;]/g, "");
   return inline({ fontFamily: `'${safe}',sans-serif` });
 }
-export function fontSize(px) { return inline({ fontSize: `${px}px` }); }
+export function fontSize(px) {
+  const v = typeof px === "number" ? px : parseFloat(px);
+  if (!Number.isFinite(v)) return false;
+  return inline({ fontSize: `${Math.max(6, Math.min(200, v))}px` });
+}
 export function color(c) { return inline({ color: c }); }
 export function highlight(c) { return inline({ backgroundColor: c }); }
-export function sup() { return wrap(() => document.createElement("sup")); }
-export function sub() { return wrap(() => document.createElement("sub")); }
+export function sup() { return wrapTag("sup"); }
+export function sub() { return wrapTag("sub"); }
 
 /* ---- Word 工具栏补齐：纯 DOM 实现（不碰 execCommand，Android WebView 安全） ---- */
 
-/** 当前选区的字号（px）；粗糙但足够做 +/- 步进 */
-function currentFontSize() {
-  const r = liveRange();
-  if (!r) return 16;
-  let n = r.startContainer;
-  n = n.nodeType === 1 ? n : n.parentElement;
-  const anchorEl = n;
-  while (n && snap && n !== snap.editor) {
-    const fs = n.style && n.style.fontSize;
-    if (fs) { const m = /^([\d.]+)px$/.exec(fs); if (m) return parseFloat(m[1]); }
-    n = n.parentElement;
-  }
-  // 没有显式行内字号时读计算样式（块级字号/默认字号），否则 14px 的正文会按 16 跳档
-  const host = (anchorEl && anchorEl.nodeType === 1 ? anchorEl : null) || (snap && snap.editor);
-  if (host && host.isConnected) {
-    try {
-      const px = parseFloat(getComputedStyle(host).fontSize || "");
-      if (Number.isFinite(px) && px > 0) return Math.round(px * 10) / 10;
-    } catch {}
-  }
-  return 16;
-}
+const FONT_STEPS = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 72, 80, 96];
 
-/** 增大/减小字号：按常用档位步进，避免浮点漂移 */
+/** 增大/减小字号：按固定档位步进，下限 8px、上限 96px（不会无限缩小/嵌套） */
 export function fontStep(delta) {
-  const cur = currentFontSize();
-  const steps = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
-  let next = cur;
-  if (delta > 0) next = steps.find((s) => s > cur + 0.5) || cur * 1.2;
-  else next = [...steps].reverse().find((s) => s < cur - 0.5) || cur / 1.2;
-  return fontSize(Math.round(next));
+  let cur = currentPx();
+  if (cur == null) {
+    const ed = snap && snap.editor;
+    cur = ed && ed.isConnected ? parseFloat(getComputedStyle(ed).fontSize) || 14 : 14;
+  }
+  let next;
+  if (delta > 0) next = FONT_STEPS.find((s) => s > cur + 0.5) || FONT_STEPS[FONT_STEPS.length - 1];
+  else next = [...FONT_STEPS].reverse().find((s) => s < cur - 0.5) || FONT_STEPS[0];
+  return inline({ fontSize: `${next}px` });
 }
 
 /** 更改大小写：在保持 DOM 结构的前提下改选中文本的字面 */
 export function changeCase(mode) {
   const r = liveRange();
-  if (!r || r.collapsed) return false;
+  if (!r || r.collapsed || !snap) return false;
+  const ed = snap.editor;
   try {
     const text = r.toString();
     let out = text;
@@ -349,19 +713,23 @@ export function changeCase(mode) {
     else if (mode === "title") out = text.replace(/\b\w/g, (c) => c.toUpperCase());
     else if (mode === "capitalize") out = text.charAt(0).toUpperCase() + text.slice(1);
     if (out === text) return false;
+    const off = offsets(ed, r);
     r.deleteContents();
-    r.insertNode(document.createTextNode(out));
+    const tn = document.createTextNode(out);
+    r.insertNode(tn);
+    restoreByOffsets(ed, off.start, off.start + out.length);
     return true;
   } catch { return false; }
 }
 
-/** 两端对齐 / 分散对齐（align 已支持 left/center/right，这里扩展） */
+/** 两端对齐 / 分散对齐 */
 export function justify(value) { return align(value); }
 
 /** 多级列表：嵌套一层的项目符号（用缩进 + 圆点字符模拟，纯 DOM） */
 export function multilevelList() {
   const r = liveRange();
-  if (!r || r.collapsed) return false;
+  if (!r || r.collapsed || !snap) return false;
+  const ed = snap.editor;
   try {
     const frag = r.extractContents();
     const ul = document.createElement("ul");
@@ -371,6 +739,11 @@ export function multilevelList() {
     li.appendChild(frag);
     ul.appendChild(li);
     r.insertNode(ul);
+    const nr = document.createRange();
+    nr.selectNodeContents(li);
+    selectRange(nr);
+    const o = offsets(ed, nr);
+    snap = { editor: ed, range: nr.cloneRange(), start: o.start, end: o.end };
     return true;
   } catch { return false; }
 }
@@ -409,6 +782,7 @@ export function sortLines() {
         frag.appendChild(document.createTextNode(ln));
       });
       r.insertNode(frag);
+      selectRange(r);
       return true;
     }
     // 选区/光标只落在一行里：对当前整块的多行排序（光标停在块里也能用）
@@ -421,6 +795,9 @@ export function sortLines() {
       if (i) ed.appendChild(document.createElement("br"));
       ed.appendChild(document.createTextNode(ln));
     });
+    const nr = document.createRange();
+    nr.selectNodeContents(ed); nr.collapse(false);
+    selectRange(nr);
     return true;
   } catch { return false; }
 }
@@ -434,7 +811,7 @@ export function toggleParaMarks() {
   return true;
 }
 
-/** 底纹（段落背景色）——与 hiliteColor 的区别是作用于整段 span 块 */
+/** 底纹（段落背景色）——与 hiliteColor 的区别是作用于整段 */
 export function shading(color) { return inline({ backgroundColor: color }); }
 
 /** 边框（给选中内容加框线） */
@@ -444,17 +821,15 @@ let brushStyle = null;
 /** 格式刷：先取样式，再套到新选区（纯 DOM，避免 execCommand） */
 export function formatBrush() {
   const r = liveRange();
-  if (!r) return false;
+  if (!r || !snap) return false;
   if (brushStyle) {
-    // 第二次点击：把保存的样式套到当前选区
     const s = brushStyle; brushStyle = null;
     return inline(s);
   }
-  // 第一次点击：读取选中内容首个带样式的元素
   let n = r.startContainer;
   n = n.nodeType === 1 ? n : n.parentElement;
   const picked = {};
-  while (n && snap && n !== snap.editor) {
+  while (n && n !== snap.editor) {
     if (n.style) {
       for (const p of ["fontWeight", "fontStyle", "fontSize", "color", "backgroundColor", "textDecorationLine", "fontFamily"]) {
         if (n.style[p] && !picked[p]) picked[p] = n.style[p];
@@ -468,8 +843,6 @@ export function formatBrush() {
   return true;
 }
 export function brushArmed() { return !!brushStyle; }
-
-export function query(prop, values) { return !!findStyleAncestor(prop, values); }
 
 /** 统一命令入口：name 对齐原 execCommand 名称，便于逐处替换 */
 export function apply(name, val) {
@@ -500,6 +873,7 @@ export function apply(name, val) {
     case "__caseLower": return changeCase("lower");
     case "__caseUpper": return changeCase("upper");
     case "__caseTitle": return changeCase("title");
+    case "__caseCapitalize": return changeCase("capitalize");
     case "justifyFull": return justify("justify");
     case "__distribute": return justify("justify");
     case "__multilevel": return multilevelList();
@@ -530,8 +904,7 @@ export function applyBlock(name, val, editorOverride) {
   } catch { return false; }
 }
 
-/** 光标模式插入（不要求选中文字）：在光标处插入；光标不在编辑器内则插到块尾。
- *  之前日期 / 符号按钮只在有选区时可用，光标停在块里点了没反应。 */
+/** 光标模式插入（不要求选中文字）：在光标处插入；光标不在编辑器内则插到块尾。 */
 export function insertAtCaret(editor, text) {
   try {
     const ed = editor && editor.isConnected ? editor : null;
@@ -555,7 +928,8 @@ export function insertAtCaret(editor, text) {
     nr.collapse(true);
     sel.removeAllRanges();
     sel.addRange(nr);
-    snap = { editor: ed, range: nr.cloneRange(), ...offsets(ed, nr) };
+    const o = offsets(ed, nr);
+    snap = { editor: ed, range: nr.cloneRange(), start: o.start, end: o.end };
     return true;
   } catch { return false; }
 }
