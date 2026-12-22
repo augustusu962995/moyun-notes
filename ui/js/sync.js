@@ -137,6 +137,12 @@ async function applyPull(rev, hash, text) {
   const raw = await api.loadDb();
   const db = JSON.parse(raw);
   const sc = JSON.parse(savedCfg);
+  // 主题包 / 模板包是本机导入的设置：云端还没有时用本机这份兜底，避免拉取后刚导入的主题/模板丢失
+  const localPacks = {
+    themeLibrary: S.db?.prefs?.themeLibrary?.length ? JSON.parse(JSON.stringify(S.db.prefs.themeLibrary)) : null,
+    customThemeId: S.db?.prefs?.customThemeId || "",
+    customTemplates: S.db?.prefs?.customTemplates?.length ? JSON.parse(JSON.stringify(S.db.prefs.customTemplates)) : null,
+  };
   sc.rev = rev;
   // 记下云端当前内容指纹作为下次上传的乐观锁基线。
   // 合并后的本地内容可能与云端不同，但基线必须对齐「云端当前是什么」，
@@ -145,6 +151,13 @@ async function applyPull(rev, hash, text) {
   db.prefs ||= {};
   db.prefs.sync = sc;
   if (savedAi) db.prefs.ai = JSON.parse(savedAi);
+  if (!Array.isArray(db.prefs.themeLibrary) || !db.prefs.themeLibrary.length) {
+    if (localPacks.themeLibrary) db.prefs.themeLibrary = localPacks.themeLibrary;
+  }
+  if (!db.prefs.customThemeId && localPacks.customThemeId) db.prefs.customThemeId = localPacks.customThemeId;
+  if (!Array.isArray(db.prefs.customTemplates) || !db.prefs.customTemplates.length) {
+    if (localPacks.customTemplates) db.prefs.customTemplates = localPacks.customTemplates;
+  }
   await api.saveDb(JSON.stringify(db));
   toast(text, "ok");
   // 拉取已完成首次核对，开放上传门闩并持久化，供 reload 后把合并结果推上云

@@ -547,9 +547,70 @@ def main():
             and fs.get("upPx") is not None and fs.get("downPx") is not None and fs.get("downPx", 0) < fs.get("upPx", 0)
             and str(fs.get("upPx")) == str(fs.get("upVal")) and str(fs.get("downPx")) == str(fs.get("downVal")), fs))
 
+        # 18. theme / template packs: parse, sanitize, apply, share code, settings UI, cleanup
+        packs = json.loads(c.ev("""(async function(){
+          const P = await import('./js/packs.js');
+          const S = await import('./js/store.js');
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          const o = {};
+          const tpack = {format:'inknote-theme', version:1, name:'测试主题', author:'测试', light:{primary:'#123456', surface:'#f0f4ff'}, dark:{primary:'#abcdef'}};
+          const sum = P.applyPack(P.parsePackText(JSON.stringify(tpack)));
+          S.applyTheme('light');
+          o.lightVar = getComputedStyle(document.documentElement).getPropertyValue('--md-primary').trim();
+          S.applyTheme('dark');
+          o.darkVar = getComputedStyle(document.documentElement).getPropertyValue('--md-primary').trim();
+          const code = P.encodeShareCode(tpack);
+          o.codePrefix = code.startsWith('INKNOTE-PACK1:');
+          let back = null, badRejected = false;
+          try { back = P.parsePackText(code); } catch (e) { o.codeErr = String(e.message); }
+          o.backTheme = back && back.themes && back.themes[0] && back.themes[0].name;
+          try { P.parsePackText(JSON.stringify({format:'inknote-theme', name:'bad', light:{primary:'url(javascript:1)'}})); } catch (e) { badRejected = e.message.indexOf('颜色') >= 0; }
+          o.badRejected = badRejected;
+          const tp = {format:'inknote-tplpack', version:1, name:'测试模板包', templates:[{format:'inknote-template', id:'t1', name:'测试模板', blocks:[
+            {type:'text', w:640, html:'<b onclick="x()">标题</b><script>alert(1)</script><a href="javascript:alert(1)">坏链</a><a href="https://example.com">好链</a><span style="color:#ff0000;position:fixed">红字</span>'},
+            {type:'todo', items:[{text:'待办一', done:false}, {text:'待办二', done:true}]},
+            {type:'table', sheets:[{name:'S', cols:2, rows:[['名称','值'],['甲','1']]}]},
+            {type:'code', lang:'js', code:'const x = 1;'},
+            {type:'image', asset:'a.png'}
+          ]}]};
+          const sum2 = P.applyPack(P.parsePackText(JSON.stringify(tp)));
+          const tpl = S.S.db.prefs.customTemplates.find(x => x.id === 't1');
+          o.tplBlocks = tpl ? tpl.blocks.map(b => b.type) : [];
+          o.tplHtml = tpl && tpl.blocks[0] ? tpl.blocks[0].html : '';
+          o.tplSanitized = !/onclick|script|javascript:/i.test(o.tplHtml) && o.tplHtml.indexOf('https://example.com') >= 0 && (o.tplHtml.indexOf('#ff0000') >= 0 || o.tplHtml.indexOf('rgb(255, 0, 0)') >= 0) && !/position/.test(o.tplHtml);
+          o.instantiated = tpl ? P.instantiateTemplate(tpl).every(b => !!b.id) && P.instantiateTemplate(tpl).length === 4 : false;
+          const fakePage = {id:'x', title:'测试页', blocks:[{type:'text', w:600, html:'<b>hello</b>'}, {type:'image', asset:'a'}, {type:'todo', items:[{text:'a', done:false}]}]};
+          const tdata = P.pageToTemplateData('页面转模板', fakePage);
+          o.pageTplName = tdata.name; o.pageTplBlocks = tdata.blocks.length;
+          S.applyTheme('light');
+          const st = await import('./js/settings.js'); st.openSettings();
+          await new Promise(r => setTimeout(r, 120));
+          document.querySelector('.set-tab[data-tab="appearance"]')?.click();
+          await new Promise(r => setTimeout(r, 160));
+          o.chips = document.querySelectorAll('.theme-chip').length;
+          o.importBtn = !!document.querySelector('[data-theme-import]');
+          o.codeBtn = !!document.querySelector('[data-theme-code]');
+          o.codeInBtn = !!document.querySelector('[data-theme-code-in]');
+          o.exportBtn = !!document.querySelector('[data-theme-export]');
+          u.closeModal();
+          S.S.db.prefs.themeLibrary = []; S.S.db.prefs.customThemeId = ''; S.S.db.prefs.customTemplates = [];
+          S.applyTheme('light');
+          o.cleanedVar = getComputedStyle(document.documentElement).getPropertyValue('--md-primary').trim();
+          o.sum = [sum.themeCount, sum2.templateCount];
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("theme / template packs: validate + apply + share code + sanitize + settings UI",
+            packs.get("lightVar") == "#123456" and packs.get("darkVar") == "#abcdef"
+            and packs.get("codePrefix") and packs.get("backTheme") == "测试主题" and packs.get("badRejected")
+            and packs.get("tplBlocks") == ["text", "todo", "table", "code"] and packs.get("tplSanitized")
+            and packs.get("instantiated") and packs.get("pageTplName") == "页面转模板" and packs.get("pageTplBlocks") == 2
+            and packs.get("chips", 0) >= 2 and packs.get("importBtn") and packs.get("codeBtn") and packs.get("codeInBtn") and packs.get("exportBtn")
+            and packs.get("sum") == [1, 1] and packs.get("cleanedVar") != "#123456", packs))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
-            print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:260])
+            print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
         print(json.dumps({"ok": not failed, "checks": len(checks), "failed": failed}, ensure_ascii=False))
         return 0 if not failed else 1
     finally:

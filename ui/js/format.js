@@ -65,35 +65,49 @@ const NEED_SELECTION = new Set(["superscript", "subscript", "__brush"]);
 
 function cmd(name, val) {
   markFmtBusy();
+  const isSize = name === "__sizeUp" || name === "__sizeDown" || name === "__size";
   // Android WebView 上任何格式异常都必须吞掉：冒泡到原生层会直接闪退。
   try {
     // 格式走纯 DOM 引擎，不进浏览器原生 undo 栈——必须自己压一帧快照，
     // 否则编辑态 Ctrl+Z 交给浏览器时撤不回颜色/字号/粗体（用户反馈）。
-    pushUndo();
     const sel = getSelection();
     const ed = activeEditor();
+    if (isSize && !ed) {
+      toast("请先点进一个文字块（让光标在文字里），再调整字号", "err");
+      return false;
+    }
     const hasSel = !!(sel.rangeCount && !sel.isCollapsed && ed);
+    pushUndo();
+    let ok = true;
     if (hasSel) {
       rf.capture();
-      rf.apply(name, val);
+      ok = rf.apply(name, val);
     } else if (name === "insertText") {
       // 日期 / 符号：光标模式直接插到光标处（不要求先选中文字）
       rf.insertAtCaret(ed, String(val ?? ""));
     } else if (NEED_SELECTION.has(name)) {
       // 上下标 / 排序 / 格式刷 必须作用于一段文字：没选中时明确提示，不能点了没反应
       toast("请先选中一段文字再点这个按钮", "err");
-      return;
+      return false;
     } else {
       // 光标停在块里未选中文字：把这条格式套到当前整块（和 OneNote 一致），
       // 不再只对少数几个命令生效、其它按钮点了没反应。
-      rf.applyBlock(name, val, ed);
+      ok = rf.applyBlock(name, val, ed);
+    }
+    if (isSize && ok === false) {
+      // 空文字块 / 选区异常：不再静默失败，明确告诉用户怎么让它生效
+      toast("没有可调整的文字：先输入文字或选中一段文字，再调字号", "err");
+      return false;
     }
     syncDirty();
     // 标记"刚做过格式操作"：紧随其后的 Ctrl+Z 交给应用级 undo 撤这一帧。
     // 纯打字不设标记，仍走浏览器原生逐字撤回。
     window.__fmtUndoArmed = Date.now();
+    return true;
   } catch (e) {
+    if (isSize) { try { toast("字号调整失败，请重试", "err"); } catch {} }
     try { console.warn("fmt skipped:", name, e?.message || e); } catch {}
+    return false;
   }
 }
 
@@ -204,6 +218,15 @@ function closeColorPop() {
 }
 
 document.addEventListener("keydown", (e) => {
+  // Ctrl+] / Ctrl+[：放大一号 / 缩小一号（Word 习惯），只在文字块编辑 / 有选区时生效
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "]" || e.key === "[")) {
+    if (editing() || textSelected()) {
+      e.preventDefault();
+      e.stopPropagation();
+      cmd(e.key === "]" ? "__sizeUp" : "__sizeDown");
+    }
+    return;
+  }
   if (e.key === "Escape" && morePop) { e.stopPropagation(); closeMorePop(); }
 }, true);
 
@@ -226,12 +249,12 @@ const TPL = `
       <option value="h2">标题 2</option>
       <option value="h3">标题 3</option>
     </select>
-    <button class="fmt-btn fmt-step" data-c="__sizeDown" title="缩小一号（字号 −1 档）">A−</button>
+    <button class="fmt-btn fmt-step" data-c="__sizeDown" title="缩小一号（Ctrl+[）">A−</button>
     <select class="fmt-sel fmt-size-sel" data-f="size" title="字号大小（px）">
       <option value="">字号</option>
       ${SIZES.map((s) => `<option value="${s}">${s} px</option>`).join("")}
     </select>
-    <button class="fmt-btn fmt-step" data-c="__sizeUp" title="放大一号（字号 +1 档）">A+</button>
+    <button class="fmt-btn fmt-step" data-c="__sizeUp" title="放大一号（Ctrl+]）">A+</button>
     <i class="fmt-sep"></i>
     ${[["bold","bold","加粗 (Ctrl+B)"],["italic","italic","斜体 (Ctrl+I)"],["underline","underline","下划线 (Ctrl+U)"]]
       .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
@@ -265,8 +288,8 @@ const MORE_TPL = `
             ${SIZES.map((s) => `<option value="${s}">${s} px</option>`).join("")}
           </select>
         </label>
-        ${chip("__sizeUp", "A↑", "放大一号", "放大一号（字号 +1 档）")}
-        ${chip("__sizeDown", "A↓", "缩小一号", "缩小一号（字号 −1 档）")}
+        ${chip("__sizeUp", "A↑", "放大一号", "放大一号（字号 +1 档，Ctrl+]）")}
+        ${chip("__sizeDown", "A↓", "缩小一号", "缩小一号（字号 −1 档，Ctrl+[）")}
         ${iconChip("strikeThrough", "strike", "删除线", "删除线")}
         ${chip("superscript", "x²", "上标", "上标")}
         ${chip("subscript", "x₂", "下标", "下标")}
@@ -346,6 +369,7 @@ function bindBar(box) {
         return;
       }
       closeColorPop();
+      let ok = true;
       if (c === "hilite" || c === "ink") { openColorPop(c, btn); return; }
       if (c === "__copy") {
         const sel = String(getSelection() || "");
@@ -363,9 +387,13 @@ function bindBar(box) {
         const d = new Date(), pad = (n) => String(n).padStart(2, "0");
         cmd("insertText", `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`);
       } else if (c === "symbol") { openSymbolPop(btn); return; }
-      else cmd(c);
+      else ok = cmd(c);
       markBtns(box);
       syncSize(box);
+      if (ok && (c === "__sizeUp" || c === "__sizeDown")) {
+        const px = currentFontPx();
+        if (px != null) toast(`字号 ${px} px`, "ok");
+      }
     };
   });
 
@@ -376,13 +404,19 @@ function bindBar(box) {
     sel.onpointerdown = captureSel;
     sel.onchange = () => {
       const v = sel.value;
+      let ok = true;
       if (v) {
-        if (sel.dataset.f === "font") cmd("fontName", v);
-        else if (sel.dataset.f === "size") cmd("__size", Number(v));
-        else if (sel.dataset.f === "block") cmd("formatBlock", v);
-        else if (sel.dataset.f === "lh") cmd("__lh", v);
+        if (sel.dataset.f === "font") ok = cmd("fontName", v);
+        else if (sel.dataset.f === "size") ok = cmd("__size", Number(v));
+        else if (sel.dataset.f === "block") ok = cmd("formatBlock", v);
+        else if (sel.dataset.f === "lh") ok = cmd("__lh", v);
       }
-      if (sel.dataset.f === "size") { syncSize(box); return; }
+      if (sel.dataset.f === "size") {
+        syncSize(box);
+        const px = currentFontPx();
+        if (ok && px != null && Number(v) === px) toast(`字号 ${px} px`, "ok");
+        return;
+      }
       sel.selectedIndex = 0;
     };
   });
@@ -426,8 +460,17 @@ function build() {
   if (row) return;
   row = $("#fmt-row");
   const m = $("#m-fmt");
-  if (row) { row.innerHTML = TPL; bindBar(row); }
-  if (m) { m.innerHTML = TPL; bindBar(m); }
+  if (row) { row.innerHTML = TPL; bindBar(row); bindOffHint(row); }
+  if (m) { m.innerHTML = TPL; bindBar(m); bindOffHint(m); }
+}
+
+/* 灰掉的格式条：点击时给出明确提示，而不是「点了没反应」 */
+function bindOffHint(bar) {
+  if (!bar || bar.dataset.hintBound) return;
+  bar.dataset.hintBound = "1";
+  bar.addEventListener("click", () => {
+    if (bar.classList.contains("is-off")) toast("先点进一个文字块（或选中一段文字），再用格式按钮", "err");
+  });
 }
 
 function markBtns(box) {

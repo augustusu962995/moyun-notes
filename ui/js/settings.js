@@ -8,6 +8,11 @@ import { tr, getLang, setLang } from "./i18n.js";
 import { renderAll } from "./ui.js";
 import * as B from "./blocks.js";
 import { openAiMedia } from "./ai-media.js";
+import { activeCustomTheme } from "./theme.js";
+import {
+  exportThemePackFile, importPackFromFile, showImportCodeModal, showThemeShareCode,
+  setActiveCustomTheme, removeActiveCustomTheme,
+} from "./packs.js";
 
 let currentTab = "appearance";
 
@@ -184,9 +189,15 @@ function tabHtml(tab) {
   if (tab === "appearance") {
     const mode = S.db.prefs.theme || "light";
     const glass = S.db.prefs.glass !== false;
+    const lib = Array.isArray(S.db.prefs.themeLibrary) ? S.db.prefs.themeLibrary : [];
+    const curTheme = activeCustomTheme(S.db.prefs);
     const card = (v, label, sub) => `<button class="set-choice ${mode === v ? "is-on" : ""}" data-theme="${v}">
         <span class="set-choice-ico">${v === "light" ? "☀" : v === "dark" ? "☾" : "◐"}</span>
         <span class="set-choice-txt"><b>${tr(label)}</b><small>${tr(sub)}</small></span>
+      </button>`;
+    const themeChip = (id, name, c1, c2, c3, desc) => `<button class="theme-chip ${(curTheme?.id || "") === id ? "is-on" : ""}" data-ctheme="${esc(id)}" title="${esc(desc || "")}">
+        <i class="theme-chip-dots" style="--c1:${esc(c1 || "#0f6cbd")};--c2:${esc(c2 || "#4cdade")};--c3:${esc(c3 || "#f3f3f3")}"></i>
+        <span>${esc(name)}</span>
       </button>`;
     return `<h3 class="set-h">${tr("外观")}</h3>
       <p class="set-desc">${tr("选择你喜欢的阅读方式")}</p>
@@ -194,6 +205,21 @@ function tabHtml(tab) {
         ${card("light", "浅色", "明亮清爽，白天阅读")}
         ${card("dark", "深色", "柔和护眼，夜间使用")}
         ${card("auto", "自动（跟随系统）", "随系统深浅自动切换")}
+      </div>
+      <div class="set-divider"></div>
+      <h3 class="set-h">主题包 <span class="set-h-sub">自定义配色</span></h3>
+      <p class="set-desc">导入 .inktheme.json / .inkpack.json 或分享码，给界面换一整套浅色 + 深色配色（只改变颜色，不会执行脚本）。</p>
+      <div class="theme-lib">
+        ${themeChip("", "内置默认", "#0f6cbd", "#4cdade", "#f3f3f3", "墨云笔记默认主题")}
+        ${lib.map((t) => themeChip(t.id, t.name, t.light?.primary, t.dark?.primary, t.light?.surface, t.description)).join("")}
+      </div>
+      ${curTheme ? `<p class="set-note">当前主题包：<b>${esc(curTheme.name)}</b>${curTheme.author ? ` · ${esc(curTheme.author)}` : ""}${curTheme.description ? ` · ${esc(curTheme.description)}` : ""}</p>` : ""}
+      <div class="set-actions">
+        <button class="btn" data-theme-import>${icon("import")}导入主题/模板包…</button>
+        <button class="btn" data-theme-code-in>${icon("link")}导入分享码…</button>
+        <button class="btn" data-theme-export>${icon("download")}导出当前主题包</button>
+        <button class="btn" data-theme-code>${icon("export")}主题分享码</button>
+        ${curTheme ? `<button class="btn danger" data-theme-remove>移除当前主题</button>` : ""}
       </div>
       <div class="set-row">
         <div><b>${tr("毛玻璃效果")}</b><small>${tr("半透明模糊质感；关闭可更省电流畅")}</small></div>
@@ -323,6 +349,31 @@ function bindPanel(body) {
       syncThemeBtn();
       renderTabs(body);
     };
+  });
+  // 主题包：选择 / 导入文件 / 粘贴分享码 / 导出 / 移除
+  body.querySelectorAll("[data-ctheme]").forEach((b) => {
+    b.onclick = () => {
+      setActiveCustomTheme(b.dataset.ctheme || "");
+      syncThemeBtn();
+      renderTabs(body);
+      const cur = activeCustomTheme(S.db.prefs);
+      toast(cur ? `已应用主题包「${cur.name}」` : "已切换回内置主题", "ok");
+    };
+  });
+  body.querySelector("[data-theme-import]")?.addEventListener("click", async () => {
+    const sum = await importPackFromFile();
+    if (sum) { syncThemeBtn(); renderTabs(body); }
+  });
+  body.querySelector("[data-theme-code-in]")?.addEventListener("click", () => {
+    showImportCodeModal(() => openSettings());
+  });
+  body.querySelector("[data-theme-export]")?.addEventListener("click", () => { exportThemePackFile(); });
+  body.querySelector("[data-theme-code]")?.addEventListener("click", () => showThemeShareCode());
+  body.querySelector("[data-theme-remove]")?.addEventListener("click", () => {
+    removeActiveCustomTheme();
+    syncThemeBtn();
+    renderTabs(body);
+    toast("已移除当前主题包，恢复内置配色", "ok");
   });
   const gs = body.querySelector("[data-glass]");
   if (gs) gs.onclick = () => {

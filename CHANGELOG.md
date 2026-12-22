@@ -1,5 +1,15 @@
 # 更新日志
 
+## v1.3.55
+
+- **主题包 / 模板包（本地插件形态的分享生态）**：
+  - 新增 `ui/js/theme.js` + `ui/js/packs.js`。支持四种文件：`.inktheme.json`（主题）、`.inktpl.json`（单模板）、`.inktplpack.json`（模板包）、`.inkpack.json`（主题 + 模板组合包），以及分享码 `INKNOTE-PACK1:<base64(utf8 json)>`。
+  - **主题**：浅色 / 深色两套共 34 个颜色令牌（primary / surface 五级 / onSurface / outline / muted / gold 等，十六进制校验），通过 CSSOM 写入内联变量；`store.applyTheme` 每次切换浅色 / 深色 / 自动都会按当前模式重算主题包配色；设置 → 外观可看主题库色点、切换「内置默认 / 自定义主题」、导入、导出当前主题包（含把内置配色快照成可编辑包）、复制 / 粘贴分享码、移除当前主题。`sync.js` 拉取云端时对本地新增的主题库 / 模板做兜底保留。
+  - **模板**：模板库改版——工具栏「保存当前页为模板 / 导入模板/主题包… / 导入分享码… / 导出我的包 / 分享码」，「内置模板」+「我的模板」分区，自定义模板悬停 × 删除；保存当前页会跳过图片/附件/手写/图表并提示；模板只接受文字、待办、表格、代码四类块，HTML 走标签白名单 + 样式白名单净化（去脚本/事件属性/javascript: 链接/危险 CSS），表格最多 6 表 × 200 行 × 30 列。
+  - 示例包：`packs/themes/海盐清风.inktheme.json`、`樱霞暖阳.inktheme.json`、`packs/templates/效率三件套.inktplpack.json`、`packs/墨云示例组合包.inkpack.json`、`packs/README.md`（格式说明），并同步到桌面 `墨云笔记主题模板包`。
+- **字号控件「没有反应」修复与反馈**：常驻格式条灰态（未进入文字块 / 未选中文字）点击时给出 toast 提示；字号命令改为返回成功 / 失败，空文字块、无选区异常等不再静默失败而是提示「先输入文字或选中一段文字」；`A+ / A− / 字号下拉` 成功时提示「字号 N px」；新增 Word 习惯快捷键 `Ctrl+]` 放大一号、`Ctrl+[` 缩小一号。
+- **测试**：UI 冒烟新增第 18 项（主题解析与浅/深色 CSS 变量生效、非法颜色拒绝、分享码往返、模板包净化 `onclick/script/javascript:/position`、instantiate、页面转模板、设置外观主题库 UI 与清理还原），共 18 项全过；真机 CDP 复核字号控件反馈与示例主题包 / 模板包导入效果。
+
 ## v1.3.54
 
 - **修复内嵌表格单元格颜色/样式不显示（CSP 根因）**：Tauri 会向 `style-src` 自动追加随机 nonce，而按 CSP 规范只要出现 nonce，`'unsafe-inline'` 就会被忽略，导致 `innerHTML` 中生成的 `style="…"` 内联样式在真实桌面壳 / 安卓 WebView 里被整体拦截——表格单元格底色、字号、加粗、对齐、列宽全部失效，保存后重新渲染的富文本颜色/字号也会丢。现在 `tauri.conf.json` 设置 `dangerousDisableAssetCspModification: ["style-src"]`（只停止对 style-src 注入 nonce，保留 `'self' 'unsafe-inline'`；script-src 哈希策略与其余 CSP 指令不变），表格底色与各类内联样式恢复。

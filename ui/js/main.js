@@ -25,6 +25,10 @@ import { oneDocToImport } from "./onenote.js";
 import { vaultMdToBlocks, vaultPageTitle, collectPageAssets, rewriteVaultAssetLinks } from "./importers.js";
 import { initLang, tr, applyLangToDom } from "./i18n.js";
 import { TEMPLATES } from "./templates.js";
+import {
+  getCustomTemplates, instantiateTemplate, saveCurrentPageAsTemplate,
+  importPackFromFile, exportCustomPackFile, showPackShareCode, showImportCodeModal,
+} from "./packs.js";
 import { pageToMarkdown, pageToHtml, notebookToHtml } from "./exporters.js";
 import {
   $, $$, icon, esc, toast, openModal, closeModal, confirmModal, promptModal, showMenu, debounce, fmtTime, fmtSize, stripHtml,
@@ -808,31 +812,86 @@ function bindSearch() {
 
 /* ================= 模板 ================= */
 
+function useTemplate(name, blocks) {
+  // 与「新建页面」一致：优先落到设置里的默认归属，而不是当前所在分区
+  const p = createPage(ui.preferredSectionId() || S.sectionId, { title: name, blocks, tags: [] });
+  closeModal();
+  ui.renderAll();
+  selectPage(p.id);
+  toast(`已用「${name}」模板创建页面`, "ok");
+}
+
 function openTemplates() {
+  const custom = getCustomTemplates();
   openModal({
-    title: "从模板创建页面",
+    title: "模板库",
     wide: true,
-    body: `<div class="tpl-grid">${TEMPLATES.map(
-      (t, i) => `<div class="tpl-card" data-i="${i}">
-        <div class="tpl-ico">${icon(t.icon)}</div>
-        <div class="tpl-name">${esc(t.name)}</div>
-        <div class="tpl-desc">${esc(t.desc)}</div>
-      </div>`
-    ).join("")}</div>`,
-    foot: `<button class="btn" data-k="cancel">取消</button>`,
+    body: `<div class="tpl-tools">
+        <span class="tpl-tools-hint">自定义模板 / 主题可打包成 <b>.inkpack.json</b> 或分享码分享给朋友</span>
+        <span class="grow"></span>
+        <button class="btn" data-tpl="save">${icon("plus")}保存当前页为模板</button>
+        <button class="btn" data-tpl="import">${icon("import")}导入模板/主题包…</button>
+        <button class="btn" data-tpl="import-code">${icon("link")}导入分享码…</button>
+        <button class="btn" data-tpl="export">${icon("download")}导出我的包</button>
+        <button class="btn" data-tpl="share">${icon("export")}分享码</button>
+      </div>
+      <div class="tpl-sec-title">内置模板 <span>${TEMPLATES.length}</span></div>
+      <div class="tpl-grid">${TEMPLATES.map(
+        (t, i) => `<div class="tpl-card" data-kind="b" data-i="${i}">
+          <div class="tpl-ico">${icon(t.icon)}</div>
+          <div class="tpl-name">${esc(t.name)}</div>
+          <div class="tpl-desc">${esc(t.desc)}</div>
+        </div>`
+      ).join("")}</div>
+      <div class="tpl-sec-title">我的模板 <span>${custom.length}</span></div>
+      ${custom.length
+        ? `<div class="tpl-grid">${custom.map(
+            (t) => `<div class="tpl-card" data-kind="c" data-id="${esc(t.id)}">
+              <button class="tpl-del" data-del="${esc(t.id)}" title="删除这个模板">${icon("close")}</button>
+              <div class="tpl-ico">${icon(t.icon || "template")}</div>
+              <div class="tpl-name">${esc(t.name)}</div>
+              <div class="tpl-desc">${esc(t.desc || "自定义模板")}</div>
+            </div>`
+          ).join("")}</div>`
+        : `<div class="tpl-empty">还没有自定义模板：点上方「保存当前页为模板」，或导入模板包 / 分享码。</div>`}`,
+    foot: `<button class="btn" data-k="cancel">关闭</button>`,
     onMount: (body, foot) => {
       foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
-      body.querySelectorAll(".tpl-card").forEach((card) => {
+      const refresh = () => { closeModal(); openTemplates(); };
+      body.querySelectorAll('.tpl-card[data-kind="b"]').forEach((card) => {
         card.onclick = () => {
           const t = TEMPLATES[Number(card.dataset.i)];
-          // 与「新建页面」一致：优先落到设置里的默认归属，而不是当前所在分区
-          const p = createPage(ui.preferredSectionId() || S.sectionId, { title: t.name, blocks: t.build(), tags: [] });
-          closeModal();
-          ui.renderAll();
-          selectPage(p.id);
-          toast(`已用「${t.name}」模板创建页面`, "ok");
+          if (t) useTemplate(t.name, t.build());
         };
       });
+      body.querySelectorAll('.tpl-card[data-kind="c"]').forEach((card) => {
+        card.onclick = (e) => {
+          if (e.target.closest && e.target.closest("[data-del]")) return;
+          const t = getCustomTemplates().find((x) => x.id === card.dataset.id);
+          if (t) useTemplate(t.name, instantiateTemplate(t));
+        };
+      });
+      body.querySelectorAll("[data-del]").forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.del;
+          const t = getCustomTemplates().find((x) => x.id === id);
+          if (!t) return;
+          const yes = await confirmModal("删除模板", `确定删除自定义模板「${esc(t.name)}」吗？<br><span class="set-desc">不会影响已经用它创建的页面。</span>`, "删除", true);
+          if (yes) {
+            S.db.prefs.customTemplates = getCustomTemplates().filter((x) => x.id !== id);
+            markDirty();
+            toast(`已删除模板「${t.name}」`, "ok");
+          }
+          refresh();
+        };
+      });
+      const on = (k, fn) => { const b = body.querySelector(`[data-tpl="${k}"]`); if (b) b.onclick = fn; };
+      on("save", async () => { await saveCurrentPageAsTemplate(); refresh(); });
+      on("import", async () => { const sum = await importPackFromFile(); if (sum) refresh(); });
+      on("import-code", () => { closeModal(); showImportCodeModal(() => openTemplates()); });
+      on("export", async () => { await exportCustomPackFile(); });
+      on("share", () => { closeModal(); showPackShareCode(); });
     },
   });
 }

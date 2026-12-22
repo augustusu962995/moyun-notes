@@ -1,0 +1,248 @@
+{
+  "format": "inknote-tplpack",
+  "version": 1,
+  "name": "效率三件套",
+  "author": "墨云笔记",
+  "templates": [
+    {
+      "format": "inknote-template",
+      "version": 1,
+      "id": "weekly-report",
+      "name": "周报模板",
+      "icon": "file",
+      "desc": "本周产出 / 数据 / 问题 / 下周计划，四块写完就能交。",
+      "blocks": [
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>周期</b>：<span style=\"color:#7a6570\">2026-__ 至 __</span>　<b>负责人</b>："
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>本周关键产出</b>"
+        },
+        {
+          "type": "todo",
+          "w": 640,
+          "items": [
+            {
+              "text": "产出 1（结果 / 数据）",
+              "done": false
+            },
+            {
+              "text": "产出 2",
+              "done": false
+            },
+            {
+              "text": "产出 3",
+              "done": false
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "w": 760,
+          "name": "本周数据.xlsx",
+          "source": {
+            "path": "",
+            "ext": "xlsx"
+          },
+          "sheets": [
+            {
+              "name": "数据",
+              "cols": 4,
+              "rows": [
+                [
+                  "指标",
+                  "本周",
+                  "上周",
+                  "变化"
+                ],
+                [
+                  "新增用户",
+                  "",
+                  "",
+                  "  "
+                ],
+                [
+                  "活跃率",
+                  "",
+                  "",
+                  ""
+                ],
+                [
+                  "收入",
+                  "",
+                  "",
+                  ""
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>风险与需要支持</b>"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>下周计划</b><br>1. <br>2. <br>3. "
+        }
+      ]
+    },
+    {
+      "format": "inknote-template",
+      "version": 1,
+      "id": "project-retro",
+      "name": "项目复盘",
+      "icon": "notebook",
+      "desc": "目标 → 结果 → 做对了什么 → 哪里能更好 → 下一步动作。",
+      "blocks": [
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>项目</b>：　<b>时间</b>：　<b>角色</b>："
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>原定目标</b>"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>实际结果</b>（用数据说话）"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>做对了什么</b>"
+        },
+        {
+          "type": "todo",
+          "w": 640,
+          "items": [
+            {
+              "text": "可复用的经验 1",
+              "done": false
+            },
+            {
+              "text": "可复用的经验 2",
+              "done": false
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>哪里可以更好</b>"
+        },
+        {
+          "type": "todo",
+          "w": 640,
+          "items": [
+            {
+              "text": "问题 1 → 改进动作",
+              "done": false
+            },
+            {
+              "text": "问题 2 → 改进动作",
+              "done": false
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>下一步（负责人 / 截止）</b>"
+        }
+      ]
+    },
+    {
+      "format": "inknote-template",
+      "version": 1,
+      "id": "interview-notes",
+      "name": "面试记录",
+      "icon": "notebook",
+      "desc": "候选人信息、问答记录、评分维度与结论，一页看懂。",
+      "blocks": [
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>候选人</b>：　<b>岗位</b>：　<b>面试官</b>：　<b>时间</b>："
+        },
+        {
+          "type": "table",
+          "w": 720,
+          "name": "评分表.xlsx",
+          "source": {
+            "path": "",
+            "ext": "xlsx"
+          },
+          "sheets": [
+            {
+              "name": "评分",
+              "cols": 3,
+              "rows": [
+                [
+                  "维度",
+                  "评分 (1-5)",
+                  "备注"
+                ],
+                [
+                  "专业能力",
+                  "",
+                  ""
+                ],
+                [
+                  "沟通协作",
+                  "",
+                  ""
+                ],
+                [
+                  "学习潜力",
+                  "",
+                  ""
+                ],
+                [
+                  "文化匹配",
+                  "",
+                  ""
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>项目追问</b>"
+        },
+        {
+          "type": "code",
+          "w": 680,
+          "lang": "问答记录",
+          "code": "Q: \nA: \n"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>亮点</b>"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>顾虑 / 待核实</b>"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>结论</b>：　<b>期望薪资</b>：　<b>到岗时间</b>："
+        }
+      ]
+    }
+  ]
+}

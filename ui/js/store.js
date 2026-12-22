@@ -2,6 +2,7 @@
 
 import * as api from "./api.js";
 import { uid, debounce, fmtTime } from "./util.js";
+import { applyCustomTheme } from "./theme.js";
 
 export const S = {
   db: null,
@@ -810,6 +811,8 @@ export function applyTheme(mode) {
   const actual = resolveTheme(mode);
   document.documentElement.dataset.theme = actual;
   document.documentElement.dataset.themeMode = mode;
+  // 主题包（自定义配色）：按实际深浅模式写入内联 CSS 变量；没启用主题包时只清理变量
+  applyCustomTheme(S.db?.prefs, actual);
   if (S.db) S.db.prefs.theme = mode;
 }
 

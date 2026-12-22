@@ -1,0 +1,179 @@
+{
+  "format": "inknote-pack",
+  "version": 1,
+  "name": "墨云示例主题模板包",
+  "author": "墨云笔记",
+  "themes": [
+    {
+      "format": "inknote-theme",
+      "version": 1,
+      "id": "sea-salt-breeze",
+      "name": "海盐清风",
+      "author": "墨云笔记",
+      "description": "海蓝主色 + 雾白表面，清爽通透的浅色与深海夜色。",
+      "light": {
+        "primary": "#1a73e8",
+        "onPrimary": "#ffffff",
+        "primaryContainer": "#d7e6ff",
+        "onPrimaryContainer": "#001b3d",
+        "primaryFixedDim": "#8fb8ff",
+        "secondary": "#52647a",
+        "onSecondary": "#ffffff",
+        "secondaryContainer": "#d6e4f7",
+        "onSecondaryContainer": "#0d1d2e",
+        "tertiary": "#6b5b95",
+        "onTertiary": "#ffffff",
+        "tertiaryContainer": "#e9ddff",
+        "onTertiaryContainer": "#241442",
+        "error": "#ba1a1a",
+        "onError": "#ffffff",
+        "errorContainer": "#ffdad6",
+        "onErrorContainer": "#410002",
+        "surface": "#f7faff",
+        "surfaceDim": "#d7dbe2",
+        "surfaceBright": "#f7faff",
+        "surfaceContainerLowest": "#ffffff",
+        "surfaceContainerLow": "#f1f4fb",
+        "surfaceContainer": "#eaeef6",
+        "surfaceContainerHigh": "#e4e8f0",
+        "surfaceContainerHighest": "#dee2ea",
+        "onSurface": "#181c22",
+        "onSurfaceVariant": "#42474f",
+        "outline": "#72777f",
+        "outlineVariant": "#c2c7cf",
+        "inverseSurface": "#2d3137",
+        "inverseOnSurface": "#eef1f8",
+        "inversePrimary": "#9ec1ff",
+        "muted": "#5f6b7a",
+        "gold": "#9a6b00"
+      },
+      "dark": {
+        "primary": "#9ec1ff",
+        "onPrimary": "#00315f",
+        "primaryContainer": "#1d4f91",
+        "onPrimaryContainer": "#d7e6ff",
+        "primaryFixedDim": "#9ec1ff",
+        "secondary": "#b6c7dc",
+        "onSecondary": "#243242",
+        "secondaryContainer": "#3a4a5c",
+        "onSecondaryContainer": "#d6e4f7",
+        "tertiary": "#d3bbff",
+        "onTertiary": "#3a2a5f",
+        "tertiaryContainer": "#523f7a",
+        "onTertiaryContainer": "#e9ddff",
+        "error": "#ffb4ab",
+        "onError": "#690005",
+        "errorContainer": "#93000a",
+        "onErrorContainer": "#ffdad6",
+        "surface": "#10141a",
+        "surfaceDim": "#10141a",
+        "surfaceBright": "#363a42",
+        "surfaceContainerLowest": "#0b0f14",
+        "surfaceContainerLow": "#181c22",
+        "surfaceContainer": "#1c2128",
+        "surfaceContainerHigh": "#262b33",
+        "surfaceContainerHighest": "#31363e",
+        "onSurface": "#e1e2e8",
+        "onSurfaceVariant": "#c2c7cf",
+        "outline": "#8c9199",
+        "outlineVariant": "#42474f",
+        "inverseSurface": "#e1e2e8",
+        "inverseOnSurface": "#2d3137",
+        "inversePrimary": "#1a73e8",
+        "muted": "#95a1b2",
+        "gold": "#e5c06a"
+      }
+    }
+  ],
+  "templates": [
+    {
+      "format": "inknote-template",
+      "version": 1,
+      "id": "weekly-report",
+      "name": "周报模板",
+      "icon": "file",
+      "desc": "本周产出 / 数据 / 问题 / 下周计划，四块写完就能交。",
+      "blocks": [
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>周期</b>：<span style=\"color:#7a6570\">2026-__ 至 __</span>　<b>负责人</b>："
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>本周关键产出</b>"
+        },
+        {
+          "type": "todo",
+          "w": 640,
+          "items": [
+            {
+              "text": "产出 1（结果 / 数据）",
+              "done": false
+            },
+            {
+              "text": "产出 2",
+              "done": false
+            },
+            {
+              "text": "产出 3",
+              "done": false
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "w": 760,
+          "name": "本周数据.xlsx",
+          "source": {
+            "path": "",
+            "ext": "xlsx"
+          },
+          "sheets": [
+            {
+              "name": "数据",
+              "cols": 4,
+              "rows": [
+                [
+                  "指标",
+                  "本周",
+                  "上周",
+                  "变化"
+                ],
+                [
+                  "新增用户",
+                  "",
+                  "",
+                  "  "
+                ],
+                [
+                  "活跃率",
+                  "",
+                  "",
+                  ""
+                ],
+                [
+                  "收入",
+                  "",
+                  "",
+                  ""
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>风险与需要支持</b>"
+        },
+        {
+          "type": "text",
+          "w": 680,
+          "html": "<b>下周计划</b><br>1. <br>2. <br>3. "
+        }
+      ]
+    }
+  ]
+}
