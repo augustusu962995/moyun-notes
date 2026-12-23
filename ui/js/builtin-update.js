@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.62",
-  notes: "v1.3.62 更新：1) 画布空白处拖动框选多个块，Esc 取消，多选可一次删除；2) 选中块上方浮动对齐工具条：左右/顶底对齐、水平/垂直居中、水平/垂直等距、分组/取消分组；3) 多选或同组块可整组拖动；4) 拖动时与其它块或页面对齐自动吸附并显示虚线参考线。",
+  version: "1.3.63",
+  notes: "v1.3.63 更新：1) 时间线速记新增搜索框，按碎片内容、页面标题、标签实时过滤；2) 新增来源范围筛选：全部页面 / 仅速记箱 / 仅收件箱分区；3) 新增标签筛选行，按常用标签及数量筛选，再点取消；4) 筛选时显示当前匹配数量，无匹配时给出提示。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.62/inknote-1.3.62.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.63/inknote-1.3.63.exe",
       size: 17105920,
-      sha256: "b7d7d0b3b79a586f24ad2287913dffb9012e4a88c4254854921ed02763b9562d",
+      sha256: "80f7604442d5ca85426fac0e79eb5b54d04806e9517b70ff1abff7ff91e2d909",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.62/inknote-1.3.62.apk",
-      size: 27227716,
-      sha256: "64d28029069cad682adf71c1c1a9f0f5281c00afebfe44a7cb1e14bb4fa6aaa3",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.63/inknote-1.3.63.apk",
+      size: 27229252,
+      sha256: "27dc3ed04f081c4e3f800edb7d920be8062a4737a6efac200ea2d44d3e9e6c29",
     }
   },
 };
