@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>墨云笔记 InkNote</title>
   <link rel="stylesheet" href="css/app.css" />
   <link rel="stylesheet" href="css/mobile-redesign.css" />
@@ -106,6 +106,8 @@
     </symbol>
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M15 20h5v-5M9 20H4v-5"/></symbol>
     <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4 9h5V4M20 9h-5V4M20 15h-5v5M4 15h5v5"/></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="4.2" rx="1.2"/><rect x="4" y="9.9" width="16" height="4.2" rx="1.2"/><rect x="4" y="15.8" width="10" height="4.2" rx="1.2"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 5l-4.5 15-4-6z"/><path d="M11.5 14 20 5"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
   </svg>
 
@@ -144,6 +146,13 @@
   <div id="m-fmt" class="m-fmt" hidden></div>
 
   <button id="fab" title="新建页面"><svg><use href="#i-plus"/></svg></button>
+
+  <!-- ===== 手机端底部速记条：一条想法记成一个文字块，回车即保存 ===== -->
+  <div id="quick-bar" class="quick-bar">
+    <button id="quick-insert" class="qb-plus" title="插入其他内容"><svg><use href="#i-plus"/></svg></button>
+    <input id="quick-input" type="text" placeholder="记一条，回车保存…" autocomplete="off" enterkeyhint="done" />
+    <button id="quick-send" class="qb-send" title="保存这一条"><svg><use href="#i-send"/></svg></button>
+  </div>
 
   <!-- ===== 手机端启动首页：冷启动先停在这里，点一次才进入笔记本 ===== -->
   <section id="m-home" class="m-home" aria-label="首页">
@@ -235,6 +244,7 @@
           <button data-act="export" hidden aria-hidden="true" tabindex="-1"></button>
         </div>
         <div class="tb-spacer"></div>
+        <button class="tb-btn icon-only" id="btn-layout" data-act="layout" title="切换流式视图 / 画布视图"><svg><use href="#i-layout"/></svg></button>
         <div class="tb-zoom">
           <button class="tb-btn icon-only" data-act="zoom-out" title="缩小"><svg style="transform:scale(.85)"><use href="#i-zoom"/></svg></button>
           <span id="zoom-label">100%</span>

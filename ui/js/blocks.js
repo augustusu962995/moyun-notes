@@ -64,6 +64,31 @@ function observeBlocks() {
   });
 }
 
+/** 是否处于「流式（单列线性）」布局：手机端恒为流式；桌面端可在工具栏切换 */
+export function isFlowLayout() {
+  try {
+    return document.body?.dataset?.layout === "flow" || window.matchMedia("(max-width: 640px)").matches;
+  } catch { return false; }
+}
+
+/** 切换桌面端布局：flow = 流式线性视图（竖排、全宽、不可拖拽缩放）；canvas = 自由画布（白板） */
+export function setLayout(mode) {
+  const flow = mode === "flow";
+  if (flow) document.body.dataset.layout = "flow";
+  else delete document.body.dataset.layout;
+  if (S.db?.prefs) { S.db.prefs.layout = flow ? "flow" : "canvas"; markDirty(); }
+  if (flow) {
+    S.zoom = 1;
+    const w = $("#canvas-world"); if (w) w.style.transform = "";
+    const zl = $("#zoom-label"); if (zl) zl.textContent = "100%";
+  }
+  renderCanvas();
+  const sc = $("#canvas-scroll"); if (sc) sc.scrollTop = 0;
+  growSheet();
+  const btn = $("#btn-layout"); if (btn) btn.classList.toggle("is-on", flow);
+  return flow;
+}
+
 export function renderCanvas() {
   const page = currentPage();
   if (!page) {
@@ -87,7 +112,11 @@ export function renderCanvas() {
   // 页面变窄（窗口缩放、换设备）时只在渲染层收窄，绝不改写数据里的宽度
   const scrollW = (document.getElementById("canvas-scroll")?.clientWidth || 0) - 24;
   const avail = scrollW > 0 ? Math.min(box.clientWidth || scrollW, scrollW) : box.clientWidth || 0;
-  for (const b of page.blocks || []) {
+  // 流式视图按画布上的空间顺序（先上后下、先左后右）竖排，阅读顺序与白板上看到的一致
+  const ordered = isFlowLayout()
+    ? [...(page.blocks || [])].sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0))
+    : (page.blocks || []);
+  for (const b of ordered) {
     const el = renderBlock(b);
     if (avail && b.w && b.w > avail) {
       el.style.width = `${avail}px`;
@@ -386,10 +415,10 @@ export function maybeAutoTitle() {
   page.title = title;
   page.titleAuto = true;
   markDirty();
-  // 更新页头与列表，不重绘画布（避免打断输入）
+  // 更新页头与列表，不重绘画布（避免打断输入）：带 autoTitle 标记，页面事件处理里会跳过 renderCanvas
   const input = document.getElementById("page-title");
   if (input && document.activeElement !== input) input.value = title;
-  emit("page");
+  emit("page", { opts: { autoTitle: true } });
   emit("structure");
 }
 
@@ -1096,10 +1125,16 @@ export function bindCanvas() {
     if (e.target.closest(".block")) return;
     if (e.target.closest(".sheet-head, #page-title")) return;
     if (menuJustClosed()) return;
-    const rect = $("#blocks").getBoundingClientRect();
-    const x = Math.max(0, (e.clientX - rect.left) / S.zoom);
-    const y = Math.max(0, (e.clientY - rect.top) / S.zoom - 14);
-    const block = addBlock("text", { x, y }, { focus: true, html: "", fresh: true });
+    // 流式视图：点空白处直接在末尾追加新块（触摸坐标在白板里已无意义）
+    let pos = {};
+    if (!isFlowLayout()) {
+      const rect = $("#blocks").getBoundingClientRect();
+      pos = {
+        x: Math.max(0, (e.clientX - rect.left) / S.zoom),
+        y: Math.max(0, (e.clientY - rect.top) / S.zoom - 14),
+      };
+    }
+    const block = addBlock("text", pos, { focus: true, html: "", fresh: true });
     if (block) {
       const el = document.querySelector(`.block[data-id="${block.id}"] .b-text`);
       el?.focus();
@@ -1110,6 +1145,7 @@ export function bindCanvas() {
   // 正在编辑的文字/代码/说明用 Alt + 拖，避免抢走文字选区；
   // 表格单元格拖选、手写画布、缩放边角、各类按钮一律让位。
   $("#blocks").addEventListener("pointerdown", (e) => {
+    if (isFlowLayout()) return; // 流式视图不支持拖块（顺序由页面块序决定）
     if (e.button !== 0 || e.pointerType === "touch" || spaceDown) return;
     // 缩放手柄 / 列宽手柄 / 可点元素优先
     if (e.target.closest(".block-edge, .block-corner, .col-grip")) return;
@@ -1223,6 +1259,7 @@ export function bindCanvas() {
 
   // 缩放块：四个角都能拖
   $("#blocks").addEventListener("pointerdown", (e) => {
+    if (isFlowLayout()) return;
     const handle = e.target.closest(".block-edge, .block-corner");
     if (!handle) return;
     const el = handle.closest(".block");
@@ -1353,7 +1390,7 @@ export function bindCanvas() {
 
   // Ctrl + 滚轮缩放（以鼠标位置为锚点）
   scroll.addEventListener("wheel", (e) => {
-    if (!e.ctrlKey) return;
+    if (!e.ctrlKey || isFlowLayout()) return;
     e.preventDefault();
     const r = scroll.getBoundingClientRect();
     applyZoom(S.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), { x: e.clientX - r.left, y: e.clientY - r.top });
@@ -1424,7 +1461,7 @@ export function initPinchZoom() {
   let anchor = null;
   const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
   scroll.addEventListener("touchstart", (e) => {
-    if (e.touches.length !== 2) return;
+    if (isFlowLayout() || e.touches.length !== 2) return;
     startDist = dist(e.touches);
     startZoom = S.zoom || 1;
     const r = scroll.getBoundingClientRect();
@@ -1434,7 +1471,7 @@ export function initPinchZoom() {
     };
   }, { passive: true });
   scroll.addEventListener("touchmove", (e) => {
-    if (e.touches.length !== 2 || !startDist) return;
+    if (isFlowLayout() || e.touches.length !== 2 || !startDist) return;
     e.preventDefault();
     const ratio = dist(e.touches) / startDist;
     applyZoom(startZoom * ratio, anchor);
@@ -1446,6 +1483,13 @@ export function applyZoom(z, anchor = null) {
   const world = $("#canvas-world");
   const scroll = $("#canvas-scroll");
   if (!world || !scroll) return;
+  if (isFlowLayout()) {
+    // 流式视图不缩放：页面永远 100% 适配屏宽
+    S.zoom = 1;
+    if (world.style.transform) world.style.transform = "";
+    const zl = $("#zoom-label"); if (zl) zl.textContent = "100%";
+    return;
+  }
   const z0 = S.zoom || 1;
   const z1 = clamp(z, 0.5, 2);
   if (Math.abs(z1 - z0) < 0.0005) {
@@ -1802,6 +1846,15 @@ function reorder(b, dir) {  const page = currentPage();
 export function growSheet() {
   const page = currentPage();
   if (!page) return;
+  if (isFlowLayout()) {
+    const box = $("#blocks");
+    const sheet = $("#sheet");
+    if (!sheet) return;
+    const bottom = box ? box.offsetTop + box.scrollHeight : 0;
+    const padB = parseFloat(getComputedStyle(sheet).paddingBottom) || 0;
+    sheet.style.minHeight = `${Math.max(window.innerHeight - 76, bottom + padB + 40)}px`;
+    return;
+  }
   let bottom = 0;
   for (const b of page.blocks || []) {
     const el = document.querySelector(`.block[data-id="${b.id}"]`);

@@ -266,6 +266,22 @@ const TPL = `
     <button class="fmt-btn fmt-more-btn" data-c="__more" title="更多格式（字体 / 段落 / 插入）" aria-haspopup="true">⋯</button>
   `;
 
+/* 手机端底部格式条：只留最高频的 8 项（A− / 字号 / A+ / B / I / U / 文字色 / 更多），
+   触控目标 44px；样式、高亮、列表、字体、对齐等全部在「⋯ 更多」面板里（已补入样式与高亮） */
+const TPL_M = `
+    <button class="fmt-btn fmt-step" data-c="__sizeDown" title="缩小一号">A−</button>
+    <select class="fmt-sel fmt-size-sel" data-f="size" title="字号大小（px）">
+      <option value="">字号</option>
+      ${SIZES.map((s) => `<option value="${s}">${s} px</option>`).join("")}
+    </select>
+    <button class="fmt-btn fmt-step" data-c="__sizeUp" title="放大一号">A+</button>
+    <i class="fmt-sep"></i>
+    ${[["bold","bold","加粗"],["italic","italic","斜体"],["underline","underline","下划线"]]
+      .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
+    <button class="fmt-btn" data-c="ink" title="文字颜色">${icon("color")}</button>
+    <button class="fmt-btn fmt-more-btn" data-c="__more" title="更多格式（样式 / 字体 / 高亮 / 列表 / 对齐 / 插入）" aria-haspopup="true">⋯</button>
+  `;
+
 const btnT = (c, ic, t) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`;
 
 /* 「更多格式」面板：图标/字符 + 中文名的小卡片，点完不收起面板，可连续套用多种格式 */
@@ -290,6 +306,8 @@ const MORE_TPL = `
         </label>
         ${chip("__sizeUp", "A↑", "放大一号", "放大一号（字号 +1 档，Ctrl+]）")}
         ${chip("__sizeDown", "A↓", "缩小一号", "缩小一号（字号 −1 档，Ctrl+[）")}
+        ${iconChip("ink", "color", "文字色", "文字颜色")}
+        ${iconChip("hilite", "hilite", "高亮", "高亮颜色")}
         ${iconChip("strikeThrough", "strike", "删除线", "删除线")}
         ${chip("superscript", "x²", "上标", "上标")}
         ${chip("subscript", "x₂", "下标", "下标")}
@@ -305,6 +323,14 @@ const MORE_TPL = `
     <div class="fmt-mg">
       <div class="fmt-mg-title">段落</div>
       <div class="fmt-mg-row">
+        <label class="fmt-field"><span>样式</span>
+          <select class="fmt-sel" data-f="block" title="段落样式">
+            <option value="p">正文</option>
+            <option value="h1">标题 1</option>
+            <option value="h2">标题 2</option>
+            <option value="h3">标题 3</option>
+          </select>
+        </label>
         <label class="fmt-field"><span>行距</span>
           <select class="fmt-sel" data-f="lh" title="行距">
             <option value="">默认</option>
@@ -458,7 +484,7 @@ function build() {
   row = $("#fmt-row");
   const m = $("#m-fmt");
   if (row) { row.innerHTML = TPL; bindBar(row); bindOffHint(row); }
-  if (m) { m.innerHTML = TPL; bindBar(m); bindOffHint(m); }
+  if (m) { m.innerHTML = TPL_M; bindBar(m); bindOffHint(m); }
 }
 
 /* 灰掉的格式条：点击时给出明确提示，而不是「点了没反应」 */
@@ -509,6 +535,7 @@ function refresh() {
       mbar.classList.toggle("is-off", !show);
       mbar.querySelectorAll(".fmt-btn").forEach((b) => (b.disabled = !show));
       mbar.querySelectorAll(".fmt-sel").forEach((s2) => (s2.disabled = !show));
+      if (show) markBtns(mbar); // 同步加粗/斜体状态与当前字号
     }
   } else if (mbar) {
     mbar.hidden = true;

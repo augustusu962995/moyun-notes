@@ -39,6 +39,7 @@ import {
 (async function boot() {
   initMirror(); // 先挂 saved 监听：首次保存也会生成 Markdown 可读镜像
   await init();
+  if (S.db.prefs?.layout === "flow") document.body.dataset.layout = "flow";
   initLang();
   applyLangToDom();
   ui.bindSidebar();
@@ -56,6 +57,7 @@ import {
   bindStatus();
   ui.renderAll();
   B.growSheet();
+  syncLayoutBtn();
   const firstPage = currentPage();
   document.title = firstPage ? `${firstPage.title} · 墨云笔记` : "墨云笔记 InkNote";
   // 首屏内容已经画好：移除 index.html 里的启动屏（#boot-splash），并异步补做启动时的首次落盘
@@ -140,6 +142,8 @@ function bindStatus() {
     if (mbp) mbp.textContent = p ? p.title || "无标题页面" : "";
     document.title = p ? `${p.title || "无标题页面"} · 墨云笔记` : "墨云笔记 InkNote";
     syncTitle();
+    // 自动补标题只刷新页头/列表：绝不重绘画布，否则正在输入的文字块会失焦、选区被清、手机收键盘
+    if (d?.opts?.autoTitle) { ui.renderPageList(); return; }
     ui.renderSidebar();
     ui.renderPageList();
     B.renderCanvas();
@@ -252,6 +256,24 @@ function addInkBlock(pos = {}, opts = {}) {
   return B.addBlock("ink", pos, { strokes: [], color: st.color, width: st.width, ...opts });
 }
 
+/* 桌面端：画布视图（自由白板）⇄ 流式视图（单列线性，适合长文整理/阅读） */
+function syncLayoutBtn() {
+  const btn = $("#btn-layout");
+  if (!btn) return;
+  const flow = B.isFlowLayout();
+  btn.classList.toggle("is-on", flow);
+  btn.title = flow ? "当前：流式视图（线性整理）· 点一下切回画布（自由白板）" : "当前：画布视图（自由白板）· 点一下切到流式视图（线性整理）";
+}
+
+function toggleLayout() {
+  const next = B.isFlowLayout() ? "canvas" : "flow";
+  B.setLayout(next);
+  syncLayoutBtn();
+  toast(next === "flow"
+    ? "已切到流式视图：内容块按顺序竖排，适合长文阅读与整理"
+    : "已切回画布视图：自由摆放内容块", "ok");
+}
+
 function bindToolbar() {
   $("#toolbar").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-act]");
@@ -293,6 +315,7 @@ function bindToolbar() {
           { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
         ]);
       },
+      layout: toggleLayout,
       "zoom-in": () => B.applyZoom(S.zoom * 1.12),
       "zoom-out": () => B.applyZoom(S.zoom / 1.12),
       "zoom-reset": () => { B.applyZoom(1); fitWidth(); },
@@ -353,6 +376,9 @@ function bindMenuBar() {
         { label: "页面历史版本", icon: "history", run: () => ui.togglePanel() },
       ],
       view: [
+        { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
+        { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
+        "-",
         { label: "切换主题", icon: "moon", run: toggleTheme },
         { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
         "-",

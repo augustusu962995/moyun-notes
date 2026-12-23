@@ -2875,3 +2875,83 @@ html[data-theme="dark"][data-glass="off"] {
   border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-lowest, transparent);
   color: inherit; font-size: 12.5px; resize: vertical; word-break: break-all;
 }
+
+/* =====================================================================
+   20. v1.3.60 流式视图（线性整理） + 手机端顺手化
+   ---------------------------------------------------------------------
+   - 桌面端可在工具栏切换「画布视图 / 流式视图」：流式视图复用手机端
+     的单列排布规则（块按 y/x 顺序竖排、全宽、不可拖拽缩放），同一份数据。
+   - 手机端：底部速记条（一条想法一个文字块）、格式条触控目标 44px、
+     编辑态隐藏 FAB、顶部/底部安全区与键盘联动、聚焦自动滚动。
+   ===================================================================== */
+body[data-layout="flow"] #canvas-scroll { padding: 12px 16px 32px; }
+body[data-layout="flow"] #canvas-world { transform: none !important; width: 100%; min-width: 0; margin: 0 auto; }
+body[data-layout="flow"] .sheet {
+  width: min(100%, 880px); margin: 0 auto; min-width: 0 !important;
+  border-radius: var(--md-shape-m);
+}
+body[data-layout="flow"] #blocks { display: flex; flex-direction: column; gap: 14px; min-height: 220px; max-width: 100%; }
+body[data-layout="flow"] .block {
+  position: relative !important; left: 0 !important; top: 0 !important;
+  width: 100% !important; height: auto !important; max-width: 100%;
+}
+body[data-layout="flow"] .block-edge, body[data-layout="flow"] .block-corner,
+body[data-layout="flow"] .block-dragtag { display: none !important; }
+body[data-layout="flow"] .block.b-text { min-width: 0; }
+body[data-layout="flow"] .block.b-ink, body[data-layout="flow"] .block.b-chart { width: 100% !important; }
+body[data-layout="flow"] .block.b-ink canvas, body[data-layout="flow"] .block.b-chart svg { width: 100% !important; height: auto !important; }
+body[data-layout="flow"] .block.b-image img { max-width: 100%; height: auto !important; object-fit: contain; }
+body[data-layout="flow"] .block.b-text::before, body[data-layout="flow"] .block.b-combo::before { display: none; }
+.tb-btn.is-on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+
+/* 速记条：非手机端不显示 */
+.quick-bar { display: none; }
+
+@media (max-width: 640px) {
+  /* ---- 底部速记条 ---- */
+  body[data-view="editor"] .quick-bar {
+    display: flex; position: fixed; left: 10px; right: 10px;
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+    z-index: 96; align-items: center; gap: 6px;
+    padding: 6px 8px 6px 6px; box-sizing: border-box;
+    background: var(--md-surface-container-high);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.12);
+  }
+  .quick-bar input {
+    flex: 1 1 auto; min-width: 0; height: 42px;
+    border: 0; outline: none; background: transparent;
+    font-size: 16px; color: var(--md-on-surface); font-family: inherit;
+  }
+  .quick-bar input::placeholder { color: var(--md-on-surface-variant); opacity: .75; }
+  .quick-bar .qb-plus, .quick-bar .qb-send {
+    width: 44px; height: 44px; flex: 0 0 auto; border: 0; border-radius: 50%;
+    display: grid; place-items: center; padding: 0; cursor: pointer;
+  }
+  .quick-bar .qb-plus { background: var(--md-surface-container); color: var(--md-on-surface-variant); }
+  .quick-bar .qb-send { background: var(--md-primary); color: var(--md-on-primary); }
+  .quick-bar svg { width: 20px; height: 20px; }
+
+  /* 编辑页：FAB 让位给速记条（插入其他内容走速记条左侧「+」） */
+  body[data-view="editor"] #fab { display: none; }
+  body[data-view="editor"] #canvas-scroll { padding-bottom: 104px; }
+
+  /* ---- 格式条：44px 触控目标，停在速记条上方 ---- */
+  .m-fmt {
+    padding: 6px 8px; gap: 2px;
+    bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  }
+  .m-fmt .fmt-btn { width: 44px; height: 44px; }
+  .m-fmt .fmt-btn svg { width: 20px; height: 20px; }
+  .m-fmt .fmt-btn.fmt-step { min-width: 44px; padding: 0 6px; font-size: 14px; }
+  .m-fmt .fmt-sel { height: 44px; font-size: 14px; padding: 0 8px; }
+  .m-fmt .fmt-sel.fmt-size-sel { width: 76px; max-width: 76px; }
+  .fmt-more-pop { padding: 12px 10px 10px; max-height: 58vh; }
+  .fmt-chip { height: 42px; font-size: 13px; }
+  .fmt-mg-row .fmt-field { height: 42px; }
+  .fmt-mg-row .fmt-field .fmt-sel { height: 34px; font-size: 13px; }
+
+  /* 长按文字不弹系统菜单（长按选字仍可用） */
+  .b-text { -webkit-touch-callout: none; }
+}

@@ -450,8 +450,8 @@ def main():
           return JSON.stringify(o);
         })()""", True))
         checks.append(("format more panel: labels + wide layout + stays open + outside click closes",
-            fmt.get("w", 0) >= 480 and fmt.get("groups") == ["文字", "段落", "插入"] and fmt.get("chips") == 24
-            and all(x in fmt.get("labels", []) for x in ["删除线", "上标", "居中", "分散对齐", "日期时间"])
+            fmt.get("w", 0) >= 480 and fmt.get("groups") == ["文字", "段落", "插入"] and fmt.get("chips") == 26
+            and all(x in fmt.get("labels", []) for x in ["删除线", "上标", "居中", "分散对齐", "日期时间", "文字色", "高亮"])
             and fmt.get("sizeSel") == 1 and fmt.get("inView") and fmt.get("stillOpen") and fmt.get("stillOpen2")
             and fmt.get("closed") and ("<s>" in fmt.get("after", "") or "line-through" in fmt.get("after", "")), fmt))
 
@@ -759,6 +759,90 @@ def main():
             and news.get("isTop") and news.get("pageChanged") and news.get("createdTitle") == "无标题页面"
             and news.get("fbNull") == news.get("other") and news.get("fbBad") == news.get("other")
             and news.get("fbCur") == news.get("cur"), news))
+
+        # 23. v1.3.60: flow (linear) view, quick-capture bar, compact mobile format bar, auto-title keeps selection
+        v60 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const o = {};
+          let page = S.db.pages[S.pageId];
+          if (!page.blocks.length) {
+            B.addBlock("text", {x: 0, y: 320}, {html: "流式测试 B", focus: false});
+            B.addBlock("text", {x: 0, y: 40}, {html: "流式测试 A", focus: false});
+          }
+          page = S.db.pages[S.pageId];
+          B.setLayout("flow");
+          await new Promise(r=>setTimeout(r,120));
+          const box = document.querySelector('#blocks');
+          const blocks = [...box.querySelectorAll('.block')];
+          const expected = page.blocks.slice().sort((a,b)=>((a.y||0)-(b.y||0))||((a.x||0)-(b.x||0))).map(b=>b.id);
+          o.flowClass = document.body.dataset.layout;
+          o.isFlow = B.isFlowLayout();
+          o.display = getComputedStyle(box).display;
+          o.firstPos = blocks.length ? getComputedStyle(blocks[0]).position : null;
+          o.orderOk = JSON.stringify(blocks.map(e=>e.dataset.id)) === JSON.stringify(expected);
+          o.prefFlow = S.db.prefs.layout;
+          o.btnOn = document.querySelector('#btn-layout')?.classList.contains('is-on');
+          const b0 = page.blocks[0];
+          const el0 = box.querySelector('.block[data-id="' + b0.id + '"]');
+          const x0 = b0.x || 0, y0 = b0.y || 0;
+          const rc = el0.getBoundingClientRect();
+          el0.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, clientX:rc.left+6, clientY:rc.top+6, pointerId:7, pointerType:'mouse'}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, clientX:rc.left+80, clientY:rc.top+90, pointerId:7, pointerType:'mouse'}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:rc.left+80, clientY:rc.top+90, pointerId:7, pointerType:'mouse'}));
+          o.ghostDrag = ((b0.x || 0) !== x0) || ((b0.y || 0) !== y0);
+          B.setLayout("canvas");
+          await new Promise(r=>setTimeout(r,120));
+          o.backClass = document.body.dataset.layout || '';
+          o.backPos = getComputedStyle(box.querySelector('.block')).position;
+          o.prefCanvas = S.db.prefs.layout;
+          o.btnOff = !document.querySelector('#btn-layout')?.classList.contains('is-on');
+          const before = page.blocks.length;
+          const qi = document.querySelector('#quick-input');
+          qi.value = '手机速记一条';
+          qi.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+          await new Promise(r=>setTimeout(r,180));
+          const last = page.blocks[page.blocks.length - 1];
+          o.quickAdded = page.blocks.length - before;
+          o.quickLast = last && last.type === 'text' && /手机速记一条/.test(last.html || '');
+          o.quickCleared = qi.value === '';
+          const mbar = document.querySelector('#m-fmt');
+          o.mBtns = mbar.querySelectorAll('.fmt-btn').length;
+          o.mSels = mbar.querySelectorAll('.fmt-sel').length;
+          o.mHasMore = !!mbar.querySelector('[data-c="__more"]');
+          o.mHasInk = !!mbar.querySelector('[data-c="ink"]');
+          o.mNoHilite = !mbar.querySelector('[data-c="hilite"]');
+          // 自动补标题发出的 page(autoTitle) 事件不得重绘画布：焦点与选区必须保持
+          const edm = document.querySelector('.b-text[contenteditable]');
+          edm.focus();
+          const rgm = document.createRange(); rgm.selectNodeContents(edm);
+          const slm = getSelection(); slm.removeAllRanges(); slm.addRange(rgm);
+          store.emit('page', {opts: {autoTitle: true}});
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,220));
+          o.selKept = document.activeElement === edm && String(getSelection()).length > 0;
+          const moreBtn = document.querySelector('#fmt-row [data-c="__more"]');
+          o.moreEnabled = !!moreBtn && !moreBtn.disabled;
+          moreBtn?.click();
+          const pop = document.querySelector('.fmt-more-pop');
+          o.moreStyle = !!pop && !!pop.querySelector('select[data-f="block"]');
+          o.moreHilite = !!pop && !!pop.querySelector('[data-c="hilite"]');
+          o.moreInk = !!pop && !!pop.querySelector('[data-c="ink"]');
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.60 flow view + quick capture + compact mobile format bar + auto-title keeps selection",
+            v60.get("flowClass") == "flow" and v60.get("isFlow") and v60.get("display") == "flex"
+            and v60.get("firstPos") == "relative" and v60.get("orderOk") and v60.get("prefFlow") == "flow" and v60.get("btnOn")
+            and not v60.get("ghostDrag")
+            and v60.get("backClass") == "" and v60.get("backPos") == "absolute" and v60.get("prefCanvas") == "canvas" and v60.get("btnOff")
+            and v60.get("quickAdded") == 1 and v60.get("quickLast") and v60.get("quickCleared")
+            and v60.get("selKept") and v60.get("moreEnabled")
+            and v60.get("mBtns") == 7 and v60.get("mSels") == 1 and v60.get("mHasMore") and v60.get("mHasInk") and v60.get("mNoHilite")
+            and v60.get("moreStyle") and v60.get("moreHilite") and v60.get("moreInk"), v60))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

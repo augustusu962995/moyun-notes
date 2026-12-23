@@ -6,7 +6,8 @@
    桌面端这些元素由 CSS 隐藏，逻辑不会触发。
    ===================================================================== */
 import { S, currentPage, on, selectSection } from "./store.js";
-import { $, $$, icon, showMenu, toast } from "./util.js";
+import { $, $$, icon, esc, showMenu, toast } from "./util.js";
+import { addBlock, maybeAutoTitle } from "./blocks.js";
 import { openSyncModal } from "./sync.js";
 import { openUpdateSourceModal, checkForUpdate } from "./update.js";
 import { openNotebookVisibility, openLaunchModal, preferredSectionId } from "./ui.js";
@@ -186,21 +187,41 @@ export function initShell() {
   on("page", refreshSyncTip);
   on("structure", refreshSyncTip);
 
+  const insertItems = () => [
+    { label: "新建页面", icon: "plus", run: () => newPage() },
+    "-",
+    { label: "文本", icon: "text", run: () => $('[data-act="text"]')?.click() },
+    { label: "待办清单", icon: "todo", run: () => $('[data-act="todo"]')?.click() },
+    { label: "表格", icon: "table", run: () => $('[data-act="table"]')?.click() },
+    { label: "图片", icon: "image", run: () => $('[data-act="image"]')?.click() },
+    { label: "附件", icon: "file", run: () => $('[data-act="file"]')?.click() },
+    { label: "图文块（文字 + 附件）", icon: "sticky", run: () => $('[data-act="combo"]')?.click() },
+    { label: "手写", icon: "pen", run: () => $('[data-act="ink"]')?.click() },
+    { label: "代码块", icon: "code", run: () => $('[data-act="code"]')?.click() },
+  ];
   $("#fab")?.addEventListener("click", (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    showMenu(r.right - 210, r.top - 6, [
-      { label: "新建页面", icon: "plus", run: () => newPage() },
-      "-",
-      { label: "文本", icon: "text", run: () => $('[data-act="text"]')?.click() },
-      { label: "待办清单", icon: "todo", run: () => $('[data-act="todo"]')?.click() },
-      { label: "表格", icon: "table", run: () => $('[data-act="table"]')?.click() },
-      { label: "图片", icon: "image", run: () => $('[data-act="image"]')?.click() },
-      { label: "附件", icon: "file", run: () => $('[data-act="file"]')?.click() },
-      { label: "图文块（文字 + 附件）", icon: "sticky", run: () => $('[data-act="combo"]')?.click() },
-      { label: "手写", icon: "pen", run: () => $('[data-act="ink"]')?.click() },
-      { label: "代码块", icon: "code", run: () => $('[data-act="code"]')?.click() },
-    ]);
+    showMenu(r.right - 210, r.top - 6, insertItems());
   });
+
+  bindQuickBar(insertItems);
+
+  // 手机端：点进文字块 / 速记输入框时，软键盘弹出前后把光标所在块滚到可视区中间，避免被键盘挡住
+  if (isCompact()) {
+    document.addEventListener("focusin", (e) => {
+      const t = e.target;
+      if (!t || !(t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (!t.closest("#blocks") && !t.closest("#quick-bar")) return;
+      const nudge = () => {
+        try {
+          const el = t.closest(".block") || t;
+          if (el && el.scrollIntoView) el.scrollIntoView({ block: "center", behavior: "smooth" });
+        } catch {}
+      };
+      setTimeout(nudge, 260);
+      setTimeout(nudge, 560);
+    });
+  }
 
   // 页面数据变化只更新标题；视图切换一律由用户动作决定（点页面卡片 / 新建页面 / 返回），
   // 不再在 page 事件里强行跳编辑 —— 那会和「点分区进页面列表」互相顶，形成来回跳。
@@ -227,6 +248,36 @@ export function initShell() {
 
   syncNav();
   syncTitle();
+}
+
+/* ---------- 手机端底部速记条：一条想法 = 一个文字块，回车即保存 ---------- */
+function bindQuickBar(insertItems) {
+  const bar = $("#quick-bar");
+  const input = $("#quick-input");
+  const send = $("#quick-send");
+  const plus = $("#quick-insert");
+  if (!bar || !input) return;
+  const save = () => {
+    const raw = String(input.value || "").replace(/\r/g, "").trim();
+    if (!raw) { input.focus(); return; }
+    if (!currentPage()) { toast("先选一个页面，再记这一条", "err"); return; }
+    const html = raw.split("\n").map((l) => (l ? `<div>${esc(l)}</div>` : "<div><br></div>")).join("");
+    input.value = "";
+    addBlock("text", {}, { html, focus: false, fresh: true });
+    try { maybeAutoTitle(); } catch {}
+    // 新块追加在末尾：滚到底，保持输入框聚焦便于连续记多条
+    const sc = $("#canvas-scroll");
+    if (sc) setTimeout(() => { try { sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); } catch { sc.scrollTop = sc.scrollHeight; } }, 30);
+    try { input.focus({ preventScroll: true }); } catch {}
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); save(); }
+  });
+  send?.addEventListener("click", save);
+  plus?.addEventListener("click", () => {
+    const r = plus.getBoundingClientRect();
+    showMenu(r.right - 210, r.top - 6, insertItems());
+  });
 }
 
 function newPage() {
