@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.58",
-  notes: "v1.3.58：重写文字格式引擎——字号/加粗/颜色改为就地更新样式 span，不再每点一次套一层；修复选中文字后放大缩小没反应、文字块被挤成窄条；历史 49 层嵌套 span 数据自动清洗还原；字号档位 10px 起、范围 8-96px。",
+  version: "1.3.59",
+  notes: "v1.3.59 更新：1) 新建页面固定落在当前所在分区并置顶，默认归属仅在无当前分区时兜底；2) 手机端启动首页去除底部提示文案，启动页设置改为中性描述；3) 明确桌面与安卓统一使用块式富文本编辑器，Markdown 仅用于导入、导出与只读镜像。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.58/inknote-1.3.58.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.59/inknote-1.3.59.exe",
       size: 17093632,
-      sha256: "69a737ed72317b28e13281546438ba097c53b9d9f94baf8851e6ae0eb41ab79c",
+      sha256: "be18664edd0ad91b99acf9301122a3c205b7d06b66a0459ca5f90b11b0f226a6",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.58/inknote-1.3.58.apk",
-      size: 27215012,
-      sha256: "231937f8305029e330f014ffd50b731b3e37d27634c368a9c93a444de1506464",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.59/inknote-1.3.59.apk",
+      size: 27215396,
+      sha256: "060e650353a1809addbaad965f8fd5fd1688eb4a8ddc3defaead4792bdc8f496",
     }
   },
 };
