@@ -606,6 +606,59 @@ export function createPage(sectionId, data = {}) {
   return page;
 }
 
+/* ---------------- 速记箱（碎片归位） ---------------- */
+
+/** 找到「收件箱 / inbox」分区：优先同名分区，其次「收件箱」笔记本下的第一个分区，最后退回第一个分区 */
+export function findInboxSection() {
+  const ds = [];
+  for (const nb of S.db?.notebooks || []) {
+    const walk = (list) => {
+      for (const sec of list || []) {
+        ds.push({ sec, nb });
+        if (sec.children?.length) walk(sec.children);
+      }
+    };
+    walk(nb.sections);
+  }
+  if (!ds.length) return null;
+  const byName = ds.find(({ sec }) => /^(inbox|收件箱)$/i.test(String(sec.name || "").trim()));
+  if (byName) return byName.sec;
+  const byNb = ds.find(({ nb }) => /收件箱/.test(String(nb.name || "")));
+  return (byNb || ds[0]).sec;
+}
+
+/** 速记箱页面：全局唯一（prefs.quickInboxPageId），不存在时在该分区自动创建，不改当前所在页面 */
+export function quickInboxPage() {
+  S.db.prefs ||= {};
+  const keep = S.db.prefs.quickInboxPageId;
+  if (keep && S.db.pages[keep]) return S.db.pages[keep];
+  const sec = findInboxSection();
+  if (!sec) return null;
+  const existed = (sec.pages || []).map((id) => S.db.pages[id]).find((p) => p && p.title === "速记箱");
+  if (existed) { S.db.prefs.quickInboxPageId = existed.id; return existed; }
+  const nb = notebookOfSection(sec.id);
+  const page = {
+    id: uid("pg"),
+    title: "速记箱",
+    tags: [],
+    created: now(),
+    updated: now(),
+    blocks: [],
+    children: [],
+    parentId: null,
+    _v: 0,
+    notebookId: nb ? nb.id : S.notebookId,
+    sectionId: sec.id,
+  };
+  S.db.pages[page.id] = page;
+  sec.pages ||= [];
+  sec.pages.unshift(page.id);
+  S.db.prefs.quickInboxPageId = page.id;
+  markDirty();
+  emit("structure");
+  return page;
+}
+
 /** 页面所在的兄弟列表（顶层页面在 sec.pages，子页面在 parent.children） */
 export function pageSiblings(pageId) {
   const p = getPage(pageId);

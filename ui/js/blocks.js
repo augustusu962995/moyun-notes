@@ -1587,6 +1587,31 @@ export function addBlock(type, opts = {}, extra = {}) {
   return block;
 }
 
+/** 把一段文字作为新的文字块追加到指定页面末尾（不切换当前页面、不重绘当前画布，用于速记箱等后台收集） */
+export function appendTextToPage(page, html) {
+  if (!page) return null;
+  const d = S.db?.prefs?.defaults || {};
+  const blocks = (page.blocks ||= []);
+  let bottom = 0;
+  for (const b of blocks) bottom = Math.max(bottom, (b.y || 0) + (b.h || 80));
+  const y = blocks.length ? bottom + 24 : 0;
+  const block = {
+    id: `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    type: "text",
+    x: 0,
+    y,
+    html: String(html || ""),
+    fresh: true,
+    ...(d.fontFamily ? { fontFamily: d.fontFamily } : {}),
+    ...(d.fontSize ? { size: d.fontSize } : {}),
+    ...(d.lineHeight ? { lineHeight: d.lineHeight } : {}),
+  };
+  blocks.push(block);
+  page.updated = Date.now();
+  markDirty();
+  return block;
+}
+
 export function deleteBlock(id) {
   const page = currentPage();
   if (!page) return;

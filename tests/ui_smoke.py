@@ -844,6 +844,70 @@ def main():
             and v60.get("mBtns") == 7 and v60.get("mSels") == 1 and v60.get("mHasMore") and v60.get("mHasInk") and v60.get("mNoHilite")
             and v60.get("moreStyle") and v60.get("moreHilite") and v60.get("moreInk"), v60))
 
+        # 24. v1.3.61 fragments: quick inbox target, timeline view, organize into new page
+        v61 = json.loads(c.ev("""(async function(){
+          const frag = await import('./js/fragments.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,100));
+          const o = {};
+          const curPage = store.currentPage(); const curId = S.pageId; const curBefore = curPage.blocks.length;
+          const inbox = store.quickInboxPage();
+          o.inboxCreated = !!inbox && inbox.title === '速记箱' && !!store.getSection(inbox.sectionId);
+          o.noJump = S.pageId === curId;
+          const inBefore = inbox ? inbox.blocks.length : -1;
+          S.db.prefs.quickTarget = 'inbox';
+          const qi = document.querySelector('#quick-input'); qi.value = '碎片甲';
+          qi.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+          await new Promise(r=>setTimeout(r,160));
+          o.inboxDelta = inbox.blocks.length - inBefore;
+          o.inboxText = /碎片甲/.test(inbox.blocks[inbox.blocks.length-1].html||'');
+          o.curUntouched = curPage.blocks.length === curBefore && S.pageId === curId;
+          S.db.prefs.quickTarget = 'page';
+          qi.value = '碎片乙'; qi.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+          await new Promise(r=>setTimeout(r,160));
+          o.pageDelta = curPage.blocks.length - curBefore;
+          frag.openFragmentTimeline();
+          await new Promise(r=>setTimeout(r,90));
+          const modal = document.querySelector('#modal-overlay');
+          o.tlOpen = !modal.hidden && /时间线速记/.test(document.querySelector('#modal-title').textContent);
+          const items = [...document.querySelectorAll('.frag-list .frag-item')];
+          o.tlItems = items.length;
+          o.tlHasInbox = items.some(x => /碎片甲/.test(x.textContent));
+          o.tlHasCur = items.some(x => /碎片乙/.test(x.textContent));
+          const first = items[0]; const targetPage = first.dataset.goto; first.click();
+          await new Promise(r=>setTimeout(r,220));
+          o.tlNavigated = S.pageId === targetPage && modal.hidden;
+          const page = store.currentPage();
+          page.blocks = page.blocks.filter(b=>b.type!=='text' && b.type!=='combo');
+          page.blocks.push({id:'b_org1', type:'text', x:0, y:200, html:'整理块二'});
+          page.blocks.push({id:'b_org2', type:'text', x:0, y:10, html:'<b>整理块一</b>'});
+          page.title = '速记箱测试';
+          frag.openOrganizeFragments();
+          await new Promise(r=>setTimeout(r,110));
+          o.orgOpen = !modal.hidden && !!document.querySelector('#org-title');
+          o.orgDefTitle = document.querySelector('#org-title')?.value;
+          document.querySelector('#org-title').value = '归位测试页';
+          const pageCountBefore = Object.keys(S.db.pages).length;
+          document.querySelector('#modal-foot [data-k="ok"]').click();
+          await new Promise(r=>setTimeout(r,260));
+          const np = S.db.pages[S.pageId];
+          o.newPage = {title: np && np.title, added: Object.keys(S.db.pages).length - pageCountBefore, html: np && np.blocks[0] && np.blocks[0].html};
+          o.mergedOrder = !!o.newPage.html && o.newPage.html.indexOf('整理块一') >= 0 && o.newPage.html.indexOf('整理块一') < o.newPage.html.indexOf('整理块二');
+          o.srcCleared = page.blocks.filter(b=>b.type==='text').length === 0;
+          o.modalClosed = modal.hidden;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.61 fragments: quick inbox target, timeline modal, organize into new page",
+            v61.get("inboxCreated") and v61.get("noJump") and v61.get("inboxDelta") == 1 and v61.get("inboxText") and v61.get("curUntouched")
+            and v61.get("pageDelta") == 1
+            and v61.get("tlOpen") and v61.get("tlItems", 0) >= 2 and v61.get("tlHasInbox") and v61.get("tlHasCur") and v61.get("tlNavigated")
+            and v61.get("orgOpen") and v61.get("orgDefTitle") == "速记箱测试 · 整理"
+            and v61.get("newPage", {}).get("title") == "归位测试页" and v61.get("newPage", {}).get("added") == 1
+            and v61.get("mergedOrder") and v61.get("srcCleared") and v61.get("modalClosed"), v61))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

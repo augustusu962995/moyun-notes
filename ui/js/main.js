@@ -30,6 +30,7 @@ import {
   importPackFromFile, exportCustomPackFile, showPackShareCode, showImportCodeModal,
 } from "./packs.js";
 import { pageToMarkdown, pageToHtml, notebookToHtml } from "./exporters.js";
+import { openFragmentTimeline, openOrganizeFragments } from "./fragments.js";
 import {
   $, $$, icon, esc, toast, openModal, closeModal, confirmModal, promptModal, showMenu, debounce, fmtTime, fmtSize, stripHtml,
 } from "./util.js";
@@ -352,6 +353,9 @@ function bindMenuBar() {
       ],
       home: [
         { label: "新建页面", icon: "plus", run: () => { ui.createPageFlow?.(); } },
+        { label: "时间线速记…", icon: "history", run: openFragmentTimeline },
+        { label: "碎片归位（合并本页文字）…", icon: "sticky", run: openOrganizeFragments },
+        "-",
         { label: "插入文本", icon: "text", run: () => B.addBlock("text", {}, { focus: true, html: "" }) },
         "-",
         { label: "撤销 (Ctrl+Z)", icon: "undo", run: () => undo() },

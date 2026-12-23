@@ -5,9 +5,10 @@
    - FAB 新建页面
    桌面端这些元素由 CSS 隐藏，逻辑不会触发。
    ===================================================================== */
-import { S, currentPage, on, selectSection } from "./store.js";
+import { S, currentPage, on, selectSection, selectPage, markDirty, quickInboxPage } from "./store.js";
 import { $, $$, icon, esc, showMenu, toast } from "./util.js";
-import { addBlock, maybeAutoTitle } from "./blocks.js";
+import { addBlock, maybeAutoTitle, appendTextToPage, renderCanvas } from "./blocks.js";
+import { openFragmentTimeline, openOrganizeFragments } from "./fragments.js";
 import { openSyncModal } from "./sync.js";
 import { openUpdateSourceModal, checkForUpdate } from "./update.js";
 import { openNotebookVisibility, openLaunchModal, preferredSectionId } from "./ui.js";
@@ -113,6 +114,27 @@ function toggleTheme() {
   $("#btn-theme")?.click();
 }
 
+/* ---------- 速记目标：当前页 / 速记箱 ---------- */
+function quickTarget() {
+  return S.db?.prefs?.quickTarget === "inbox" ? "inbox" : "page";
+}
+function toggleQuickTarget() {
+  const next = quickTarget() === "inbox" ? "page" : "inbox";
+  S.db.prefs ||= {};
+  S.db.prefs.quickTarget = next;
+  markDirty();
+  if (next === "inbox") { try { quickInboxPage(); } catch {} }
+  const qi = $("#quick-input");
+  if (qi) qi.placeholder = next === "inbox" ? "记一条到速记箱，回车保存…" : "记一条，回车保存…";
+  toast(next === "inbox" ? "之后的速记会存到「速记箱」" : "之后的速记会追加到当前页面", "ok");
+}
+function openQuickInbox() {
+  const pg = quickInboxPage();
+  if (!pg) { toast("找不到可用的收件箱分区", "err"); return; }
+  selectPage(pg.id);
+  if (isCompact()) setView("editor", true);
+}
+
 export function initShell() {
   // 手机冷启动落位：默认隐私首页（不露出上次看的笔记），用户可在设置里改为笔记本列表。
   // 桌面端 body[data-view] 的初值 editor 保持不变。
@@ -162,6 +184,10 @@ export function initShell() {
       { label: "启动页与默认位置", icon: "grid", run: () => openLaunchModal() },
       "-",
       { label: "新建页面", icon: "plus", run: () => newPage() },
+      { label: "速记箱", icon: "sticky", run: openQuickInbox },
+      { label: "时间线速记…", icon: "history", run: openFragmentTimeline },
+      { label: "碎片归位（合并本页文字）…", icon: "text", run: openOrganizeFragments },
+      "-",
       { label: "插入表格", icon: "table", run: () => $('[data-act="table"]')?.click() },
       { label: "显示的笔记本", icon: "eyeoff", run: () => openNotebookVisibility() },
       { label: "最近删除", icon: "trash", run: () => $('[data-rail="trash"]')?.click() },
@@ -189,6 +215,11 @@ export function initShell() {
 
   const insertItems = () => [
     { label: "新建页面", icon: "plus", run: () => newPage() },
+    "-",
+    { label: quickTarget() === "inbox" ? "速记保存到：速记箱（点此改为当前页）" : "速记保存到：当前页（点此改为速记箱）", icon: "sticky", run: toggleQuickTarget },
+    { label: "打开速记箱", icon: "notebook", run: openQuickInbox },
+    { label: "速记时间线…", icon: "history", run: openFragmentTimeline },
+    { label: "碎片归位（合并本页文字）…", icon: "sticky", run: openOrganizeFragments },
     "-",
     { label: "文本", icon: "text", run: () => $('[data-act="text"]')?.click() },
     { label: "待办清单", icon: "todo", run: () => $('[data-act="todo"]')?.click() },
@@ -257,17 +288,32 @@ function bindQuickBar(insertItems) {
   const send = $("#quick-send");
   const plus = $("#quick-insert");
   if (!bar || !input) return;
+  input.placeholder = quickTarget() === "inbox" ? "记一条到速记箱，回车保存…" : "记一条，回车保存…";
+  const scrollEnd = () => {
+    const sc = $("#canvas-scroll");
+    if (sc) setTimeout(() => { try { sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); } catch { sc.scrollTop = sc.scrollHeight; } }, 30);
+  };
   const save = () => {
     const raw = String(input.value || "").replace(/\r/g, "").trim();
     if (!raw) { input.focus(); return; }
-    if (!currentPage()) { toast("先选一个页面，再记这一条", "err"); return; }
     const html = raw.split("\n").map((l) => (l ? `<div>${esc(l)}</div>` : "<div><br></div>")).join("");
+    if (quickTarget() === "inbox") {
+      // 速记箱模式：追加到速记箱页面，不切换当前页面；正在看速记箱时同步刷新画布
+      const inbox = quickInboxPage();
+      if (!inbox) { toast("找不到可用的收件箱分区", "err"); return; }
+      input.value = "";
+      appendTextToPage(inbox, html);
+      if (S.pageId === inbox.id) { renderCanvas(); scrollEnd(); }
+      toast("已记入速记箱", "ok");
+      try { input.focus({ preventScroll: true }); } catch {}
+      return;
+    }
+    if (!currentPage()) { toast("先选一个页面，再记这一条", "err"); return; }
     input.value = "";
     addBlock("text", {}, { html, focus: false, fresh: true });
     try { maybeAutoTitle(); } catch {}
     // 新块追加在末尾：滚到底，保持输入框聚焦便于连续记多条
-    const sc = $("#canvas-scroll");
-    if (sc) setTimeout(() => { try { sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); } catch { sc.scrollTop = sc.scrollHeight; } }, 30);
+    scrollEnd();
     try { input.focus({ preventScroll: true }); } catch {}
   };
   input.addEventListener("keydown", (e) => {
