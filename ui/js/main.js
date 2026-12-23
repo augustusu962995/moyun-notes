@@ -813,7 +813,7 @@ function bindSearch() {
 /* ================= 模板 ================= */
 
 function useTemplate(name, blocks) {
-  // 与「新建页面」一致：优先落到设置里的默认归属，而不是当前所在分区
+  // 与「新建页面」一致：落在当前所在分区（没有当前分区时才回退到设置里的默认归属）
   const p = createPage(ui.preferredSectionId() || S.sectionId, { title: name, blocks, tags: [] });
   closeModal();
   ui.renderAll();

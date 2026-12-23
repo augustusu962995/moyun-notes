@@ -40,3 +40,18 @@ AI API Key（`ai.apiKey` / `ai.audioApiKey`）、COS SecretKey（`sync.key`）�
 - 其它平台：`<数据目录>/secrets.json`（应用私有目录）。
 
 读取 `inknote.json` 时自动回填到内存，因此导出、同步脱敏（`sanitize_for_sync` 仍整体移除 `prefs.ai` 与 `prefs.sync`）等逻辑保持不变。
+
+## 4. 编辑器形态：块式富文本（Windows / Android 同一套），不是 Markdown 编辑器
+
+这是明确的产品与架构决策，避免“一边富文本、一边 Markdown”出现双真源冲突：
+
+- **安卓端没有独立的 Markdown 编辑器**。Android APK 与 Windows 桌面版打包的是同一份 `ui/`（Tauri Android 壳 + 同一套 HTML/CSS/JS）。原生 Android 层只负责分享入口（`ACTION_SEND` → `window.__inknoteShare`），不提供第二套编辑界面。
+- **页面唯一真源是 `pages[id].blocks`**：自由画布上的块数组。文字块（`type: "text"` / `"combo"`）的 `html` 字段保存受限内联 HTML（如 `<span style="font-size:16px;color:…">`、`<b>`、`<div>` 分行），编辑态是 `contenteditable` 富文本，由 `ui/js/richfmt.js` 的纯 DOM 格式引擎改样式，渲染/保存前经 `sanitizeHtml()` 清洗；在线表格是 `rows/cols/widths/heights` 结构化数据，xlsx 导入表格保留保真 `table` 结构，待办/代码/图片/附件各有结构字段。**任何页面都不存在“Markdown 源文本”这种编辑态。**
+- **Markdown 只是边界格式，不参与编辑**：
+  - 导入：`.md / .markdown / .txt`、Obsidian 仓库、Notion 导出 ZIP → 一次性解析成块（`ui/js/migrate`、`main.js`），之后就是普通富文本页面；
+  - 导出：页面 → Markdown / 整本 → Obsidian 兼容仓库 `.zip`；
+  - 只读镜像：`mirror/vault/*.md` 每次保存后生成，修改镜像不会回写主数据（见第 2 节）。
+- **禁止事项（防止冲突）**：
+  1. 不得在同一页面同时维护 `markdown` 与 `html` 两个可编辑真源；
+  2. 不在安卓端另做“Markdown 模式”编辑器；若未来需要 Markdown 输入体验，只能作为「导入 / 导出 / 只读预览」边界，或整页转换（导出 Markdown → 再导入为新页面），不得原地双向同步；
+  3. 粘贴进文字块的 Markdown 纯文本按字面文字处理（不自动渲染），需要结构化时走「导入」或粘贴已转换的 HTML。

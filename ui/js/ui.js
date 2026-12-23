@@ -96,13 +96,18 @@ export async function addNotebookFlow() {
   toast(`已创建笔记本「${name}」`, "ok");
 }
 
-/* ================= 启动页 / 新页面默认归属 ================= */
+/* ================= 启动页 / 新页面归属 ================= */
 
-/** 新页面优先落到用户设定的默认分区；未设定则沿用当前分区 */
+/** 新建页面落在哪个分区：
+ *  1. 正在某个分区里（S.sectionId 有效）→ 永远落在当前分区——用户在哪个笔记本/分区里点新建，就建在哪里，绝不跳去别的笔记本；
+ *  2. 当前没有任何分区上下文（首次启动 / 尚未选中分区）→ 才用设置里的默认归属；
+ *  3. 都没设 → 第一个笔记本的第一个分区。
+ *  v1.3.59 之前第 1 步排在第 2 步之后，导致设置了默认分区后，在别的笔记本里点「+」也会被拽到收件箱。 */
 export function preferredSectionId() {
+  if (S.sectionId && getSection(S.sectionId)) return S.sectionId;
   const def = S.db.prefs?.defaultSectionId;
   if (def && getSection(def)) return def;
-  return S.sectionId || S.db.notebooks[0]?.sections[0]?.id || null;
+  return S.db.notebooks[0]?.sections[0]?.id || null;
 }
 
 /** 收集所有分区（含子分区），按笔记本分组，供下拉选择 */
@@ -124,7 +129,7 @@ export function openLaunchModal() {
   const prefs = S.db.prefs || (S.db.prefs = {});
   const launch = prefs.mobileLaunch || "home";
   const defSec = prefs.defaultSectionId || "";
-  const secOpts = ['<option value="">跟随当前分区</option>']
+  const secOpts = ['<option value="">跟随当前分区（不指定）</option>']
     .concat(collectSections().map((s) => `<option value="${esc(s.id)}" ${defSec === s.id ? "selected" : ""}>${esc(s.name)}</option>`))
     .join("");
   openModal({
@@ -133,15 +138,15 @@ export function openLaunchModal() {
       <p class="sync-tip">只影响之后的启动与新建，已有内容不会被改动。</p>
       <label>手机打开时先显示
         <select id="lg-launch" class="btn">
-          <option value="home" ${launch === "home" ? "selected" : ""}>隐私首页（推荐）</option>
+          <option value="home" ${launch === "home" ? "selected" : ""}>首页（推荐）</option>
           <option value="notebooks" ${launch === "notebooks" ? "selected" : ""}>笔记本列表</option>
         </select>
       </label>
-      <p class="sync-tip">隐私首页需点一次才进入，避免直接露出上次看的资料。</p>
-      <label>新页面默认归属
+      <p class="sync-tip">选「首页」时，打开应用先显示首页，点「进入笔记本」后再开始使用。</p>
+      <label>无当前分区时的默认归属
         <select id="lg-sec" class="btn">${secOpts}</select>
       </label>
-      <p class="sync-tip">选择后，快捷新建的页面会放进这个分区；「跟随当前分区」保持原行为。</p>
+      <p class="sync-tip">新建页面永远落在你正在看的分区（在「工作」里点 + 就建在「工作」，不会跳到别的笔记本）。这里只决定还没有进入任何分区时（例如首次启动）新建页面放到哪里；选「跟随当前分区」则不指定。</p>
     </div>`,
     foot: `<button class="btn" data-k="cancel">取消</button><button class="btn primary" data-k="ok">保存</button>`,
     onMount: (body, foot) => {

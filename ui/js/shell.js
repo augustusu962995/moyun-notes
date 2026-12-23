@@ -230,7 +230,7 @@ export function initShell() {
 }
 
 function newPage() {
-  // 走和按钮一致的默认归属逻辑（设置里指定的分区优先）
+  // 与按钮一致：优先当前分区；没有当前分区时才用设置里的默认归属
   const sec = preferredSectionId();
   if (sec) selectSection(sec);
   $("#btn-new-page")?.click();

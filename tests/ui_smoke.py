@@ -718,6 +718,48 @@ def main():
             sane.get("spans", 99) <= 8 and not sane.get("bad") and sane.get("px") == ["12px", "12px"]
             and sane.get("text") == "支付宝简历4块左右一个", {k: v for k, v in sane.items() if k != "html"}))
 
+
+        # 22. new page stays in the CURRENT section even when prefs.defaultSectionId points elsewhere (v1.3.59)
+        news = json.loads(c.ev("""(async function(){
+          const store = await import('./js/store.js');
+          const ui = await import('./js/ui.js');
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const S = store.S;
+          const cur = S.sectionId;
+          const curSec = store.getSection(cur);
+          const all = [];
+          for (const nb of S.db.notebooks) { const walk = (l) => (l||[]).forEach(s => { all.push({id:s.id, name:s.name, sec:s}); walk(s.children); }); walk(nb.sections); }
+          const other = all.find(x => x.id !== cur && /inbox|收件箱/i.test(x.name)) || all.find(x => x.id !== cur);
+          const prevDef = S.db.prefs.defaultSectionId || '';
+          S.db.prefs.defaultSectionId = other.id;
+          const curBefore = curSec.pages.length, otherBefore = other.sec.pages.length;
+          const curPageBefore = S.pageId;
+          document.querySelector('#btn-new-page').click();
+          await new Promise(r=>setTimeout(r,260));
+          const created = S.db.pages[S.pageId];
+          const o = {cur, other: other.id, curName: curSec.name, otherName: other.name,
+                     createdSec: created && created.sectionId, createdTitle: created && created.title,
+                     isTop: curSec.pages[0] === S.pageId, curDelta: curSec.pages.length - curBefore,
+                     otherDelta: other.sec.pages.length - otherBefore, sectionNow: S.sectionId,
+                     pageChanged: S.pageId !== curPageBefore};
+          // fallback: only when there is no valid current section
+          const keep = S.sectionId;
+          S.sectionId = null; o.fbNull = ui.preferredSectionId();
+          S.sectionId = 'sec_does_not_exist'; o.fbBad = ui.preferredSectionId();
+          S.sectionId = keep; o.fbCur = ui.preferredSectionId();
+          S.db.prefs.defaultSectionId = prevDef;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("new page lands in current section (defaultSectionId only as fallback when no section)",
+            news.get("cur") and news.get("other") and news.get("cur") != news.get("other")
+            and news.get("createdSec") == news.get("cur") and news.get("createdSec") != news.get("other")
+            and news.get("sectionNow") == news.get("cur") and news.get("curDelta") == 1 and news.get("otherDelta") == 0
+            and news.get("isTop") and news.get("pageChanged") and news.get("createdTitle") == "无标题页面"
+            and news.get("fbNull") == news.get("other") and news.get("fbBad") == news.get("other")
+            and news.get("fbCur") == news.get("cur"), news))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
