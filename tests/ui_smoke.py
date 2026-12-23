@@ -1012,6 +1012,70 @@ def main():
             and v62.get("snap", {}).get("guideDuring") and v62.get("snap", {}).get("aligned") and v62.get("snap", {}).get("guideCleared")
             and v62.get("deleted"), v62))
 
+        # 26. v1.3.63 timeline filters: keyword search, tag filter, scope (quick / inbox)
+        v63 = json.loads(c.ev("""(async function(){
+          const frag = await import('./js/fragments.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,100));
+          const o = {};
+          const page = store.currentPage();
+          const B = await import('./js/blocks.js');
+          const inboxPg = store.quickInboxPage();
+          if (inboxPg && !inboxPg.blocks.some(b=>/速记箱碎片/.test(b.html||''))) B.appendTextToPage(inboxPg, '<div>速记箱碎片</div>');
+          page.tags = ['回顾标签'];
+          if (!page.blocks.some(b=>b.type==='text' && /白板块三|碎片回顾/.test(b.html||''))) {
+            page.blocks.push({id:'b_t26', type:'text', x:0, y:0, html:'白板块三'});
+          }
+          if (!page.blocks.some(b=>/白板块三/.test(b.html||''))) page.blocks.push({id:'b_t26b', type:'text', x:0, y:40, html:'白板块三'});
+          const modal = document.querySelector('#modal-overlay');
+          frag.openFragmentTimeline();
+          await new Promise(r=>setTimeout(r,160));
+          const q = document.querySelector('#frag-q'), scope = document.querySelector('#frag-scope'), list = document.querySelector('#frag-list');
+          o.controls = !!q && !!scope && scope.options.length === 3 && !!document.querySelector('#frag-tags .frag-tag');
+          const base = list.querySelectorAll('.frag-item').length;
+          o.base = base;
+          q.value = '白板块三'; q.dispatchEvent(new Event('input', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          o.searchItems = list.querySelectorAll('.frag-item').length;
+          o.searchOk = o.searchItems === 1 && /白板块三/.test(list.querySelector('.frag-text').textContent);
+          q.value = '不存在的碎片xyz'; q.dispatchEvent(new Event('input', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          o.emptyState = list.querySelectorAll('.frag-item').length === 0 && !!list.querySelector('.frag-empty');
+          q.value = ''; q.dispatchEvent(new Event('input', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          const tagBtn = [...document.querySelectorAll('#frag-tags .frag-tag')].find(b=>b.dataset.tag === '回顾标签');
+          o.hasTag = !!tagBtn;
+          tagBtn?.click();
+          await new Promise(r=>setTimeout(r,50));
+          o.tagItems = list.querySelectorAll('.frag-item').length;
+          o.tagOn = !!document.querySelector('#frag-tags .frag-tag.is-on[data-tag="回顾标签"]');
+          o.tagOk = o.tagItems === 1 && /白板块三/.test(list.querySelector('.frag-text').textContent);
+          document.querySelector('#frag-tags .frag-tag[data-tag=""]').click();
+          await new Promise(r=>setTimeout(r,50));
+          scope.value = 'quick'; scope.dispatchEvent(new Event('change', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          o.quickItems = list.querySelectorAll('.frag-item').length;
+          o.quickAllFromBox = o.quickItems >= 1 && [...list.querySelectorAll('.frag-src')].every(x=>/速记箱/.test(x.textContent));
+          scope.value = 'inbox'; scope.dispatchEvent(new Event('change', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          o.inboxItems = list.querySelectorAll('.frag-item').length;
+          scope.value = 'all'; scope.dispatchEvent(new Event('change', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,50));
+          o.hintOk = /共 \\d+ 条碎片/.test(document.querySelector('#frag-hint').textContent);
+          o.afterAll = list.querySelectorAll('.frag-item').length === base;
+          o.modalOpen = !modal.hidden;
+          document.querySelector('#modal-close')?.click();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.63 timeline filters: search box, tag chips, scope quick / inbox",
+            v63.get("controls") and v63.get("base", 0) >= 2 and v63.get("searchOk") and v63.get("emptyState")
+            and v63.get("hasTag") and v63.get("tagOn") and v63.get("tagOk")
+            and v63.get("quickItems", 0) >= 1 and v63.get("quickAllFromBox")
+            and v63.get("inboxItems", 0) >= 1 and v63.get("hintOk") and v63.get("afterAll") and v63.get("modalOpen"), v63))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

@@ -3,7 +3,7 @@
    - 碎片 = 页面里的文字块（text / combo）。所有页面都可被收进时间线，只读聚合，不改数据。
    - 「碎片归位」把当前页按画布顺序排列的多个文字块合并为一篇新页面，放进指定分区，
      可选把原碎片从当前页移除，形成「速记箱 → 整理成页 → 归档到笔记本」的闭环。 */
-import { S, currentPage, getSection, createPage, selectPage, markDirty } from "./store.js";
+import { S, currentPage, getSection, createPage, selectPage, markDirty, findInboxSection } from "./store.js";
 import { esc, stripHtml, openModal, closeModal, toast, fmtTime } from "./util.js";
 
 /** 收集全库文字碎片（按页面更新时间倒序） */
@@ -22,6 +22,8 @@ export function collectFragments(limit = 160) {
         text: plain,
         ts: pg.updated || pg.created || 0,
         tags: pg.tags || [],
+        sectionId: pg.sectionId || "",
+        isQuick: pg.id === S.db.prefs?.quickInboxPageId || pg.title === "速记箱",
       });
     }
   }
@@ -38,27 +40,49 @@ function dayLabel(ts) {
   return `${sameDay ? "今天 · " : ""}${y}${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-/** 时间线速记：按日期分组列出全库文字碎片，点一条跳到对应页面并定位到该块 */
+function inboxSectionIdSet() {
+  const inbox = findInboxSection();
+  const ids = new Set();
+  const walk = (sec) => { if (!sec) return; ids.add(sec.id); (sec.children || []).forEach(walk); };
+  walk(inbox);
+  return ids;
+}
+
+/** 时间线速记：按日期分组列出全库文字碎片；支持关键词搜索、标签筛选与来源范围（全部 / 速记箱 / 收件箱分区） */
 export function openFragmentTimeline() {
-  const frags = collectFragments();
-  const groups = [];
-  for (const f of frags) {
-    const label = dayLabel(f.ts);
-    let g = groups[groups.length - 1];
-    if (!g || g.label !== label) { g = { label, items: [] }; groups.push(g); }
-    g.items.push(f);
+  const all = collectFragments(400);
+  if (!all.length) {
+    openModal({
+      title: "时间线速记",
+      wide: true,
+      body: `<div class="frag-empty">还没有文字碎片。在任意页面写下一段文字，或在手机端用底部速记条记一条，这里就会出现。</div>`,
+      foot: `<button class="btn primary" data-k="cancel">关闭</button>`,
+      onMount: (b, foot) => { foot.querySelector('[data-k="cancel"]').onclick = () => closeModal(); },
+    });
+    return;
   }
-  const body = frags.length
-    ? `<div class="frag-hint">共 ${frags.length} 条文字碎片 · 点一条跳到所在页面</div>
-       <div class="frag-list">${groups.map((g) => `
-         <div class="frag-day">${esc(g.label)}</div>
-         ${g.items.map((f) => `
-           <div class="frag-item" role="button" tabindex="0" data-goto="${esc(f.pageId)}" data-block="${esc(f.blockId)}">
-             <div class="frag-text">${esc(f.text.length > 110 ? f.text.slice(0, 110) + "…" : f.text)}</div>
-             <div class="frag-meta"><span class="frag-src">${esc(f.title)}${f.tags?.length ? ` · ${esc(f.tags.slice(0, 3).map((t) => "#" + t).join(" "))}` : ""}</span><span>${esc(fmtTime(f.ts))}</span></div>
-           </div>`).join("")}`).join("")}
-       </div>`
-    : `<div class="frag-empty">还没有文字碎片。在任意页面写下一段文字，或在手机端用底部速记条记一条，这里就会出现。</div>`;
+  const inInbox = inboxSectionIdSet();
+  for (const f of all) f.inInbox = inInbox.has(f.sectionId);
+  const tagCount = new Map();
+  for (const f of all) for (const t of f.tags) tagCount.set(t, (tagCount.get(t) || 0) + 1);
+  const topTags = [...tagCount.entries()].sort((a2, b2) => b2[1] - a2[1] || a2[0].localeCompare(b2[0], "zh-CN")).slice(0, 12);
+  const state = { q: "", scope: "all", tag: "" };
+  const hasQuick = all.some((f) => f.isQuick);
+  const hasInbox = all.some((f) => f.inInbox);
+
+  const body = `
+    <div class="frag-toolbar">
+      <label class="frag-search"><svg class="mini"><use href="#i-search"/></svg><input id="frag-q" type="text" placeholder="搜索碎片内容 / 页面标题 / 标签…" autocomplete="off" /></label>
+      <select id="frag-scope" class="frag-scope" title="按来源范围筛选">
+        <option value="all">全部页面</option>
+        <option value="quick" ${hasQuick ? "" : "disabled"}>仅速记箱</option>
+        <option value="inbox" ${hasInbox ? "" : "disabled"}>仅收件箱分区</option>
+      </select>
+    </div>
+    <div class="frag-tags" id="frag-tags"></div>
+    <div class="frag-hint" id="frag-hint"></div>
+    <div class="frag-list" id="frag-list"></div>`;
+
   openModal({
     title: "时间线速记",
     wide: true,
@@ -66,6 +90,49 @@ export function openFragmentTimeline() {
     foot: `<button class="btn primary" data-k="cancel">关闭</button>`,
     onMount: (b, foot) => {
       foot.querySelector('[data-k="cancel"]').onclick = () => closeModal();
+      const qI = b.querySelector("#frag-q");
+      const scopeI = b.querySelector("#frag-scope");
+      const tagsBox = b.querySelector("#frag-tags");
+      const hint = b.querySelector("#frag-hint");
+      const list = b.querySelector("#frag-list");
+
+      const render = () => {
+        const q = state.q.trim().toLowerCase();
+        const frags = all.filter((f) => {
+          if (state.scope === "quick" && !f.isQuick) return false;
+          if (state.scope === "inbox" && !f.inInbox) return false;
+          if (state.tag && !f.tags.includes(state.tag)) return false;
+          if (q) {
+            const hay = `${f.text} ${f.title} ${f.tags.join(" ")}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        const filtered = !!(q || state.scope !== "all" || state.tag);
+        tagsBox.innerHTML =
+          `<button class="frag-tag ${!state.tag ? "is-on" : ""}" data-tag="">全部标签</button>` +
+          topTags.map(([t, n]) => `<button class="frag-tag ${state.tag === t ? "is-on" : ""}" data-tag="${esc(t)}">#${esc(t)}<em>${n}</em></button>`).join("");
+        hint.textContent = `共 ${all.length} 条碎片${filtered ? ` · 当前匹配 ${frags.length} 条` : ""} · 点一条跳到所在页面并定位`;
+        if (!frags.length) {
+          list.innerHTML = `<div class="frag-empty">没有匹配的碎片，换个关键词或清除筛选试试。</div>`;
+          return;
+        }
+        const groups = [];
+        for (const f of frags) {
+          const label = dayLabel(f.ts);
+          let g = groups[groups.length - 1];
+          if (!g || g.label !== label) { g = { label, items: [] }; groups.push(g); }
+          g.items.push(f);
+        }
+        list.innerHTML = groups.map((g) => `
+          <div class="frag-day">${esc(g.label)}</div>
+          ${g.items.map((f) => `
+            <div class="frag-item" role="button" tabindex="0" data-goto="${esc(f.pageId)}" data-block="${esc(f.blockId)}">
+              <div class="frag-text">${esc(f.text.length > 110 ? f.text.slice(0, 110) + "…" : f.text)}</div>
+              <div class="frag-meta"><span class="frag-src">${esc(f.title)}${f.tags?.length ? ` · ${esc(f.tags.slice(0, 3).map((t) => "#" + t).join(" "))}` : ""}</span><span>${esc(fmtTime(f.ts))}</span></div>
+            </div>`).join("")}`).join("");
+      };
+
       const go = (el) => {
         const pageId = el.dataset.goto;
         const blockId = el.dataset.block;
@@ -81,10 +148,31 @@ export function openFragmentTimeline() {
           }
         }, 120);
       };
-      b.querySelectorAll(".frag-item").forEach((el) => {
-        el.onclick = () => go(el);
-        el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(el); } };
+
+      qI.addEventListener("input", () => { state.q = qI.value; render(); });
+      qI.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); list.querySelector(".frag-item")?.click(); }
       });
+      scopeI.addEventListener("change", () => { state.scope = scopeI.value; render(); });
+      tagsBox.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-tag]");
+        if (!btn) return;
+        state.tag = state.tag === btn.dataset.tag ? "" : btn.dataset.tag;
+        render();
+      });
+      list.addEventListener("click", (e) => {
+        const el = e.target.closest(".frag-item");
+        if (el) go(el);
+      });
+      list.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const el = e.target.closest(".frag-item");
+        if (el) { e.preventDefault(); go(el); }
+      });
+      render();
+      // 桌面端自动聚焦搜索框便于直接输入；手机端不自动聚焦，避免键盘一弹出就把碎片列表盖住
+      const compact = !!(window.matchMedia && window.matchMedia("(max-width: 640px)").matches);
+      if (!compact) setTimeout(() => { try { qI.focus({ preventScroll: true }); } catch {} }, 80);
     },
   });
 }
