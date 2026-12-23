@@ -2983,3 +2983,35 @@ body[data-layout="flow"] .block.b-text::before, body[data-layout="flow"] .block.
 .organize-form input[type="text"]:focus, .organize-form select:focus { border-color: var(--md-primary); }
 .organize-form label.chk { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--md-on-surface-variant); }
 .organize-form label.chk input { width: 18px; height: 18px; accent-color: var(--md-primary); }
+
+/* =====================================================================
+   22. 白板增强：框选、吸附参考线、选中对齐工具条、分组
+   ===================================================================== */
+.marquee {
+  position: fixed; z-index: 500; pointer-events: none;
+  border: 1px solid var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  border-radius: 2px;
+}
+body.marquee-on, body.marquee-on #blocks .block { cursor: crosshair !important; user-select: none; }
+.snap-guide { position: absolute; z-index: 70; pointer-events: none; opacity: .9; }
+.snap-guide.v { top: -3000px; height: 9000px; width: 0; border-left: 1px dashed var(--md-primary); }
+.snap-guide.h { left: -3000px; width: 9000px; height: 0; border-top: 1px dashed var(--md-primary); }
+.sel-bar {
+  position: fixed; z-index: 300; display: flex; align-items: center; gap: 1px;
+  padding: 4px 5px; box-sizing: border-box; max-width: calc(100vw - 16px);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.14);
+  white-space: nowrap; overflow-x: auto; scrollbar-width: none;
+}
+.sel-bar::-webkit-scrollbar { height: 0; }
+.sel-bar[hidden] { display: none; }
+.sb-btn {
+  height: 28px; padding: 0 8px; border-radius: 7px; border: 0; background: transparent;
+  color: var(--md-on-surface-variant); font-size: 12px; font-family: inherit; cursor: pointer; flex: 0 0 auto;
+}
+.sb-btn:hover:not(:disabled) { background: var(--md-on-surface-12); color: var(--md-on-surface); }
+.sb-btn:disabled { opacity: .35; cursor: default; }
+.sb-sep { width: 1px; height: 16px; background: var(--md-outline-variant); margin: 0 3px; flex: 0 0 auto; }
+@media (max-width: 640px) { .sel-bar { display: none !important; } }

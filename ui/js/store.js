@@ -11,6 +11,7 @@ export const S = {
   notebookId: null,
   sectionId: null,
   selBlock: null,
+  selBlocks: [],
   editingBlock: null,
   zoom: 1,
   panelOpen: false,
@@ -369,6 +370,7 @@ export function selectPage(pageId, opts = {}) {
   S.sectionId = p.sectionId;
   S.notebookId = p.notebookId;
   S.selBlock = null;
+  S.selBlocks = [];
   S.db.prefs.lastPage = pageId;
   S.undo = [];
   S.redo = [];

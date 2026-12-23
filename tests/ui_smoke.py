@@ -908,6 +908,110 @@ def main():
             and v61.get("newPage", {}).get("title") == "归位测试页" and v61.get("newPage", {}).get("added") == 1
             and v61.get("mergedOrder") and v61.get("srcCleared") and v61.get("modalClosed"), v61))
 
+        # 25. v1.3.62 whiteboard: marquee multi-select, group drag, smart guides, align/distribute, group
+        v62 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,100));
+          const o = {};
+          B.setLayout('canvas');
+          const page = store.currentPage();
+          page.blocks = [];
+          S.selBlock = null; S.selBlocks = [];
+          B.renderCanvas();
+          await new Promise(r=>setTimeout(r,60));
+          B.addBlock('text', {x:20, y:40}, {html:'白板块一'});
+          B.addBlock('text', {x:300, y:140}, {html:'白板块二'});
+          B.addBlock('text', {x:120, y:280}, {html:'白板块三'});
+          await new Promise(r=>setTimeout(r,120));
+          const blocks = page.blocks.slice();
+          const b1 = blocks[0], b2 = blocks[1], b3 = blocks[2];
+          const rectOf = (b) => document.querySelector('.block[data-id="' + b.id + '"]').getBoundingClientRect();
+          // --- marquee select all three ---
+          const sheet = document.querySelector('#sheet');
+          const W = window.innerWidth, H = window.innerHeight;
+          sheet.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, pointerType:'mouse', pointerId:11, clientX:4, clientY:4}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:11, clientX:W-4, clientY:H-4}));
+          o.marqueeShown = !!document.querySelector('.marquee');
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:11, clientX:W-4, clientY:H-4}));
+          await new Promise(r=>setTimeout(r,60));
+          o.marqSel = (S.selBlocks || []).slice();
+          o.marqActive = document.querySelectorAll('.block.is-active').length;
+          const bar = document.getElementById('sel-bar');
+          o.barShown = !!bar && !bar.hidden && !!bar.querySelector('[data-sb="group"]');
+          // --- distribute horizontally (gaps equal) + align left/top ---
+          const offW = (b) => document.querySelector('.block[data-id="' + b.id + '"]').offsetWidth;
+          B.alignSelection('hdist');
+          await new Promise(r=>setTimeout(r,60));
+          const sortedX = [...blocks].sort((a,b)=>a.x-b.x);
+          const gaps = [];
+          for (let i = 1; i < sortedX.length; i++) gaps.push(sortedX[i].x - (sortedX[i-1].x + offW(sortedX[i-1])));
+          o.gaps = gaps; o.distOk = gaps.length === 2 && Math.abs(gaps[0] - gaps[1]) <= 2;
+          B.alignSelection('left');
+          await new Promise(r=>setTimeout(r,50));
+          o.leftAligned = new Set(blocks.map(b=>b.x)).size === 1 && blocks[0].x === 20;
+          B.alignSelection('top');
+          await new Promise(r=>setTimeout(r,50));
+          o.topAligned = new Set(blocks.map(b=>b.y)).size === 1 && blocks[0].y === 40;
+          // --- group / auto select / ungroup ---
+          B.groupSelected();
+          await new Promise(r=>setTimeout(r,80));
+          o.grouped = blocks.every(b=>!!b.group) && new Set(blocks.map(b=>b.group)).size === 1 && document.querySelectorAll('.block.is-grouped').length === 3;
+          B.selectBlock(b2.id);
+          await new Promise(r=>setTimeout(r,40));
+          o.groupSel = (S.selBlocks || []).length === 3;
+          B.ungroupSelected();
+          await new Promise(r=>setTimeout(r,80));
+          o.ungrouped = blocks.every(b=>!b.group) && document.querySelectorAll('.block.is-grouped').length === 0;
+          // reset positions for drag tests
+          B.selectBlocks([]);
+          b1.x = 20; b1.y = 40; b2.x = 300; b2.y = 140; b3.x = 120; b3.y = 280;
+          B.renderCanvas();
+          await new Promise(r=>setTimeout(r,80));
+          // --- multi-drag moves both selected blocks by same delta ---
+          B.selectBlocks([b1.id, b2.id]);
+          await new Promise(r=>setTimeout(r,40));
+          const e1 = document.querySelector('.block[data-id="' + b1.id + '"]');
+          const r1 = e1.getBoundingClientRect();
+          e1.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, pointerType:'mouse', pointerId:12, clientX:r1.left+6, clientY:r1.top+6}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:12, clientX:r1.left+6+47, clientY:r1.top+6+23}));
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:12, clientX:r1.left+6+47, clientY:r1.top+6+23}));
+          await new Promise(r=>setTimeout(r,70));
+          const d1x = b1.x - 20, d2x = b2.x - 300, d1y = b1.y - 40, d2y = b2.y - 140;
+          o.multiDrag = {d1x, d2x, d1y, d2y, sameX: Math.abs(d1x - d2x) <= 1, sameY: Math.abs(d1y - d2y) <= 1, moved: d1x > 20 && d1y > 5, sel: (S.selBlocks||[]).length, active: document.querySelectorAll('.block.is-active').length};
+          // --- single drag snaps to another block's edge + guide line ---
+          b3.x = b1.x + 60; b3.y = 300;
+          B.selectBlocks([b3.id]);
+          B.renderCanvas();
+          await new Promise(r=>setTimeout(r,80));
+          const e3 = document.querySelector('.block[data-id="' + b3.id + '"]');
+          const r3 = e3.getBoundingClientRect();
+          e3.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, pointerType:'mouse', pointerId:13, clientX:r3.left+6, clientY:r3.top+6}));
+          document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:13, clientX:r3.left+6-57, clientY:r3.top+6}));
+          const guideDuring = !!document.querySelector('.snap-guide.v');
+          document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:13, clientX:r3.left+6-57, clientY:r3.top+6}));
+          await new Promise(r=>setTimeout(r,60));
+          o.snap = {guideDuring, aligned: Math.abs(b3.x - b1.x) <= 1, guideCleared: !document.querySelector('.snap-guide')};
+          // --- multi delete ---
+          B.selectBlocks([b1.id, b2.id]);
+          await new Promise(r=>setTimeout(r,40));
+          B.deleteSelected();
+          await new Promise(r=>setTimeout(r,70));
+          o.deleted = page.blocks.length === 1 && page.blocks[0].id === b3.id;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.62 whiteboard: marquee, multi-drag, smart guides, align/distribute, group, multi-delete",
+            v62.get("marqueeShown") and len(v62.get("marqSel", [])) == 3 and v62.get("marqActive") == 3 and v62.get("barShown")
+            and v62.get("distOk") and v62.get("leftAligned") and v62.get("topAligned")
+            and v62.get("grouped") and v62.get("groupSel") and v62.get("ungrouped")
+            and v62.get("multiDrag", {}).get("moved") and v62.get("multiDrag", {}).get("sameX") and v62.get("multiDrag", {}).get("sameY")
+            and v62.get("multiDrag", {}).get("sel") == 2 and v62.get("multiDrag", {}).get("active") == 2
+            and v62.get("snap", {}).get("guideDuring") and v62.get("snap", {}).get("aligned") and v62.get("snap", {}).get("guideCleared")
+            and v62.get("deleted"), v62))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

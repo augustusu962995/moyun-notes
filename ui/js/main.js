@@ -1416,7 +1416,9 @@ function bindKeys() {
       if (!$("#modal-overlay").hidden) return closeModal();
       if (!$("#search-overlay").hidden) { $("#search-overlay").hidden = true; return; }
       S.selBlock = null;
+      S.selBlocks = [];
       document.querySelectorAll(".block.is-active").forEach((el) => el.classList.remove("is-active"));
+      try { B.updateSelBar?.(); } catch {}
       return;
     }
     if (mod && e.key.toLowerCase() === "s") {
@@ -1474,9 +1476,9 @@ function bindKeys() {
     }
     if (mod && e.key === "=") { e.preventDefault(); B.applyZoom(S.zoom * 1.12); return; }
     if (mod && e.key === "-") { e.preventDefault(); B.applyZoom(S.zoom / 1.12); return; }
-    if ((e.key === "Delete" || e.key === "Backspace") && !editing && S.selBlock) {
+    if ((e.key === "Delete" || e.key === "Backspace") && !editing && (S.selBlock || (S.selBlocks || []).length)) {
       e.preventDefault();
-      B.deleteBlock(S.selBlock);
+      B.deleteSelected();
     }
   });
 

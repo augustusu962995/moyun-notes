@@ -118,6 +118,7 @@ export function renderCanvas() {
     : (page.blocks || []);
   for (const b of ordered) {
     const el = renderBlock(b);
+    if (b.group) { el.dataset.group = b.group; el.classList.add("is-grouped"); }
     if (avail && b.w && b.w > avail) {
       el.style.width = `${avail}px`;
       if ((b.x || 0) + avail > avail) el.style.left = "0px";
@@ -137,6 +138,7 @@ export function renderCanvas() {
   sheet.style.setProperty("--note-line", String(d.lineHeight || 1.6));
   updateStatus();
   growSheet();
+  try { updateSelBar(); } catch {}
 }
 
 export function updateStatus() {
@@ -1090,21 +1092,313 @@ function renderGrid(b) {
 
 /* ---------------- 选中 / 拖拽 / 缩放 ---------------- */
 
-export function selectBlock(id) {
-  if (S.selBlock === id) return;
-  S.selBlock = id;
+/* ---------------- 多选 / 分组 / 对齐 / 吸附（白板增强） ---------------- */
+
+let lastMarqueeAt = 0;
+
+function selectedIds() {
+  const valid = new Set((currentPage()?.blocks || []).map((b) => b.id));
+  let ids = (S.selBlocks || []).length ? S.selBlocks.slice() : (S.selBlock ? [S.selBlock] : []);
+  // 其它模块直接改 S.selBlock（如表格单元格选中）时，以它为准
+  if (S.selBlock && !ids.includes(S.selBlock)) ids = [S.selBlock];
+  return ids.filter((id) => valid.has(id));
+}
+
+function paintSelection() {
   document.querySelectorAll(".block.is-active").forEach((el) => el.classList.remove("is-active"));
-  document.querySelectorAll(".block.is-object").forEach((el) => el.classList.remove("is-object"));
-  const el = document.querySelector(`.block[data-id="${id}"]`);
-  el?.classList.add("is-active");
-  document.querySelectorAll(".tbl-wrap td.sel").forEach((td) => td.classList.remove("sel"));
-  // 手写工具条：仅选中手写块时显示
-  if (el && el.classList.contains("b-ink")) {
-    const canvas = el.querySelector("canvas");
-    if (canvas) Ink.showInkBar(canvas, () => el._inkRepaint?.());
-  } else {
-    Ink.hideInkBar();
+  for (const id of selectedIds()) document.querySelector(`.block[data-id="${id}"]`)?.classList.add("is-active");
+}
+
+/** 按 id 列表选中（组内任一块被选中时自动带上同组其它块） */
+export function selectBlocks(ids) {
+  const page = currentPage();
+  const blocks = page?.blocks || [];
+  const want = new Set(ids || []);
+  const groups = new Set(blocks.filter((b) => want.has(b.id) && b.group).map((b) => b.group));
+  const out = [];
+  for (const b of blocks) {
+    if (want.has(b.id) || (b.group && groups.has(b.group))) out.push(b.id);
   }
+  S.selBlocks = out;
+  S.selBlock = out[0] || null;
+  paintSelection();
+  document.querySelectorAll(".block.is-object").forEach((el) => el.classList.remove("is-object"));
+  document.querySelectorAll(".tbl-wrap td.sel").forEach((td) => td.classList.remove("sel"));
+  if (out.length === 1) {
+    const el = document.querySelector(`.block[data-id="${out[0]}"]`);
+    if (el && el.classList.contains("b-ink")) {
+      const canvas = el.querySelector("canvas");
+      if (canvas) Ink.showInkBar(canvas, () => el._inkRepaint?.());
+    } else Ink.hideInkBar();
+  } else Ink.hideInkBar();
+  updateSelBar();
+}
+
+export function selectBlock(id) {
+  if (!id) { selectBlocks([]); S.selBlock = null; return; }
+  const b = findBlock(id);
+  if (!b) { selectBlocks([]); S.selBlock = null; return; }
+  // 已有多选时点在已选中的块上：保持多选（便于整组拖动）；分组块则继续展开整组
+  if ((S.selBlocks || []).length > 1 && S.selBlocks.includes(id) && !b.group) {
+    S.selBlock = id;
+    updateSelBar();
+    return;
+  }
+  let ids = [id];
+  if (b.group && !isFlowLayout()) {
+    const others = (currentPage()?.blocks || []).filter((x) => x.group === b.group && x.id !== id).map((x) => x.id);
+    ids = ids.concat(others);
+  }
+  selectBlocks(ids);
+  S.selBlock = id; // 主选中块保持为实际点击的那一块
+}
+
+const fullRect = (els) => {
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const el of els) {
+    const q = el.getBoundingClientRect();
+    l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+  }
+  return { left: l, top: t, right: r, bottom: b, w: r - l, h: b - t };
+};
+
+function ensureSelBar() {
+  let bar = document.getElementById("sel-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "sel-bar";
+    bar.className = "sel-bar";
+    bar.hidden = true;
+    bar.innerHTML = [
+      '<button class="sb-btn" data-sb="left" title="左对齐（单块：贴齐页面左边）">左对齐</button>',
+      '<button class="sb-btn" data-sb="hcenter" title="水平居中（单块：在页面里居中）">居中</button>',
+      '<button class="sb-btn" data-sb="right" title="右对齐（单块：贴齐页面右边）">右对齐</button>',
+      '<i class="sb-sep"></i>',
+      '<button class="sb-btn" data-sb="top" title="顶对齐">顶对齐</button>',
+      '<button class="sb-btn" data-sb="vcenter" title="垂直居中">垂直居中</button>',
+      '<button class="sb-btn" data-sb="bottom" title="底对齐">底对齐</button>',
+      '<i class="sb-sep"></i>',
+      '<button class="sb-btn" data-sb="hdist" title="水平等距分布（需 3 个及以上块）">水平等距</button>',
+      '<button class="sb-btn" data-sb="vdist" title="垂直等距分布（需 3 个及以上块）">垂直等距</button>',
+      '<i class="sb-sep"></i>',
+      '<button class="sb-btn" data-sb="group" title="把选中的块编为一组，一起选中 / 拖动">分组</button>',
+      '<button class="sb-btn" data-sb="ungroup" title="取消分组">取消分组</button>',
+    ].join("");
+    document.body.appendChild(bar);
+  }
+  if (!bar.dataset.bound) {
+    bar.dataset.bound = "1";
+    bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sb]");
+      if (!btn || btn.disabled) return;
+      e.stopPropagation();
+      const act = btn.dataset.sb;
+      if (act === "group") groupSelected();
+      else if (act === "ungroup") ungroupSelected();
+      else alignSelection(act);
+    });
+  }
+  return bar;
+}
+
+/** 选中块浮动条：对齐 / 分布 / 分组，贴选区上方（放不下时放下方） */
+export function updateSelBar() {
+  const bar = ensureSelBar();
+  const ids = selectedIds();
+  if (isFlowLayout() || !ids.length) { bar.hidden = true; return; }
+  const els = ids.map((id) => document.querySelector(`.block[data-id="${id}"]`)).filter(Boolean);
+  if (!els.length) { bar.hidden = true; return; }
+  const ae = document.activeElement;
+  if (ids.length === 1 && ae && ae.isContentEditable && els[0].contains(ae)) { bar.hidden = true; return; }
+  const r = fullRect(els);
+  if (r.right < 0 || r.bottom < 0 || r.left > innerWidth || r.top > innerHeight) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.querySelectorAll('[data-sb="hdist"],[data-sb="vdist"]').forEach((b) => { b.disabled = ids.length < 3; });
+  const page = currentPage();
+  const selBlocksArr = ids.map((id) => page?.blocks?.find((b) => b.id === id)).filter(Boolean);
+  const hasGroup = selBlocksArr.some((b) => b.group);
+  const ug = bar.querySelector('[data-sb="ungroup"]'); if (ug) ug.disabled = !hasGroup;
+  const gr = bar.querySelector('[data-sb="group"]'); if (gr) gr.disabled = ids.length < 2;
+  const bw = bar.offsetWidth || 430, bh = bar.offsetHeight || 34;
+  const left = Math.max(8, Math.min(Math.round(r.left + r.w / 2 - bw / 2), innerWidth - bw - 8));
+  let top = Math.round(r.top - bh - 10);
+  if (top < 46) top = Math.min(innerHeight - bh - 8, Math.round(r.bottom + 10));
+  bar.style.left = `${left}px`;
+  bar.style.top = `${Math.max(8, top)}px`;
+}
+
+function writeXY(b) {
+  const el = document.querySelector(`.block[data-id="${b.id}"]`);
+  if (el) { el.style.left = `${b.x}px`; el.style.top = `${b.y}px`; }
+}
+
+/** 对齐 / 等距分布：单块时左/居中/右相对页面宽度；多块按选区包围盒 */
+export function alignSelection(act) {
+  const page = currentPage();
+  if (!page) return false;
+  const ids = selectedIds();
+  const items = ids.map((id) => {
+    const b = page.blocks.find((x) => x.id === id);
+    if (!b) return null;
+    const el = document.querySelector(`.block[data-id="${id}"]`);
+    return { b, w: el?.offsetWidth || b.w || 100, h: el?.offsetHeight || b.h || 60 };
+  }).filter(Boolean);
+  if (!items.length) return false;
+  const multi = items.length > 1;
+  if ((act === "hdist" || act === "vdist") && (multi ? items.length < 3 : true)) {
+    toast("等距分布需要至少 3 个块", "err");
+    return false;
+  }
+  const pageW = $("#blocks")?.clientWidth || 0;
+  const left = Math.min(...items.map((i) => i.b.x || 0));
+  const right = Math.max(...items.map((i) => (i.b.x || 0) + i.w));
+  const top = Math.min(...items.map((i) => i.b.y || 0));
+  const bottom = Math.max(...items.map((i) => (i.b.y || 0) + i.h));
+  pushUndo();
+  switch (act) {
+    case "left": items.forEach((i) => { i.b.x = multi ? left : 0; }); break;
+    case "hcenter": {
+      const c = !multi && pageW ? pageW / 2 : (left + right) / 2;
+      items.forEach((i) => { i.b.x = Math.round(c - i.w / 2); });
+      break;
+    }
+    case "right": {
+      const r = !multi && pageW ? pageW : right;
+      items.forEach((i) => { i.b.x = Math.round(r - i.w); });
+      break;
+    }
+    case "top": items.forEach((i) => { i.b.y = multi ? top : 0; }); break;
+    case "vcenter": { const c = (top + bottom) / 2; items.forEach((i) => { i.b.y = Math.round(c - i.h / 2); }); break; }
+    case "bottom": items.forEach((i) => { i.b.y = Math.round(bottom - i.h); }); break;
+    case "hdist": {
+      const sorted = items.slice().sort((a, b) => (a.b.x || 0) - (b.b.x || 0));
+      const sumW = sorted.reduce((s2, i) => s2 + i.w, 0);
+      const gap = (right - left - sumW) / (sorted.length - 1);
+      let x = left;
+      sorted.forEach((i) => { i.b.x = Math.round(x); x += i.w + gap; });
+      break;
+    }
+    case "vdist": {
+      const sorted = items.slice().sort((a, b) => (a.b.y || 0) - (b.b.y || 0));
+      const sumH = sorted.reduce((s2, i) => s2 + i.h, 0);
+      const gap = (bottom - top - sumH) / (sorted.length - 1);
+      let y = top;
+      sorted.forEach((i) => { i.b.y = Math.round(y); y += i.h + gap; });
+      break;
+    }
+    default: return false;
+  }
+  items.forEach((i) => {
+    i.b.x = Math.max(0, Math.round(i.b.x || 0));
+    i.b.y = Math.max(0, Math.round(i.b.y || 0));
+    writeXY(i.b);
+  });
+  markDirty();
+  growSheet();
+  updateSelBar();
+  return true;
+}
+
+/** 把选中的多个块编为一组（组内一起选中、一起拖动） */
+export function groupSelected() {
+  const ids = selectedIds();
+  if (ids.length < 2) { toast("先框选至少两个块再分组", "err"); return false; }
+  const page = currentPage();
+  if (!page) return false;
+  pushUndo();
+  const gid = `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  for (const b of page.blocks || []) if (ids.includes(b.id)) b.group = gid;
+  markDirty();
+  renderCanvas();
+  selectBlocks(ids);
+  toast(`已把 ${ids.length} 个块编为一组`, "ok");
+  return true;
+}
+
+/** 取消选中块所在的分组 */
+export function ungroupSelected() {
+  const ids = selectedIds();
+  const page = currentPage();
+  if (!page || !ids.length) return false;
+  const groups = new Set(page.blocks.filter((b) => ids.includes(b.id) && b.group).map((b) => b.group));
+  if (!groups.size) { toast("选中的块还没有分组", "err"); return false; }
+  pushUndo();
+  let n = 0;
+  for (const b of page.blocks) if (b.group && groups.has(b.group)) { delete b.group; n++; }
+  markDirty();
+  renderCanvas();
+  selectBlocks(ids);
+  toast(`已取消分组（${n} 个块）`, "ok");
+  return true;
+}
+
+/* 拖动时的吸附参考线：与其它块的左/中/右、上/中/下对齐，或页面的左/中/右 */
+function dragTargets(exclude) {
+  const page = currentPage();
+  const box = $("#blocks");
+  const xs = [0], ys = [];
+  const pw = box?.clientWidth || 0;
+  if (pw) xs.push(Math.round(pw / 2), pw);
+  for (const o of page?.blocks || []) {
+    if (exclude.has(o.id)) continue;
+    const el = document.querySelector(`.block[data-id="${o.id}"]`);
+    if (!el) continue;
+    const x = o.x || 0, y = o.y || 0, w = el.offsetWidth || o.w || 0, h = el.offsetHeight || o.h || 0;
+    xs.push(x, Math.round(x + w / 2), x + w);
+    ys.push(y, Math.round(y + h / 2), y + h);
+  }
+  return { xs, ys };
+}
+
+function snapDelta(boxX, boxY, bw, bh, targets, thr) {
+  const xe = [boxX, boxX + bw / 2, boxX + bw];
+  const ye = [boxY, boxY + bh / 2, boxY + bh];
+  let bx = null, by = null;
+  for (const e of xe) for (const t of targets.xs) {
+    const d = t - e;
+    if (Math.abs(d) <= thr && (!bx || Math.abs(d) < Math.abs(bx.d) - 0.01)) bx = { d, pos: t };
+  }
+  for (const e of ye) for (const t of targets.ys) {
+    const d = t - e;
+    if (Math.abs(d) <= thr && (!by || Math.abs(d) < Math.abs(by.d) - 0.01)) by = { d, pos: t };
+  }
+  return { dx: bx ? bx.d : 0, dy: by ? by.d : 0, gx: bx ? bx.pos : null, gy: by ? by.pos : null };
+}
+
+function showSnapGuides(gx, gy) {
+  const box = $("#blocks");
+  if (!box) return;
+  let gv = box.querySelector(".snap-guide.v");
+  let gh = box.querySelector(".snap-guide.h");
+  if (gx != null) {
+    if (!gv) { gv = document.createElement("div"); gv.className = "snap-guide v"; box.appendChild(gv); }
+    gv.style.left = `${gx}px`;
+  } else if (gv) gv.remove();
+  if (gy != null) {
+    if (!gh) { gh = document.createElement("div"); gh.className = "snap-guide h"; box.appendChild(gh); }
+    gh.style.top = `${gy}px`;
+  } else if (gh) gh.remove();
+}
+
+function clearSnapGuides() {
+  document.querySelectorAll("#blocks .snap-guide").forEach((x) => x.remove());
+}
+
+/** 删除当前选中的全部块（多选 / 分组时一起删） */
+export function deleteSelected() {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  if (ids.length === 1) { deleteBlock(ids[0]); return; }
+  const page = currentPage();
+  if (!page) return;
+  pushUndo();
+  const set = new Set(ids);
+  page.blocks = page.blocks.filter((b) => !set.has(b.id));
+  S.selBlock = null;
+  S.selBlocks = [];
+  markDirty();
+  renderCanvas();
 }
 
 export function bindCanvas() {
@@ -1117,9 +1411,54 @@ export function bindCanvas() {
     selectBlock(null);
   }, true);
 
+  // 空白拖动 → 框选多个块（白板视图）：拖出选框选全部相交块；没拖动则仍是单击新建文字
+  $("#sheet").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.pointerType === "touch" || isFlowLayout() || spaceDown) return;
+    if (e.target.closest(".block, .sheet-head, #page-title, button, input, select, textarea, a, .icon-btn")) return;
+    if (!$("#modal-overlay")?.hidden || !$("#menu")?.hidden) return;
+    const sx = e.clientX, sy = e.clientY;
+    let box = null, active = false;
+    const move = (ev) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!active) {
+        if (Math.abs(dx) + Math.abs(dy) < 5) return;
+        active = true;
+        box = document.createElement("div");
+        box.className = "marquee";
+        document.body.appendChild(box);
+        document.body.classList.add("marquee-on");
+        selectBlocks([]);
+      }
+      Object.assign(box.style, {
+        left: `${Math.min(sx, ev.clientX)}px`, top: `${Math.min(sy, ev.clientY)}px`,
+        width: `${Math.abs(dx)}px`, height: `${Math.abs(dy)}px`,
+      });
+    };
+    const up = (ev) => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.body.classList.remove("marquee-on");
+      if (!active) return;
+      const l = Math.min(sx, ev.clientX), t = Math.min(sy, ev.clientY);
+      const r = Math.max(sx, ev.clientX), btm = Math.max(sy, ev.clientY);
+      box?.remove();
+      const hit = [];
+      document.querySelectorAll("#blocks .block").forEach((bl) => {
+        const q = bl.getBoundingClientRect();
+        if (q.right >= l && q.left <= r && q.bottom >= t && q.top <= btm) hit.push(bl.dataset.id);
+      });
+      lastMarqueeAt = Date.now();
+      lastBlockActionAt = Date.now();
+      if (hit.length) selectBlocks(hit); else selectBlock(null);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+
   // 单击页面空白处 → 就地新建文本块（OneNote 式）。
   // 刚拖过/缩放过块时 700ms 内不新建；新建的空块失焦后会自动消失，不会留下空白框。
   $("#sheet").addEventListener("click", (e) => {
+    if (Date.now() - lastMarqueeAt < 500) return; // 刚框选完不要顺手新建文字块
     if (Date.now() - lastBlockActionAt < 700) return;
     if (Date.now() - lastBlockPointerDownAt < 600) return;
     if (e.target.closest(".block")) return;
@@ -1143,6 +1482,7 @@ export function bindCanvas() {
 
   // 拖动块：不再用顶部小横条，直接按住块体就能拖。
   // 正在编辑的文字/代码/说明用 Alt + 拖，避免抢走文字选区；
+  // 多选 / 同组时整组一起移动，并按其它块的边缘与中线吸附（显示参考线）。
   // 表格单元格拖选、手写画布、缩放边角、各类按钮一律让位。
   $("#blocks").addEventListener("pointerdown", (e) => {
     if (isFlowLayout()) return; // 流式视图不支持拖块（顺序由页面块序决定）
@@ -1151,43 +1491,52 @@ export function bindCanvas() {
     if (e.target.closest(".block-edge, .block-corner, .col-grip")) return;
     if (e.target.closest("button, a, input, select, textarea, .icon-btn, .pg-link, .todo-box")) return;
     // 单元格拖选 / 手写画布：默认让位给内部交互；按住 Alt 则强制拖整块。
-    // 这样表格、绘图、图表等「交互型块」既能照常用选区/手写，也能移动位置。
     if (e.target.closest("[data-r], canvas") && !e.altKey) return;
     const el = e.target.closest(".block");
     if (!el?.dataset.id) return;
     const b = findBlock(el.dataset.id);
     if (!b) return;
     const editing = e.target.closest("[contenteditable='true']");
-    // 文字输入区：按下去就交给浏览器——首次按住拖动也能直接选字（之前未进入编辑态时
-    // 第一次拖选会被这里拦成「拖动整块」，表现为选不中文字、格式按钮没反应）。
-    // 移动文字块：按住 Alt 拖动，或抓住块左侧的 ⠿ 拖动点。
+    // 文字输入区：按下去就交给浏览器——首次按住拖动也能直接选字。
     if (editing && !e.altKey) return;
     if (editing) {
       e.preventDefault(); // Alt+拖：阻止浏览器默认聚焦/选区，由这里拖动整块
       try { getSelection()?.removeAllRanges(); } catch {}
     }
-    // 按下即选中；真正开始移动后才露出四角缩放点，避免单击也弹出手柄
+    // 按下即选中（分组会自动带上同组块）
     selectBlock(b.id);
     if (document.activeElement?.isContentEditable) document.activeElement.blur();
 
+    const movingIds = selectedIds().includes(b.id) ? selectedIds() : [b.id];
+    const single = movingIds.length === 1;
     const sx = e.clientX, sy = e.clientY;
-    const start = { bx: b.x || 0, by: b.y || 0 };
-    // 小文件卡片拖动吸附网格，落点被占则与对方交换；其它块照旧自由拖动
-    const isMiniFile = (b.type === "file" || b.type === "doc") && !b.preview;
+    // 小文件卡片单独拖动时吸附网格；多选/成组时走普通自由拖动
+    const isMiniFile = single && (b.type === "file" || b.type === "doc") && !b.preview;
     const g = isMiniFile ? fileGridGeom() : null;
+    const starts = movingIds.map((id) => {
+      const blk = findBlock(id);
+      const be = document.querySelector(`.block[data-id="${id}"]`);
+      return { id, b: blk, el: be, x: blk?.x || 0, y: blk?.y || 0, w: be?.offsetWidth || blk?.w || 100, h: be?.offsetHeight || blk?.h || 60 };
+    }).filter((s2) => s2.b);
+    if (!starts.length) return;
+    const minX0 = Math.min(...starts.map((s2) => s2.x)), maxX0 = Math.max(...starts.map((s2) => s2.x + s2.w));
+    const minY0 = Math.min(...starts.map((s2) => s2.y)), maxY0 = Math.max(...starts.map((s2) => s2.y + s2.h));
+    const start = { bx: b.x || 0, by: b.y || 0 };
     const origCol = g ? Math.max(0, Math.round((start.bx - g.baseX) / g.stepX)) : 0;
     const origRow = g ? Math.max(0, Math.round((start.by - g.baseY) / g.stepY)) : 0;
     let slot = { col: origCol, row: origRow };
-    let started = false;
-    let moved = false;
+    let started = false, moved = false;
+    let targets = null;
 
     const begin = () => {
       if (started) return;
       started = true;
       pushUndo();
       document.querySelectorAll(".block.is-object").forEach((x) => x.classList.remove("is-object"));
-      el.classList.add("is-object", "is-dragging");
+      starts.forEach((s2) => s2.el?.classList.add("is-object", "is-dragging"));
       try { getSelection()?.removeAllRanges(); } catch {}
+      const bar = document.getElementById("sel-bar"); if (bar) bar.hidden = true;
+      if (!g) targets = dragTargets(new Set(movingIds));
     };
     const move = (ev) => {
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
@@ -1197,42 +1546,56 @@ export function bindCanvas() {
         begin();
       }
       if (g) {
-        // 文件卡片拖动时实时跟随鼠标，松手才吸附网格——拖一点点也能看见移动，
-        // 不会像之前那样不足半格就弹回原位、看起来"拖不动"。
+        // 文件卡片：实时跟随鼠标，松手才吸附网格
         b.x = Math.max(0, start.bx + dx / S.zoom);
         b.y = Math.max(0, start.by + dy / S.zoom);
-        // 吸附到"拖动方向上的格"：只要真的拖了（>8px），哪怕不足半格也至少走一格，
-        // 否则小幅拖动会弹回原位、看起来像拖不动。拖得远则按距离跨多格。
         const ddx = dx / S.zoom, ddy = dy / S.zoom;
         const cstep = Math.round(ddx / g.stepX), rstep = Math.round(ddy / g.stepY);
         slot = {
           col: Math.max(0, origCol + (Math.abs(ddx) > 8 ? (cstep || Math.sign(ddx)) : cstep)),
           row: Math.max(0, origRow + (Math.abs(ddy) > 8 ? (rstep || Math.sign(ddy)) : rstep)),
         };
-      } else {
-        b.x = Math.max(0, Math.round((start.bx + dx / S.zoom) / 2) * 2);
-        b.y = Math.max(0, Math.round((start.by + dy / S.zoom) / 2) * 2);
+        el.style.left = `${b.x}px`;
+        el.style.top = `${b.y}px`;
+        return;
       }
-      el.style.left = `${b.x}px`;
-      el.style.top = `${b.y}px`;
+      let ox = dx / S.zoom, oy = dy / S.zoom;
+      if (targets) {
+        // 整组包围盒吸附：与其它块的左/中/右、上/中/下对齐（阈值随缩放换算成 7px 屏幕距离）
+        const bw = maxX0 - minX0, bh = maxY0 - minY0;
+        const sn = snapDelta(minX0 + ox, minY0 + oy, bw, bh, targets, 7 / (S.zoom || 1));
+        ox += sn.dx; oy += sn.dy;
+        showSnapGuides(sn.gx, sn.gy);
+      }
+      if (single) {
+        b.x = Math.max(0, Math.round((starts[0].x + ox) / 2) * 2);
+        b.y = Math.max(0, Math.round((starts[0].y + oy) / 2) * 2);
+        el.style.left = `${b.x}px`;
+        el.style.top = `${b.y}px`;
+      } else {
+        ox = Math.max(ox, -minX0); oy = Math.max(oy, -minY0);
+        for (const s2 of starts) {
+          s2.b.x = Math.round(s2.x + ox);
+          s2.b.y = Math.round(s2.y + oy);
+          if (s2.el) { s2.el.style.left = `${s2.b.x}px`; s2.el.style.top = `${s2.b.y}px`; }
+        }
+      }
     };
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
-      el.classList.remove("is-dragging");
+      starts.forEach((s2) => s2.el?.classList.remove("is-dragging"));
+      clearSnapGuides();
       lastBlockActionAt = Date.now();
       if (moved && g) {
-        // 松手吸附到最近网格点
         const pos = fileSlotXY(slot.col, slot.row, g);
         b.x = pos.x;
         b.y = pos.y;
         el.style.left = `${b.x}px`;
         el.style.top = `${b.y}px`;
-        // 落到别人格子：把对方换到原格子（若原格子也有卡片则再找最近空位）
         const others = miniFileBlocks().filter((x) => x !== b);
         const hit = others.find((o) => fileOverlaps(o, { x: b.x, y: b.y }));
         if (hit) {
-          // 被拖块已落在新格，必须算进占用，否则被撞卡片会被挪回同一格继续重叠
           const occupied = miniFileBlocks().filter((o) => o !== hit);
           const free = nearestFreeFileSlot(origCol, origRow, g, occupied);
           if (free) {
@@ -1247,11 +1610,11 @@ export function bindCanvas() {
       // 没拖动=单击：未编辑的文字块进入编辑（拖动态已 preventDefault，需手动聚焦）
       if (!moved && editing && !inEdit) {
         try { editing.focus(); } catch {}
-        // focus 事件在部分 WebView 上不触发，主动补上编辑态标记
         S.editingBlock = b.id;
         el.classList.add("is-active", "is-editing");
         el.classList.remove("is-object");
       }
+      updateSelBar();
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up);
@@ -1388,6 +1751,11 @@ export function bindCanvas() {
     document.addEventListener("pointerup", up);
   });
 
+  // 选中工具条跟随滚动 / 焦点变化重新定位
+  scroll.addEventListener("scroll", () => { if (S.selBlock && !isFlowLayout()) updateSelBar(); }, { passive: true });
+  document.addEventListener("focusin", (e) => { if (e.target?.closest?.("#blocks")) setTimeout(updateSelBar, 0); });
+  document.addEventListener("focusout", (e) => { if (e.target?.closest?.("#blocks")) setTimeout(updateSelBar, 30); });
+
   // Ctrl + 滚轮缩放（以鼠标位置为锚点）
   scroll.addEventListener("wheel", (e) => {
     if (!e.ctrlKey || isFlowLayout()) return;
@@ -1401,11 +1769,9 @@ export function bindCanvas() {
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     if (isEditing()) return;
     if (!$("#modal-overlay")?.hidden || !$("#menu")?.hidden) return;
-    if (!S.selBlock) return;
-    const b = findBlock(S.selBlock);
-    if (!b) return;
+    if (!selectedIds().length) return;
     e.preventDefault();
-    deleteBlock(b.id);
+    deleteSelected();
   });
 
   // 页面标题
@@ -1621,6 +1987,7 @@ export function deleteBlock(id) {
   const at = page.blocks.findIndex((b) => b.id === id);
   if (at >= 0) page.blocks.splice(at, 1);
   S.selBlock = null;
+  S.selBlocks = [];
   markDirty();
   renderCanvas();
 }
