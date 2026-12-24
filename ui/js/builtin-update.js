@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.64",
-  notes: "v1.3.64 更新：1) 文字块内嵌图片自动迁移为独立资产文件，主数据文件从 4.6MB 降至 0.68MB；2) 去标签改纯字符串处理、右侧面板收起时不重复渲染、保存路径合并为单次解析、镜像按变化页面增量写入并后台执行；3) 软件渲染环境自动关闭毛玻璃；4) 拖动白板改为按帧用位移变换平移并暂停其它块悬停，吸附参考线改为固定定位；5) 文字颜色色板扩展至 40 色，颜色弹层新增 RGB 调色盘（R/G/B 滑杆、数值输入、十六进制实时预览与应用）；6) 导出 HTML 自动解析内嵌图片。",
+  version: "1.3.65",
+  notes: "v1.3.65 更新：1) 方块四条边各管一个方向：左右边只改宽、上下边只改高，拖边时另一尺寸与位置不跳；四角同时改宽高（图片等比）；2) 文字/待办/图文块支持上下缩放，超出内容块内滚动，双击上下边恢复自动高度；3) 选中方块不再抬高压住邻块，缩放手柄命中区收进方块内侧，边缘 16px 内点击优先选中该块不误建文字块，拖动/缩放后不残留手柄状态。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.64/inknote-1.3.64.exe",
-      size: 17198080,
-      sha256: "4dcbfefd4b4a07f4101e5623f459120d509a3ffd3cb19741cbab8125702e4304",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.65/inknote-1.3.65.exe",
+      size: 17198592,
+      sha256: "588fde23689b93c452fb10f513f503fc0dd2e01074ef00e61faae2e801044911",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.64/inknote-1.3.64.apk",
-      size: 27356196,
-      sha256: "94567221486aa854e09d714a88b1a5dae4d56ee0fbc9a7bf7602b044ed8b971d",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.65/inknote-1.3.65.apk",
+      size: 27357092,
+      sha256: "62c7824e819dbd44a724968dca3ea5e0adc3965d00b550d63965a5e71d4e7480",
     }
   },
 };
