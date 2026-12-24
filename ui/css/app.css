@@ -3052,3 +3052,65 @@ body.marquee-on, body.marquee-on #blocks .block { cursor: crosshair !important; 
   .frag-scope { flex: 1 1 auto; max-width: none; height: 42px; }
   .frag-tag { height: 34px; }
 }
+
+/* =====================================================================
+   24. 颜色弹层增强：扩展色板 + RGB 调色盘（R/G/B 滑杆、数值、十六进制）
+   ===================================================================== */
+.fmt-colorpop {
+  width: 240px; box-sizing: border-box; padding: 10px;
+  max-height: 78vh; overflow-y: auto;
+}
+.fmt-cp-grid { grid-template-columns: repeat(8, 20px); gap: 5px; }
+.fmt-swatch { width: 20px; height: 20px; border-radius: 5px; }
+.fmt-swatch.is-none {
+  background-image: linear-gradient(45deg, transparent 44%, #ff3b30 44%, #ff3b30 56%, transparent 56%) !important;
+}
+.fmt-rgb { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--md-outline-variant); }
+.fmt-rgb-title { font-size: 11.5px; font-weight: 600; color: var(--md-on-surface-variant); margin-bottom: 6px; }
+.fmt-rgb-row { display: flex; align-items: center; gap: 6px; height: 29px; }
+.fmt-rgb-lb { width: 14px; flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--md-on-surface-variant); }
+.fmt-rgb-range { flex: 1 1 auto; min-width: 0; height: 22px; accent-color: var(--md-primary); cursor: pointer; }
+.fmt-rgb-num {
+  width: 48px; height: 24px; box-sizing: border-box; flex: 0 0 auto;
+  border: 1px solid var(--md-outline-variant); border-radius: 6px;
+  background: var(--md-surface-container-lowest); color: var(--md-on-surface);
+  font-size: 12px; text-align: center; padding: 0 2px; font-family: inherit; outline: none;
+}
+.fmt-rgb-num:focus, .fmt-rgb-hex:focus { border-color: var(--md-primary); }
+.fmt-rgb-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.fmt-rgb-prev { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
+.fmt-rgb-chip { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--md-outline-variant); flex: 0 0 auto; display: block; }
+.fmt-rgb-hex {
+  width: 68px; height: 26px; box-sizing: border-box;
+  border: 1px solid var(--md-outline-variant); border-radius: 6px;
+  background: var(--md-surface-container-lowest); color: var(--md-on-surface);
+  font-size: 11.5px; font-family: ui-monospace, Consolas, monospace; padding: 0 5px; outline: none;
+}
+.fmt-rgb-apply {
+  height: 28px; padding: 0 12px; border: 0; border-radius: 7px; flex: 0 0 auto;
+  background: var(--md-primary); color: var(--md-on-primary); font-size: 12px; font-family: inherit; cursor: pointer;
+}
+.fmt-rgb-apply:hover { filter: brightness(1.06); }
+@media (max-width: 640px) {
+  .fmt-colorpop { width: min(272px, calc(100vw - 16px)); padding: 12px; }
+  .fmt-cp-grid { grid-template-columns: repeat(8, 24px); gap: 5px; }
+  .fmt-swatch { width: 24px; height: 24px; }
+  .fmt-rgb-row { height: 38px; }
+  .fmt-rgb-range { height: 34px; }
+  .fmt-rgb-num, .fmt-rgb-hex, .fmt-rgb-apply { height: 36px; font-size: 14px; }
+  .fmt-rgb-num { width: 54px; }
+  .fmt-rgb-apply { padding: 0 14px; }
+  .fmt-rgb-chip { width: 26px; height: 26px; }
+}
+
+/* =====================================================================
+   25. 拖动性能：拖动中用合成层平移，固定定位参考线、暂停悬停与文本选择
+   ===================================================================== */
+.snap-guide { position: fixed; z-index: 260; pointer-events: none; opacity: .9; will-change: transform; left: 0; top: 0; border: 0 !important; }
+.snap-guide.v { left: 0; top: 0; width: 1px; height: 100vh; background: var(--md-primary); }
+.snap-guide.h { left: 0; top: 0; width: 100vw; height: 1px; background: var(--md-primary); }
+.block.is-dragging { will-change: transform; }
+body.is-block-dragging { user-select: none; -webkit-user-select: none; }
+body.is-block-dragging #blocks .block:not(.is-dragging) { pointer-events: none; }
+body.is-block-dragging #blocks .block { transition: none !important; }
+.b-text img { max-width: 100%; height: auto; }

@@ -46,7 +46,10 @@ export async function init() {
   if (!db || !db.notebooks || !db.notebooks.length) db = seedDb();
   S.db = migrate(db);
   applyTheme(S.db.prefs.theme || "light");
-  // 毛玻璃：默认开。用户可关以换取低端机流畅度 / 省电
+  // 毛玻璃：默认开；检测到无硬件 GPU（软件渲染 / 远程桌面 / 虚拟机）时默认关闭，
+  // 否则每次操作都要重算 backdrop-filter 模糊，点击按钮与拖动都会明显卡顿。
+  // 用户仍可在「设置 → 外观」手动重新打开（显式设为 true/false 后以用户选择为准）。
+  if (S.db.prefs.glass === undefined && detectSoftwareGL()) S.db.prefs.glass = false;
   document.documentElement.dataset.glass = S.db.prefs.glass === false ? "off" : "on";
   const keep = S.db.prefs.lastPage && getPage(S.db.prefs.lastPage);
   const first = keep ? S.db.prefs.lastPage : S.db.notebooks[0].sections[0].pages[0];
@@ -912,6 +915,20 @@ export function applyTheme(mode) {
 }
 
 /** 毛玻璃开关：写 data-glass，CSS 据此切换模糊 / 纯色 */
+/** 检测是否为软件渲染（无硬件 GPU）：软件 WebGL 渲染器 / 取不到 WebGL 上下文 */
+function detectSoftwareGL() {
+  try {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+    if (!gl) return true;
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || "");
+    return /swiftshader|basic render|llvmpipe|softpipe|software|microsoft basic/i.test(name);
+  } catch {
+    return true;
+  }
+}
+
 export function applyGlass(on) {
   const glass = on !== false;
   document.documentElement.dataset.glass = glass ? "on" : "off";

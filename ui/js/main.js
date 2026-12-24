@@ -636,7 +636,7 @@ async function insertImageFlow() {
   if (!path) return;
   try {
     const meta = await api.importAsset(path);
-    B.addBlock("image", {}, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+    B.addBlock("image", {}, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
   } catch (e) { toast(String(e), "err"); }
 }
 
@@ -1272,6 +1272,25 @@ function mdToBlocks(md) {
 
 /* ================= 导出 ================= */
 
+/** 导出 HTML 前把文字块里以 data-asset 引用的内嵌图片解析回 data URL（导出文件可离线独立打开） */
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function inlineHtmlAssets(html) {
+  let out = String(html || "");
+  if (!out.includes("data-asset")) return out;
+  const names = new Set();
+  for (const m of out.matchAll(/<img[^>]*\sdata-asset="([^"]+)"/g)) names.add(m[1]);
+  for (const n of names) {
+    try {
+      const url = await api.assetData(n);
+      if (!url) continue;
+      const re = new RegExp(`<img([^>]*\\sdata-asset="${escapeRe(n)}"[^>]*)>`, "g");
+      out = out.replace(re, (m, attrs) => `<img${attrs.replace(/\ssrc="[^"]*"/, "")} src="${url}">`);
+    } catch {}
+  }
+  return out;
+}
+
+
 function exportMenu() {
   const page = currentPage();
   const hasTable = (page?.blocks || []).some((b) => b.type === "table");
@@ -1312,7 +1331,7 @@ function exportMenu() {
           } else if (k === "html") {
             const path = await api.pickSave({ defaultPath: `${safeName(p.title)}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
             if (!path) return;
-            await api.writeTextFile(path, pageToHtml(p));
+            await api.writeTextFile(path, await inlineHtmlAssets(pageToHtml(p)));
             toast("已导出 HTML", "ok");
             api.revealPath(path);
           } else if (k === "pdf") {
@@ -1322,7 +1341,7 @@ function exportMenu() {
             const secs = nb.sections.map((sec) => ({ name: sec.name, pages: sec.pages.map((id) => S.db.pages[id]).filter(Boolean) }));
             const path = await api.pickSave({ defaultPath: `${safeName(nb.name)}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
             if (!path) return;
-            await api.writeTextFile(path, notebookToHtml(nb, secs));
+            await api.writeTextFile(path, await inlineHtmlAssets(notebookToHtml(nb, secs)));
             toast("已导出整本笔记本", "ok");
             api.revealPath(path);
           } else if (k === "vault") {
@@ -1613,7 +1632,7 @@ function bindDrop() {
           toast(`已插入表格「${file.name}」`, "ok");
         } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
           const meta = await api.importAssetFile(file);
-          const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+          const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
           if (nb) cur = advanceDropPos(at, nb);
         } else if (ext === "one") {
           importOneBuffer(file.name, () => api.importOneBytes(file.name, file));
@@ -1688,7 +1707,7 @@ async function insertDroppedPaths(paths, pos) {
         toast(`已插入表格「${name}」`, "ok");
       } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
         const meta = await api.importAsset(path);
-        const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+        const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
         if (nb) cur = advanceDropPos(at, nb);
       } else if (ext === "docx") {
         const meta = await api.importAsset(path);
@@ -1749,7 +1768,7 @@ async function insertPastedFiles(files, startPos) {
         toast(`已插入表格「${name}」`, "ok");
       } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
         const meta = await api.importAssetFile(file);
-        const nb = B.addBlock("image", at, { asset: meta.asset, dataUrl: meta.data_url, caption: "", w: 440 });
+        const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
         if (nb) cur = advanceDropPos(at, nb);
       } else {
         if (ext === "one") {

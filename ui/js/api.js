@@ -44,6 +44,18 @@ export async function writeMirror(files) {
   return 0;
 }
 
+/** 增量镜像：只写入改动页面对应的文件，不重建整个 vault */
+export async function writeMirrorPatch(files) {
+  if (isTauri) return invoke("write_mirror_patch", { files });
+  return 0;
+}
+
+/** 把 base64 图片写入 assets/（内容寻址去重），返回资产文件名 */
+export async function storeAssetB64(name, b64) {
+  if (isTauri) return invoke("store_asset_b64", { name, b64 });
+  return "";
+}
+
 /* ---------- 表格解析 ---------- */
 export async function importTable(path) {
   return invoke("import_table", { path });

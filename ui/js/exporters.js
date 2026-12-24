@@ -111,7 +111,7 @@ function blockHtml(b) {
       </table></div></div>`;
     }
     case "image":
-      return `<div class="blk"><img class="pic" src="${b.dataUrl || b.asset || ""}" alt="${esc(b.caption || "")}"/>${b.caption ? `<div class="cap">${esc(b.caption)}</div>` : ""}</div>`;
+      return `<div class="blk"><img class="pic" ${b.asset ? `data-asset="${esc(b.asset)}"` : `src="${b.dataUrl || ""}"`} alt="${esc(b.caption || "")}"/>${b.caption ? `<div class="cap">${esc(b.caption)}</div>` : ""}</div>`;
     case "file":
       return `<div class="blk"><div class="file">📎 ${esc(b.name || "附件")} <span>${b.displaySize || ""}</span></div></div>`;
     case "chart":

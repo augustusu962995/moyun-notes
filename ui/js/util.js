@@ -44,10 +44,51 @@ export function fmtSize(bytes = 0) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const ENTITIES = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0",
+  hellip: "…", mdash: "—", ndash: "–", middot: "·", bull: "•",
+  copy: "©", reg: "®", trade: "™", times: "×", divide: "÷", plusmn: "±",
+  laquo: "«", raquo: "»", ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’",
+};
+
+/** 解码 HTML 实体：数值实体与常见命名实体走纯字符串替换；
+ *  仅当仍残留未知命名实体且文本很小时才用 textarea 兜底（不解析大段 HTML）。 */
+function decodeEntities(s) {
+  if (!s || s.indexOf("&") < 0) return s;
+  const out = s.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]{1,10});/g, (m, body) => {
+    if (body[0] === "#") {
+      const hex = body[1] === "x" || body[1] === "X";
+      const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return m;
+      try { return String.fromCodePoint(code); } catch { return m; }
+    }
+    const v = ENTITIES[body] ?? ENTITIES[body.toLowerCase()];
+    return v !== undefined ? v : m;
+  });
+  if (out.length < 20000 && /&[a-zA-Z][a-zA-Z0-9]{1,10};/.test(out)) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.innerHTML = out;
+      return ta.value;
+    } catch {}
+  }
+  return out;
+}
+
+/** HTML → 纯文本：纯字符串处理，不创建 DOM、不解析 innerHTML。
+ *  数据里可能有几 MB 的文字块（内嵌 base64 图片等），旧实现每次 div.innerHTML = html
+ *  都要让浏览器解析整段 HTML，拖慢搜索/镜像/面板刷新；现在只做标签剥离与实体解码。 */
 export function stripHtml(html = "") {
-  const d = document.createElement("div");
-  d.innerHTML = html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(div|p|li)>/gi, "\n");
-  return (d.textContent || "").replace(/\u200b/g, "").trim();
+  const s = String(html == null ? "" : html);
+  if (!s) return "";
+  if (s.indexOf("<") < 0) return decodeEntities(s).replace(/\u200b/g, "").trim();
+  let t = s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(div|p|li)>/gi, "\n")
+    .replace(/<\/?[a-zA-Z!][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/g, "");
+  return decodeEntities(t).replace(/\u200b/g, "").trim();
 }
 
 export function toast(msg, kind = "") {

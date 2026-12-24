@@ -991,6 +991,7 @@ def main():
           const r3 = e3.getBoundingClientRect();
           e3.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, pointerType:'mouse', pointerId:13, clientX:r3.left+6, clientY:r3.top+6}));
           document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:13, clientX:r3.left+6-57, clientY:r3.top+6}));
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
           const guideDuring = !!document.querySelector('.snap-guide.v');
           document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:13, clientX:r3.left+6-57, clientY:r3.top+6}));
           await new Promise(r=>setTimeout(r,60));
@@ -1075,6 +1076,106 @@ def main():
             and v63.get("hasTag") and v63.get("tagOn") and v63.get("tagOk")
             and v63.get("quickItems", 0) >= 1 and v63.get("quickAllFromBox")
             and v63.get("inboxItems", 0) >= 1 and v63.get("hintOk") and v63.get("afterAll") and v63.get("modalOpen"), v63))
+
+        # 27. v1.3.64: fast stripHtml (no DOM parse on huge html) + readEditorHtml strips blob src + mirror compact JSON
+        v64a = json.loads(c.ev("""(async function(){
+          const u = await import('./js/util.js');
+          const B = await import('./js/blocks.js');
+          const M = await import('./js/mirror.js');
+          const store = await import('./js/store.js');
+          const o = {};
+          // stripHtml semantics + entities
+          o.sem = u.stripHtml('<div>a&amp;b</div><div>c<br>d</div><img src="data:image/png;base64,AAAA">');
+          o.semOk = o.sem === 'a&b\\nc\\nd';
+          o.numEnt = u.stripHtml('<p>x&#x4e2d;&#25991; &lt;ok&gt;</p>') === 'x中文 <ok>';
+          // huge html: must not create DOM nodes (old impl assigned innerHTML)
+          const huge = '<span>' + '文字abc'.repeat(50000) + '</span><img data-asset="x.png" alt="">';
+          const origCreate = document.createElement;
+          let created = 0;
+          document.createElement = function(){ created++; return origCreate.apply(this, arguments); };
+          const t0 = performance.now();
+          const txt = u.stripHtml(huge);
+          const ms = Math.round((performance.now() - t0) * 10) / 10;
+          document.createElement = origCreate;
+          o.hugeLen = huge.length; o.txtLen = txt.length; o.created = created; o.ms = ms;
+          o.fastOk = created === 0 && txt.length === 250000 && ms < 80;
+          // readEditorHtml: blob src stripped for data-asset imgs
+          const ed = document.createElement('div');
+          ed.innerHTML = '<b>hi</b><img data-asset="abc.png" alt="" src="blob:http://x/123"><span style="color: rgb(255, 0, 0)">red</span>';
+          const stored = B.readEditorHtml(ed);
+          o.readOk = stored.includes('data-asset="abc.png"') && !stored.includes('blob:') && stored.includes('<b>hi</b>') && stored.includes('rgb(255, 0, 0)');
+          // mirror: heavy page -> compact .ink.json (no pretty newlines); light page -> pretty
+          const pgHeavy = { id: 'p_h', title: 'Heavy', updated: 1, blocks: [{ id: 'b1', type: 'text', html: '<div>' + 'x'.repeat(90000) + '</div>' }] };
+          const pgLight = { id: 'p_l', title: 'Light', updated: 1, blocks: [{ id: 'b2', type: 'text', html: '<div>hi</div>' }] };
+          const db = { notebooks: [{ id: 'n1', name: 'NB', sections: [{ id: 's1', name: 'Sec', pages: ['p_h', 'p_l'], children: [] }] }], pages: { p_h: pgHeavy, p_l: pgLight } };
+          const files = M.buildMirrorFiles(db);
+          const hj = files.find(f => f.path.endsWith('Heavy.ink.json'));
+          const lj = files.find(f => f.path.endsWith('Light.ink.json'));
+          o.mirrorFiles = files.length;
+          o.heavyCompact = !!hj && !hj.content.includes('\\n') && hj.content.includes('data-asset') === false;
+          o.lightPretty = !!lj && lj.content.includes('\\n');
+          // mirror build time on real user-like db should be fast
+          const t1 = performance.now(); M.buildMirrorFiles(store.S.db); o.mirrorMs = Math.round((performance.now() - t1) * 10) / 10;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.64 fast stripHtml (no DOM/entities) + readEditorHtml + compact heavy mirror JSON",
+            v64a.get("semOk") and v64a.get("numEnt") and v64a.get("fastOk")
+            and v64a.get("readOk") and v64a.get("heavyCompact") and v64a.get("lightPretty")
+            and v64a.get("mirrorMs", 999) < 120, v64a))
+
+        # 28. v1.3.64 RGB color picker: expanded palette + sliders/number/hex -> apply to selection
+        v64b = json.loads(c.ev("""(async function(){
+          const store = await import('./js/store.js');
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,100));
+          const o = {};
+          // prepare a text block with content
+          const B = await import('./js/blocks.js');
+          let ed = document.querySelector('.b-text[contenteditable]');
+          ed.focus();
+          ed.innerHTML = 'RGB调色测试文字';
+          ed.dispatchEvent(new Event('input', {bubbles:true}));
+          const rg = document.createRange(); rg.selectNodeContents(ed);
+          const sl = getSelection(); sl.removeAllRanges(); sl.addRange(rg);
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,260));
+          const ink = document.querySelector('#fmt-row .fmt-btn[data-c="ink"]');
+          o.rowVisible = !!ink && !ink.disabled;
+          ink.click();
+          await new Promise(r=>setTimeout(r,120));
+          const pop = document.querySelector('.fmt-colorpop');
+          o.hasPop = !!pop;
+          o.swatches = pop ? pop.querySelectorAll('.fmt-swatch').length : 0;
+          o.ranges = pop ? pop.querySelectorAll('.fmt-rgb-range').length : 0;
+          o.nums = pop ? pop.querySelectorAll('.fmt-rgb-num').length : 0;
+          const hexI = pop && pop.querySelector('.fmt-rgb-hex');
+          o.hexStart = hexI && hexI.value;
+          const set = (sel, v) => { const el = pop.querySelector(sel); el.value = String(v); el.dispatchEvent(new Event('input', {bubbles:true})); };
+          set('.fmt-rgb-range[data-ch="r"]', 18);
+          set('.fmt-rgb-num[data-num="g"]', 52);
+          set('.fmt-rgb-range[data-ch="b"]', 86);
+          o.hexAfter = hexI.value;
+          o.chipBg = pop.querySelector('.fmt-rgb-chip').style.background;
+          // hex input drives sliders
+          hexI.value = '#abcdef'; hexI.dispatchEvent(new Event('input', {bubbles:true}));
+          o.slidersAfterHex = [...pop.querySelectorAll('.fmt-rgb-range')].map(x=>x.value).join(',');
+          hexI.value = '#123456'; hexI.dispatchEvent(new Event('input', {bubbles:true}));
+          pop.querySelector('.fmt-rgb-apply').click();
+          await new Promise(r=>setTimeout(r,160));
+          o.popClosed = !document.querySelector('.fmt-colorpop');
+          const styled = ed.querySelector('span');
+          o.spanStyle = styled ? (styled.getAttribute('style') || '') : '';
+          o.selText = String(getSelection());
+          o.applied = /rgb\\s*\\(\\s*18,\\s*52,\\s*86\\s*\\)|#123456/i.test(o.spanStyle);
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.64 RGB color picker: 40 swatches, RGB sliders/number/hex, apply #123456 to selection",
+            v64b.get("rowVisible") and v64b.get("hasPop") and v64b.get("swatches", 0) >= 40
+            and v64b.get("ranges") == 3 and v64b.get("nums") == 3
+            and v64b.get("hexAfter") == "#123456" and str(v64b.get("chipBg", "")).replace(" ", "").lower() in ("rgb(18,52,86)", "#123456")
+            and v64b.get("slidersAfterHex") == "171,205,239"
+            and v64b.get("popClosed") and v64b.get("applied") and v64b.get("selText") == "RGB调色测试文字", v64b))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

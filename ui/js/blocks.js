@@ -43,6 +43,96 @@ export async function assetUrl(asset) {
   }
 }
 
+/* ---------- 文字块内嵌图片（data-asset）：显示用 blob: 地址，落盘只存资产名 ---------- */
+const inlineBlobCache = new Map();
+
+/** 资产名 → 可直接放进 <img src> 的 blob: 地址（大图 base64 不在 DOM/保存数据里重复出现） */
+export function blobUrlForAsset(asset) {
+  if (!asset) return Promise.resolve("");
+  if (inlineBlobCache.has(asset)) return inlineBlobCache.get(asset);
+  const p = (async () => {
+    try {
+      const dataUrl = await api.assetData(asset);
+      if (!dataUrl) return "";
+      try {
+        const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(dataUrl);
+        if (!m) return dataUrl;
+        const mime = m[1] || "application/octet-stream";
+        let blob;
+        if (m[2]) {
+          const bin = atob(m[3].replace(/\s+/g, ""));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          blob = new Blob([bytes], { type: mime });
+        } else {
+          blob = new Blob([decodeURIComponent(m[3])], { type: mime });
+        }
+        return URL.createObjectURL(blob);
+      } catch {
+        return dataUrl;
+      }
+    } catch {
+      return "";
+    }
+  })();
+  inlineBlobCache.set(asset, p);
+  return p;
+}
+
+/** 把块里 <img data-asset="..."> 的图片地址解析出来（渲染 / 失焦重建后调用） */
+export function hydrateInlineAssets(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll("img[data-asset]").forEach((img) => {
+    const asset = img.getAttribute("data-asset");
+    if (!asset) return;
+    const cur = img.getAttribute("src") || "";
+    if (cur && !cur.startsWith("data:")) return; // 已有 blob / 普通地址，不重复加载
+    blobUrlForAsset(asset).then((url) => {
+      if (url && img.isConnected && img.getAttribute("data-asset") === asset) img.src = url;
+    });
+  });
+}
+
+/** 读取编辑器内容用于落盘：内嵌图片只保留 data-asset，不把 blob:/data: 地址写进数据 */
+export function readEditorHtml(ed) {
+  if (!ed) return "";
+  if (!ed.querySelector || !ed.querySelector("img[data-asset]")) return ed.innerHTML;
+  const c = ed.cloneNode(true);
+  c.querySelectorAll("img[data-asset]").forEach((img) => img.removeAttribute("src"));
+  return c.innerHTML;
+}
+
+/** 粘贴/拖入到文字块里的 data:image 图片：异步搬到 assets/，改成 data-asset 引用。
+ *  避免截图以 base64 形式写进主数据文件（几 MB 的 base64 会让每次保存 / 镜像都卡顿）。 */
+function queueLiftInlineImages(ed, b) {
+  if (!api.isTauri || ed.__liftingInline) return;
+  if (!ed.querySelector || !ed.querySelector('img[src^="data:image/"]')) return;
+  ed.__liftingInline = true;
+  (async () => {
+    const imgs = [...ed.querySelectorAll('img[src^="data:image/"]')];
+    let any = false;
+    for (const img of imgs) {
+      const src = img.getAttribute("src") || "";
+      const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/.exec(src);
+      if (!m) continue;
+      const sub = m[1].toLowerCase().split("/")[1] || "png";
+      const ext = sub === "jpeg" ? "jpg" : sub === "svg+xml" ? "svg" : sub.replace(/[^a-z0-9]/g, "") || "png";
+      try {
+        const asset = await api.storeAssetB64(`paste.${ext}`, m[2]);
+        if (!asset || !img.isConnected) continue;
+        img.setAttribute("data-asset", asset);
+        const blob = await blobUrlForAsset(asset);
+        if (blob) img.src = blob; else img.removeAttribute("src");
+        any = true;
+      } catch {}
+    }
+    if (any) {
+      b.html = readEditorHtml(ed);
+      markDirty();
+    }
+  })().catch(() => {}).finally(() => { ed.__liftingInline = false; });
+}
+
 /* ---------------- 画布渲染 ---------------- */
 
 // 供表格块头部按钮调用（避免循环依赖）
@@ -330,6 +420,7 @@ function renderText(b) {
   const el = blockEl(b, `<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
   const ed = el.querySelector(".b-text");
   bindTextEditor(ed, b, el);
+  hydrateInlineAssets(ed);
   return el;
 }
 
@@ -338,14 +429,15 @@ function renderText(b) {
 function bindTextEditor(ed, b, el, keepEmpty = false) {
   ed.addEventListener("focus", () => { S.editingBlock = b.id; el.classList.add("is-active", "is-editing"); el.classList.remove("is-object"); });
   ed.addEventListener("input", () => {
-    b.html = ed.innerHTML;
+    b.html = readEditorHtml(ed);
     scheduleTextSync();
+    queueLiftInlineImages(ed, b);
   });
   ed.addEventListener("blur", () => {
     // 正在点顶部格式栏（字体/颜色/加粗…）：此时 blur 会重建 DOM、把选区变成孤儿节点，
     // 表现为「选中文字编辑格式会闪跳」。保护窗口内只同步数据，不重建 DOM。
     if (Date.now() < (window.__fmtBusyUntil || 0)) {
-      b.html = ed.innerHTML;
+      b.html = readEditorHtml(ed);
       markDirty();
       return;
     }
@@ -368,8 +460,9 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
       }
     }
     // 只保留纯文本标签，[[链接]] 与 #标签 在失焦后转成富文本外观
-    b.html = normalizeHtml(ed.innerHTML);
+    b.html = normalizeHtml(readEditorHtml(ed));
     ed.innerHTML = decorate(b.html);
+    hydrateInlineAssets(ed);
     syncTagsFromText(b);
     markDirty();
     renderPageList();
@@ -426,7 +519,7 @@ export function maybeAutoTitle() {
 
 const scheduleTextSync = debounce(() => {
   markDirty();
-  renderPanel();
+  if (S.panelOpen) renderPanel(); // 右侧面板收起时不必每次输入都重建标签/反链/统计 DOM
   maybeAutoTitle();
   growSheet();
 }, 500);
@@ -595,7 +688,8 @@ export async function comboItemFrom(source, fromPath = true) {
     const meta = fromPath ? await api.importAsset(source) : await api.importAssetFile(source);
     const base = { kind, asset: meta.asset, name: meta.name || name, size: meta.size || source.size || 0 };
     if (kind === "image") {
-      base.dataUrl = meta.data_url || "";
+      // 有资产文件时不再把 base64 副本写进数据（渲染时按 asset 异步取图）
+      if (!meta.asset) base.dataUrl = meta.data_url || "";
       base.caption = "";
     } else if (kind === "doc") {
       try {
@@ -748,6 +842,7 @@ function renderCombo(b) {
   );
   el.classList.add("combo-host-block");
   bindTextEditor(el.querySelector(".combo-text"), b, el, true);
+  hydrateInlineAssets(el.querySelector(".combo-text"));
   el.querySelector(".combo-add").addEventListener("click", (e) => {
     e.stopPropagation();
     pickComboItems(b.id).catch((err) => toast(String(err), "err"));
@@ -775,9 +870,10 @@ function renderCombo(b) {
   return el;
 }
 
-function openComboItem(b, it) {
+async function openComboItem(b, it) {
   if (it.kind === "image") {
-    const url = it.dataUrl && String(it.dataUrl).startsWith("data:") ? it.dataUrl : "";
+    let url = it.dataUrl && String(it.dataUrl).startsWith("data:") ? it.dataUrl : "";
+    if (!url && it.asset) url = await assetUrl(it.asset);
     openModal({
       title: it.name || "图片",
       wide: true,
@@ -1002,6 +1098,7 @@ function renderDoc(b) {
   );
   if (mini) bindMiniPreview(b, el);
   else {
+    hydrateInlineAssets(el.querySelector(".doc-body") || el);
     el.querySelector('[data-d="expand"]').onclick = (e) => { e.stopPropagation(); toggleExpandBlock(b.id); };
     el.querySelector('[data-d="open"]').onclick = (e) => { e.stopPropagation(); openDocExternal(b, el); };
     el.querySelector('[data-d="refresh"]').onclick = async (e) => {
@@ -1366,23 +1463,9 @@ function snapDelta(boxX, boxY, bw, bh, targets, thr) {
   return { dx: bx ? bx.d : 0, dy: by ? by.d : 0, gx: bx ? bx.pos : null, gy: by ? by.pos : null };
 }
 
-function showSnapGuides(gx, gy) {
-  const box = $("#blocks");
-  if (!box) return;
-  let gv = box.querySelector(".snap-guide.v");
-  let gh = box.querySelector(".snap-guide.h");
-  if (gx != null) {
-    if (!gv) { gv = document.createElement("div"); gv.className = "snap-guide v"; box.appendChild(gv); }
-    gv.style.left = `${gx}px`;
-  } else if (gv) gv.remove();
-  if (gy != null) {
-    if (!gh) { gh = document.createElement("div"); gh.className = "snap-guide h"; box.appendChild(gh); }
-    gh.style.top = `${gy}px`;
-  } else if (gh) gh.remove();
-}
-
+/** 清除所有吸附参考线（固定定位覆盖层，不随画布缩放重绘大图层） */
 function clearSnapGuides() {
-  document.querySelectorAll("#blocks .snap-guide").forEach((x) => x.remove());
+  document.querySelectorAll(".snap-guide").forEach((x) => x.remove());
 }
 
 /** 删除当前选中的全部块（多选 / 分组时一起删） */
@@ -1483,7 +1566,8 @@ export function bindCanvas() {
   // 拖动块：不再用顶部小横条，直接按住块体就能拖。
   // 正在编辑的文字/代码/说明用 Alt + 拖，避免抢走文字选区；
   // 多选 / 同组时整组一起移动，并按其它块的边缘与中线吸附（显示参考线）。
-  // 表格单元格拖选、手写画布、缩放边角、各类按钮一律让位。
+  // 性能：pointermove 只记录坐标，统一在 requestAnimationFrame 里用 transform 平移（走合成层，
+  //       不逐帧改 left/top 触发布局）；松手时再一次性写回 left/top 与数据模型。
   $("#blocks").addEventListener("pointerdown", (e) => {
     if (isFlowLayout()) return; // 流式视图不支持拖块（顺序由页面块序决定）
     if (e.button !== 0 || e.pointerType === "touch" || spaceDown) return;
@@ -1527,6 +1611,27 @@ export function bindCanvas() {
     let slot = { col: origCol, row: origRow };
     let started = false, moved = false;
     let targets = null;
+    let raf = 0;
+    let lastX = sx, lastY = sy;
+    let boxRect = null;
+    let gv = null, gh = null;
+
+    const showGuides = (gx, gy) => {
+      const zoom = S.zoom || 1;
+      if (gx != null && boxRect) {
+        if (!gv) { gv = document.createElement("div"); gv.className = "snap-guide v"; document.body.appendChild(gv); }
+        gv.style.transform = `translate3d(${Math.round(boxRect.left + gx * zoom)}px, 0, 0)`;
+      } else if (gv) { gv.remove(); gv = null; }
+      if (gy != null && boxRect) {
+        if (!gh) { gh = document.createElement("div"); gh.className = "snap-guide h"; document.body.appendChild(gh); }
+        gh.style.transform = `translate3d(0, ${Math.round(boxRect.top + gy * zoom)}px, 0)`;
+      } else if (gh) { gh.remove(); gh = null; }
+    };
+    const removeGuides = () => {
+      if (gv) { gv.remove(); gv = null; }
+      if (gh) { gh.remove(); gh = null; }
+      clearSnapGuides();
+    };
 
     const begin = () => {
       if (started) return;
@@ -1534,65 +1639,88 @@ export function bindCanvas() {
       pushUndo();
       document.querySelectorAll(".block.is-object").forEach((x) => x.classList.remove("is-object"));
       starts.forEach((s2) => s2.el?.classList.add("is-object", "is-dragging"));
+      document.body.classList.add("is-block-dragging");
       try { getSelection()?.removeAllRanges(); } catch {}
       const bar = document.getElementById("sel-bar"); if (bar) bar.hidden = true;
       if (!g) targets = dragTargets(new Set(movingIds));
+      boxRect = $("#blocks")?.getBoundingClientRect() || null;
     };
-    const move = (ev) => {
-      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+
+    // 真正应用当前坐标：只做 transform 平移（不触发布局），松手时再落 left/top
+    const apply = () => {
+      raf = 0;
+      const dx = lastX - sx, dy = lastY - sy;
       if (!started) {
         if (Math.abs(dx) + Math.abs(dy) < 4) return;
         moved = true;
         begin();
       }
+      const zoom = S.zoom || 1;
       if (g) {
         // 文件卡片：实时跟随鼠标，松手才吸附网格
-        b.x = Math.max(0, start.bx + dx / S.zoom);
-        b.y = Math.max(0, start.by + dy / S.zoom);
-        const ddx = dx / S.zoom, ddy = dy / S.zoom;
+        b.x = Math.max(0, start.bx + dx / zoom);
+        b.y = Math.max(0, start.by + dy / zoom);
+        const ddx = dx / zoom, ddy = dy / zoom;
         const cstep = Math.round(ddx / g.stepX), rstep = Math.round(ddy / g.stepY);
         slot = {
           col: Math.max(0, origCol + (Math.abs(ddx) > 8 ? (cstep || Math.sign(ddx)) : cstep)),
           row: Math.max(0, origRow + (Math.abs(ddy) > 8 ? (rstep || Math.sign(ddy)) : rstep)),
         };
-        el.style.left = `${b.x}px`;
-        el.style.top = `${b.y}px`;
+        starts.forEach((s2) => {
+          if (!s2.el) return;
+          const tx = Math.round((s2.b.x - s2.x) * 2) / 2;
+          const ty = Math.round((s2.b.y - s2.y) * 2) / 2;
+          s2.el.style.transform = tx || ty ? `translate3d(${tx}px, ${ty}px, 0)` : "";
+        });
         return;
       }
-      let ox = dx / S.zoom, oy = dy / S.zoom;
+      let ox = dx / zoom, oy = dy / zoom;
       if (targets) {
         // 整组包围盒吸附：与其它块的左/中/右、上/中/下对齐（阈值随缩放换算成 7px 屏幕距离）
         const bw = maxX0 - minX0, bh = maxY0 - minY0;
-        const sn = snapDelta(minX0 + ox, minY0 + oy, bw, bh, targets, 7 / (S.zoom || 1));
+        const sn = snapDelta(minX0 + ox, minY0 + oy, bw, bh, targets, 7 / zoom);
         ox += sn.dx; oy += sn.dy;
-        showSnapGuides(sn.gx, sn.gy);
+        showGuides(sn.gx, sn.gy);
       }
       if (single) {
         b.x = Math.max(0, Math.round((starts[0].x + ox) / 2) * 2);
         b.y = Math.max(0, Math.round((starts[0].y + oy) / 2) * 2);
-        el.style.left = `${b.x}px`;
-        el.style.top = `${b.y}px`;
       } else {
         ox = Math.max(ox, -minX0); oy = Math.max(oy, -minY0);
         for (const s2 of starts) {
           s2.b.x = Math.round(s2.x + ox);
           s2.b.y = Math.round(s2.y + oy);
-          if (s2.el) { s2.el.style.left = `${s2.b.x}px`; s2.el.style.top = `${s2.b.y}px`; }
         }
       }
+      for (const s2 of starts) {
+        if (!s2.el) continue;
+        const tx = s2.b.x - s2.x, ty = s2.b.y - s2.y;
+        s2.el.style.transform = tx || ty ? `translate3d(${tx}px, ${ty}px, 0)` : "";
+      }
     };
-    const up = () => {
-      document.removeEventListener("pointermove", move);
+
+    const flush = () => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      apply();
+    };
+    const onMove = (ev) => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    const up = (ev) => {
+      document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      if (ev && typeof ev.clientX === "number") { lastX = ev.clientX; lastY = ev.clientY; }
+      flush();
       starts.forEach((s2) => s2.el?.classList.remove("is-dragging"));
-      clearSnapGuides();
+      document.body.classList.remove("is-block-dragging");
+      removeGuides();
       lastBlockActionAt = Date.now();
       if (moved && g) {
         const pos = fileSlotXY(slot.col, slot.row, g);
         b.x = pos.x;
         b.y = pos.y;
-        el.style.left = `${b.x}px`;
-        el.style.top = `${b.y}px`;
         const others = miniFileBlocks().filter((x) => x !== b);
         const hit = others.find((o) => fileOverlaps(o, { x: b.x, y: b.y }));
         if (hit) {
@@ -1606,6 +1734,16 @@ export function bindCanvas() {
           }
         }
       }
+      // 一次性落回 left/top（与 transform 同一帧提交，不会闪跳）
+      for (const s2 of starts) {
+        s2.b.x = Math.max(0, Math.round(s2.b.x || 0));
+        s2.b.y = Math.max(0, Math.round(s2.b.y || 0));
+        if (s2.el) {
+          s2.el.style.transform = "";
+          s2.el.style.left = `${s2.b.x}px`;
+          s2.el.style.top = `${s2.b.y}px`;
+        }
+      }
       if (moved) { markDirty(); growSheet(); }
       // 没拖动=单击：未编辑的文字块进入编辑（拖动态已 preventDefault，需手动聚焦）
       if (!moved && editing && !inEdit) {
@@ -1616,8 +1754,9 @@ export function bindCanvas() {
       }
       updateSelBar();
     };
-    document.addEventListener("pointermove", move);
+    document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
   });
 
   // 缩放块：四个角都能拖

@@ -9,8 +9,20 @@ import { pushUndo } from "./store.js";
 
 const FONTS = ["-apple-system", "PingFang SC", "微软雅黑", "宋体", "黑体", "楷体", "仿宋", "幼圆", "Arial", "Times New Roman", "Georgia", "Consolas"];
 const SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
-const INK = ["#1c1c1e", "#0a84ff", "#ff3b30", "#ff9500", "#30d158", "#007aff", "#5e5ce6", "#8e8e93"];
-const HI = ["#fff3a3", "#ffd9a8", "#ffc9c9", "#b8f0cf", "#c3e6ff", "#e0d8ff", "#f8d4e8", "transparent"];
+/* 预设色板：常用基准色 + 完整色相/灰阶；任意颜色用下方「RGB 调色盘」（R/G/B 滑杆 + 十六进制） */
+const INK = [
+  "#1c1c1e", "#0a84ff", "#ff3b30", "#ff9500", "#30d158", "#007aff", "#5e5ce6", "#8e8e93",
+  "#000000", "#3a3a3c", "#636366", "#48484a", "#aeaeb2", "#c7c7cc", "#d1d1d6", "#ffffff",
+  "#ff2d55", "#ff375f", "#ff6482", "#ffb340", "#ffc800", "#ffd60a", "#ffe620", "#a2845e",
+  "#34c759", "#248a3d", "#a3e635", "#00c7be", "#64d2ff", "#32ade6", "#5ac8fa", "#2997ff",
+  "#af52de", "#bf5af2", "#da8fff", "#d946ef", "#ec4899", "#7c3aed", "#78350f", "#166534",
+];
+const HI = [
+  "transparent", "#fff3a3", "#ffd9a8", "#ffc9c9", "#b8f0cf", "#c3e6ff", "#e0d8ff", "#f8d4e8",
+  "#fff9c4", "#ffe0b2", "#ffcdd2", "#c8e6c9", "#b3e5fc", "#d1c4e9", "#f8bbd0", "#ffe082",
+  "#ffab91", "#ef9a9a", "#a5d6a7", "#81d4fa", "#b39ddb", "#f48fb1", "#fff176", "#ffd54f",
+  "#ff8a65", "#e57373", "#66bb6a", "#4fc3f7", "#9575cd", "#f06292", "#ffd6a5", "#e9edc9",
+];
 const SYMBOLS = ["℃","±","×","÷","≈","≠","≤","≥","√","∑","π","①","②","③","④","⑤","→","←","↑","↓","★","☆","✓","✗","·","•","—","…","『』","【】","㎡","§","¶","‰","②","③"];
 
 let row = null;
@@ -63,7 +75,7 @@ export function markFmtBusy() {
 /* 这些命令没有选中文字时无从下手，给出提示而不是静默失败 */
 const NEED_SELECTION = new Set(["superscript", "subscript", "__brush"]);
 
-function cmd(name, val) {
+function cmd(name, val, opt = null) {
   markFmtBusy();
   const isSize = name === "__sizeUp" || name === "__sizeDown" || name === "__size";
   // Android WebView 上任何格式异常都必须吞掉：冒泡到原生层会直接闪退。
@@ -71,16 +83,18 @@ function cmd(name, val) {
     // 格式走纯 DOM 引擎，不进浏览器原生 undo 栈——必须自己压一帧快照，
     // 否则编辑态 Ctrl+Z 交给浏览器时撤不回颜色/字号/粗体（用户反馈）。
     const sel = getSelection();
-    const ed = activeEditor();
+    const ed = (opt && opt.editor) || activeEditor();
     if (isSize && !ed) {
       toast("请先点进一个文字块（让光标在文字里），再调整字号", "err");
       return false;
     }
-    const hasSel = !!(sel.rangeCount && !sel.isCollapsed && ed);
+    // useSnap：弹层里的滑杆/输入框会暂时把焦点从文字块拿走，此时沿用打开弹层时固化的选区快照
+    const useSnap = !!(opt && opt.useSnap);
+    const hasSel = useSnap ? rf.active() : !!(sel.rangeCount && !sel.isCollapsed && ed);
     pushUndo();
     let ok = true;
     if (hasSel) {
-      rf.capture();
+      if (!useSnap) rf.capture();
       ok = rf.apply(name, val);
     } else if (name === "insertText") {
       // 日期 / 符号：光标模式直接插到光标处（不要求先选中文字）
@@ -165,33 +179,141 @@ function placePop(pop, anchor) {
   pop.style.left = `${Math.round(left)}px`;
 }
 
+/* ---------- 颜色工具：解析当前颜色 → RGB 调色盘初值 ---------- */
+function rgbToHex(r, g, b) {
+  const h = (n) => Math.max(0, Math.min(255, Math.round(Number(n) || 0))).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+function parseCssRgb(str) {
+  const s = String(str || "").trim().toLowerCase();
+  if (!s || s === "transparent") return null;
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    if (h.length === 3) return { r: parseInt(h[0] + h[0], 16), g: parseInt(h[1] + h[1], 16), b: parseInt(h[2] + h[2], 16) };
+    if (h.length === 6) return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
+    return null;
+  }
+  const m = /^rgba?\(([^)]+)\)$/.exec(s);
+  if (!m) return null;
+  const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length >= 4 && parts[3] === 0) return null;
+  return { r: Math.round(parts[0]), g: Math.round(parts[1]), b: Math.round(parts[2]) };
+}
+function colorInitialRgb(kind) {
+  const fallback = kind === "ink" ? { r: 28, g: 28, b: 30 } : { r: 255, g: 243, b: 163 };
+  const sel = getSelection();
+  if (!sel || !sel.rangeCount || !sel.anchorNode) return fallback;
+  const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  if (!el) return fallback;
+  try {
+    const cs = getComputedStyle(el);
+    const c = parseCssRgb(kind === "ink" ? cs.color : cs.backgroundColor);
+    return c || fallback;
+  } catch { return fallback; }
+}
+const hexNormalize = (v) => {
+  let s = String(v || "").trim();
+  if (s && !s.startsWith("#")) s = "#" + s;
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) s = "#" + s.slice(1).split("").map((c) => c + c).join("");
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : "";
+};
+
 function openColorPop(kind, anchor) {
   closeColorPop();
+  // 打开颜色弹层时固化选区（之后滑杆/输入框可能把焦点暂时拿走）
+  try { markFmtBusy(); if (textSelected()) rf.capture(); } catch {}
   const colors = kind === "ink" ? INK : HI;
+  const init = colorInitialRgb(kind);
+  const initHex = rgbToHex(init.r, init.g, init.b);
   colorPop = document.createElement("div");
   colorPop.className = "fmt-colorpop";
+  const swatches = colors
+    .map((c) => {
+      const bg = c === "transparent" ? "transparent" : c;
+      return `<button class="fmt-swatch${c === "transparent" ? " is-none" : ""}" data-c="${c}" style="background:${bg}" title="${c === "transparent" ? "无高亮" : c}" aria-label="${c === "transparent" ? "无高亮" : c}"></button>`;
+    })
+    .join("");
+  const row = (ch, label) =>
+    `<div class="fmt-rgb-row"><span class="fmt-rgb-lb">${label}</span>` +
+    `<input class="fmt-rgb-range" type="range" min="0" max="255" step="1" data-ch="${ch}" value="${init[ch]}" aria-label="${label} 通道" />` +
+    `<input class="fmt-rgb-num" type="number" min="0" max="255" step="1" data-num="${ch}" value="${init[ch]}" aria-label="${label} 数值" /></div>`;
   colorPop.innerHTML =
     `<div class="fmt-cp-title">${kind === "ink" ? "文字颜色" : "高亮颜色"}</div>` +
-    `<div class="fmt-cp-grid">${colors
-      .map((c) => `<button class="fmt-swatch" data-c="${c}" style="background:${c === "transparent" ? "transparent" : c}" title="${c === "transparent" ? "无高亮" : c}"></button>`)
-      .join("")}</div>` +
-    `<label class="fmt-cp-custom">自定义<input type="color" value="${kind === "ink" ? "#0a84ff" : "#fff3a3"}"></label>`;
+    `<div class="fmt-cp-grid">${swatches}</div>` +
+    `<div class="fmt-rgb">` +
+    `<div class="fmt-rgb-title">RGB 调色盘</div>` +
+    row("r", "R") + row("g", "G") + row("b", "B") +
+    `<div class="fmt-rgb-foot">` +
+    `<span class="fmt-rgb-prev"><i class="fmt-rgb-chip" style="background:${initHex}"></i><input class="fmt-rgb-hex" type="text" maxlength="7" value="${initHex}" spellcheck="false" aria-label="十六进制颜色" /></span>` +
+    `<button type="button" class="fmt-rgb-apply" title="把调好的颜色应用到选中文字">应用</button>` +
+    `</div></div>`;
   placePop(colorPop, anchor);
-  const apply = (c) => {
+
+  const val = { r: init.r, g: init.g, b: init.b };
+  const chip = colorPop.querySelector(".fmt-rgb-chip");
+  const hexI = colorPop.querySelector(".fmt-rgb-hex");
+  const ranges = [...colorPop.querySelectorAll(".fmt-rgb-range")];
+  const nums = [...colorPop.querySelectorAll(".fmt-rgb-num")];
+  const applySwatch = (c) => {
+    markFmtBusy();
     cmd(kind === "ink" ? "foreColor" : "hiliteColor", c === "transparent" ? "transparent" : c);
     closeColorPop();
   };
+  const sync = (source) => {
+    const hex = rgbToHex(val.r, val.g, val.b);
+    if (source !== "r") colorPop.querySelector('.fmt-rgb-range[data-ch="r"]').value = val.r;
+    ranges.forEach((r) => { if (source !== r.dataset.ch) r.value = val[r.dataset.ch]; });
+    nums.forEach((n) => { if (n !== document.activeElement || source !== n.dataset.num) n.value = val[n.dataset.num]; });
+    if (source !== "hex") hexI.value = hex;
+    chip.style.background = hex;
+  };
+  const setVal = (ch, raw, source) => {
+    const n = Math.max(0, Math.min(255, Math.round(Number(raw) || 0)));
+    val[ch] = n;
+    sync(source);
+  };
+  ranges.forEach((r) => {
+    r.addEventListener("input", () => setVal(r.dataset.ch, r.value, r.dataset.ch));
+  });
+  nums.forEach((n) => {
+    n.addEventListener("input", () => {
+      if (n.value === "") return;
+      setVal(n.dataset.num, n.value, n.dataset.num);
+    });
+    n.addEventListener("change", () => { n.value = val[n.dataset.num]; sync(n.dataset.num); });
+  });
+  hexI.addEventListener("input", () => {
+    const h = hexNormalize(hexI.value);
+    if (!h) return;
+    const c = parseCssRgb(h);
+    if (!c) return;
+    val.r = c.r; val.g = c.g; val.b = c.b;
+    sync("hex");
+  });
+  const applyCurrent = (src) => {
+    const hex = hexNormalize(hexI.value) || rgbToHex(val.r, val.g, val.b);
+    hexI.value = hex;
+    markFmtBusy();
+    const useSnap = rf.active();
+    cmd(kind === "ink" ? "foreColor" : "hiliteColor", hex, useSnap ? { useSnap: true } : null);
+    closeColorPop();
+  };
+  hexI.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); applyCurrent(); }
+  });
+  colorPop.querySelector(".fmt-rgb-apply").addEventListener("click", (e) => { e.stopPropagation(); applyCurrent(); });
+
+  // 滑杆/输入框/按钮按下时：延长格式保护窗口，避免编辑器 blur 重建 DOM 把选区变孤儿
+  colorPop.addEventListener("pointerdown", () => markFmtBusy());
+  colorPop.addEventListener("mousedown", () => markFmtBusy());
+  colorPop.addEventListener("focusin", () => markFmtBusy());
+
   colorPop.querySelectorAll(".fmt-swatch").forEach((sw) => {
     sw.onmousedown = (e) => { e.preventDefault(); markFmtBusy(); };
     sw.onpointerdown = (e) => { e.preventDefault(); markFmtBusy(); };
-    sw.onclick = (e) => { e.stopPropagation(); apply(sw.dataset.c); };
+    sw.onclick = (e) => { e.stopPropagation(); applySwatch(sw.dataset.c); };
   });
-  const picker = colorPop.querySelector('input[type="color"]');
-  if (picker) {
-    picker.onmousedown = (e) => { e.stopPropagation(); markFmtBusy(); };
-    picker.oninput = (e) => { markFmtBusy(); cmd(kind === "ink" ? "foreColor" : "hiliteColor", e.target.value); };
-    picker.onchange = () => closeColorPop();
-  }
 }
 
 function openSymbolPop(anchor) {

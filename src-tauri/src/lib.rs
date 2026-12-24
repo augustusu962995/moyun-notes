@@ -62,12 +62,13 @@ fn load_db(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn save_db(app: AppHandle, json: String) -> Result<serde_json::Value, String> {
+async fn save_db(app: AppHandle, json: String) -> Result<serde_json::Value, String> {
     let dir = data_dir(&app)?;
     store::ensure_layout(&dir)?;
-    // 防止前端把半成品写进磁盘
-    serde_json::from_str::<serde_json::Value>(&json).map_err(|e| format!("数据格式非法: {e}"))?;
-    store::save(&dir, &json)?;
+    // 校验与密钥摘除共用同一次解析；不含密钥字段时直接写原始 JSON（大文件保存不再重复 parse/stringify）
+    let mut v: serde_json::Value =
+        serde_json::from_str(&json).map_err(|e| format!("数据格式非法: {e}"))?;
+    store::save_parsed(&dir, &mut v, Some(&json))?;
     Ok(serde_json::json!({ "saved_at": chrono::Local::now().timestamp_millis() }))
 }
 
@@ -80,7 +81,7 @@ struct MirrorFile {
 /// 把前端生成的 Markdown 可读镜像写入 `<app_data>/mirror/vault/`（原子替换）。
 /// 即使以后不再使用本软件，用户也能直接用任意文本编辑器打开这些 .md 文件。
 #[tauri::command]
-fn write_mirror(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, String> {
+async fn write_mirror(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, String> {
     let dir = data_dir(&app)?;
     let items: Vec<(String, String)> = files
         .into_iter()
@@ -88,6 +89,18 @@ fn write_mirror(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, String>
         .map(|f| (f.path, f.content))
         .collect();
     store::write_mirror(&dir, &items)
+}
+
+/// 增量镜像（只写改动页面的文件，不重建整个 vault）
+#[tauri::command]
+async fn write_mirror_patch(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, String> {
+    let dir = data_dir(&app)?;
+    let items: Vec<(String, String)> = files
+        .into_iter()
+        .take(2_000)
+        .map(|f| (f.path, f.content))
+        .collect();
+    store::write_mirror_patch(&dir, &items)
 }
 
 #[tauri::command]
@@ -462,9 +475,24 @@ fn asset_data(app: AppHandle, asset: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn save_version(app: AppHandle, page_id: String, json: String) -> Result<(), String> {
+async fn save_version(app: AppHandle, page_id: String, json: String) -> Result<(), String> {
     let dir = data_dir(&app)?;
     store::save_version(&dir, &page_id, &json)
+}
+
+/// 写入内容寻址资产（base64），返回资产文件名（不把大 data URL 再传回前端）
+#[tauri::command]
+fn store_asset_b64(app: AppHandle, name: String, b64: String) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("图片解码失败: {e}"))?;
+    let ext = Path::new(&name)
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "png".into());
+    store::put_asset(&dir, &bytes, &ext)
 }
 
 #[tauri::command]
@@ -854,6 +882,8 @@ pub fn run() {
             load_db,
             save_db,
             write_mirror,
+            write_mirror_patch,
+            store_asset_b64,
             import_table,
             import_table_bytes,
             parse_table_text,

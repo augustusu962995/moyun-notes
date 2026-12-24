@@ -125,6 +125,49 @@ pub fn scrub(json: &str, dir: &Path) -> String {
     serde_json::to_string(&v).unwrap_or_else(|_| json.to_string())
 }
 
+/// 对已解析的 JSON 值摘出敏感字段（写入凭据库）；返回是否真的改动过。
+/// 供 store 的单次解析保存路径复用，避免「校验 → scrub」重复解析大 JSON。
+pub fn scrub_parsed(v: &mut serde_json::Value, dir: &Path) -> bool {
+    let mut touched = false;
+    if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+        for (section, field, _) in FIELDS {
+            if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
+                if obj.contains_key(field) {
+                    touched = true;
+                }
+            }
+        }
+    }
+    if !touched {
+        return false;
+    }
+    let mut ops: Vec<(&'static str, Option<String>)> = Vec::new();
+    scrub_value(v, |id, val| ops.push((id, val.map(|s| s.to_string()))));
+    for (id, val) in ops {
+        let res = match &val {
+            Some(s) => backend::set(id, s, dir),
+            None => backend::delete(id, dir),
+        };
+        if res.is_err() {
+            if let (Some(s), Some((section, field))) = (val, field_of(id)) {
+                if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
+                    if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
+                        obj.insert(field.to_string(), serde_json::Value::String(s));
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 便宜的明文密钥预筛（不做 JSON 解析）：字段名与配置块名同时出现才可能需要 scrub。
+pub fn maybe_plaintext_secret(raw: &str) -> bool {
+    FIELDS.iter().any(|(section, field, _)| {
+        raw.contains(&format!("\"{field}\"")) && raw.contains(&format!("\"{section}\""))
+    })
+}
+
 /// 读盘后：把系统凭据库中的敏感字段回填进 JSON。
 pub fn hydrate(json: &str, dir: &Path) -> String {
     if json.trim() == "null" || json.trim().is_empty() {

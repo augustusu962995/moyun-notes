@@ -1,6 +1,7 @@
 //! 工作区持久化：原子写入、滚动备份、附件去重、页面历史版本。
 
 use crate::secrets;
+use base64::Engine as _;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -243,6 +244,254 @@ pub fn ensure_layout(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/* ---------------- 文字块内嵌 data:image 图片 → assets 资产（一次性迁移） ---------------- */
+
+fn image_ext_for_mime(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" | "image/x-ms-bmp" => Some("bmp"),
+        "image/svg+xml" => Some("svg"),
+        _ => None,
+    }
+}
+
+/// 把 data:image/...;base64,xxx 解码写入 assets/ 并返回资产名（按内容去重）
+fn data_url_to_asset(url: &str, dir: &Path) -> Option<String> {
+    let rest = url.strip_prefix("data:")?;
+    let semi = rest.find(';')?;
+    let mime = &rest[..semi];
+    let ext = image_ext_for_mime(mime)?;
+    let after = &rest[semi + 1..];
+    let marker = if after.len() >= 7 && after[..7].eq_ignore_ascii_case("base64,") { 7 } else { return None; };
+    let b64: String = after[marker..].chars().filter(|c| !c.is_whitespace()).collect();
+    if b64.is_empty() || b64.len() > 64 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()).ok()?;
+    if bytes.is_empty() || bytes.len() > 48 * 1024 * 1024 {
+        return None;
+    }
+    put_asset(dir, &bytes, ext).ok()
+}
+
+/// 在单个 <img ...> 标签里找 src="data:image/..."，返回 (src 起点, 值起点, 值终点, 引号, 引号后位置)
+fn find_data_src(tag: &str) -> Option<(usize, usize, usize, u8, usize)> {
+    let bytes = tag.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = tag[from..].find("src") {
+        let at = from + rel;
+        let prev_ok = at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b'\n' | b'\r' | b'/');
+        if !prev_ok {
+            from = at + 3;
+            continue;
+        }
+        let mut k = at + 3;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= bytes.len() || bytes[k] != b'=' {
+            from = at + 3;
+            continue;
+        }
+        k += 1;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= bytes.len() || (bytes[k] != b'"' && bytes[k] != b'\'') {
+            from = at + 3;
+            continue;
+        }
+        let q = bytes[k];
+        let val_start = k + 1;
+        let mut e = val_start;
+        while e < bytes.len() && bytes[e] != q {
+            e += 1;
+        }
+        if e >= bytes.len() {
+            return None;
+        }
+        let val = &tag[val_start..e];
+        if val.len() > 11 && val[..11].eq_ignore_ascii_case("data:image/") && val.to_ascii_lowercase().contains(";base64,") {
+            return Some((at, val_start, e, q, e + 1));
+        }
+        from = e + 1;
+    }
+    None
+}
+
+/// 把 html 里的内嵌 base64 图片搬到 assets/，标签改写为 <img data-asset="...">（保留其余属性）
+fn extract_inline_images(html: &str, dir: &Path, moved: &mut usize) -> Option<String> {
+    if !html.contains("data:image/") {
+        return None;
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut changed = false;
+    while i < html.len() {
+        let rest = &html[i..];
+        let Some(rel) = rest.find("<img") else {
+            out.push_str(rest);
+            break;
+        };
+        let start = i + rel;
+        out.push_str(&html[i..start]);
+        let bytes = html.as_bytes();
+        let mut j = start + 4;
+        let mut quote: u8 = 0;
+        while j < bytes.len() {
+            let c = bytes[j];
+            if quote != 0 {
+                if c == quote {
+                    quote = 0;
+                }
+            } else if c == b'"' || c == b'\'' {
+                quote = c;
+            } else if c == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            out.push_str(&html[start..]);
+            break;
+        }
+        let tag = &html[start..=j];
+        let mut replaced = false;
+        if let Some((src_at, val_start, val_end, _q, after_q)) = find_data_src(tag) {
+            if let Some(asset) = data_url_to_asset(&tag[val_start..val_end], dir) {
+                // 去掉整个 src="..." 属性（含前导空格），再把 data-asset 加在 <img 后
+                let mut attr_start = src_at;
+                while attr_start > 4 && matches!(bytes[start + attr_start - 1], b' ' | b'\t' | b'\n' | b'\r') {
+                    attr_start -= 1;
+                }
+                // tag 内下标；把 <img 与 data-asset 拼接
+                let mut rebuilt = String::with_capacity(tag.len());
+                rebuilt.push_str("<img");
+                rebuilt.push_str(&format!(" data-asset=\"{}\"", asset));
+                rebuilt.push_str(&tag[4..attr_start]);
+                rebuilt.push_str(&tag[after_q..]);
+                out.push_str(&rebuilt);
+                *moved += 1;
+                changed = true;
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push_str(tag);
+        }
+        i = j + 1;
+    }
+    changed.then_some(out)
+}
+
+fn migrate_html_field(v: &mut serde_json::Value, dir: &Path, moved: &mut usize) {
+    let Some(h) = v.get("html").and_then(|x| x.as_str()) else { return };
+    if !h.contains("data:image/") {
+        return;
+    }
+    if let Some(nh) = extract_inline_images(h, dir, moved) {
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("html".to_string(), serde_json::Value::String(nh));
+        }
+    }
+}
+
+/// 扫描整个数据库的所有文字/图文/文档块 html，把内嵌图片迁移到 assets/；返回迁移张数
+pub fn migrate_inline_images(dir: &Path, v: &mut serde_json::Value) -> usize {
+    let _ = ensure_layout(dir);
+    let mut moved = 0usize;
+    let Some(pages) = v.get_mut("pages").and_then(|p| p.as_object_mut()) else { return 0 };
+    for (_pid, page) in pages.iter_mut() {
+        let Some(blocks) = page.get_mut("blocks").and_then(|b| b.as_array_mut()) else { continue };
+        for b in blocks.iter_mut() {
+            migrate_html_field(b, dir, &mut moved);
+            migrate_data_url_field(b, dir, &mut moved);
+            if let Some(items) = b.get_mut("items").and_then(|x| x.as_array_mut()) {
+                for it in items.iter_mut() {
+                    migrate_html_field(it, dir, &mut moved);
+                    migrate_data_url_field(it, dir, &mut moved);
+                }
+            }
+        }
+    }
+    moved
+}
+
+/// 图片块 / 图文条目的 dataUrl 字段：能指向 assets/ 的资产文件时不再重复保存 base64 副本
+fn migrate_data_url_field(v: &mut serde_json::Value, dir: &Path, moved: &mut usize) {
+    let Some(du) = v.get("dataUrl").and_then(|x| x.as_str()).map(|s| s.to_string()) else { return };
+    if !du.starts_with("data:image/") {
+        return;
+    }
+    let existing = v
+        .get("asset")
+        .and_then(|x| x.as_str())
+        .map(|s| !s.is_empty() && dir.join("assets").join(s).exists())
+        .unwrap_or(false);
+    if existing {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("dataUrl");
+            *moved += 1;
+        }
+        return;
+    }
+    if let Some(asset) = data_url_to_asset(&du, dir) {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("dataUrl");
+            o.insert("asset".to_string(), serde_json::Value::String(asset));
+            *moved += 1;
+        }
+    }
+}
+
+/// 把保存内容写盘（滚动备份 + 临时文件原子替换）
+fn write_disk(dir: &Path, content: &str) -> Result<(), String> {
+    ensure_layout(dir)?;
+    let file = dir.join("inknote.json");
+    let tmp = dir.join("inknote.json.tmp");
+    if file.exists() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+        let backup = dir.join("backups").join(format!("inknote-{stamp}.json"));
+        let prev = std::fs::read_to_string(&file).unwrap_or_default();
+        if !prev.is_empty() {
+            if secrets::maybe_plaintext_secret(&prev) {
+                // 旧文件仍含明文密钥：先清理再备份，避免密钥回流到 backups/
+                let _ = std::fs::write(&backup, secrets::scrub(&prev, dir));
+            } else {
+                let _ = std::fs::copy(&file, &backup);
+            }
+        }
+        rotate(&dir.join("backups"), MAX_BACKUPS, "json");
+    }
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败: {e}"))?;
+        f.write_all(content.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
+        f.flush().map_err(|e| format!("落盘失败: {e}"))?;
+    }
+    if file.exists() {
+        let _ = std::fs::remove_file(&file);
+    }
+    std::fs::rename(&tmp, &file).map_err(|e| format!("替换数据文件失败: {e}"))?;
+    Ok(())
+}
+
+/// 保存已解析的 JSON：单次解析路径（校验与密钥摘除共用同一个 Value），
+/// 只有确实存在密钥字段时才重新序列化，否则直接写原始字符串。
+pub fn save_parsed(dir: &Path, v: &mut serde_json::Value, original: Option<&str>) -> Result<(), String> {
+    let touched = secrets::scrub_parsed(v, dir);
+    match (touched, original) {
+        (false, Some(raw)) => write_disk(dir, raw),
+        _ => {
+            let clean = serde_json::to_string(v).map_err(|e| format!("序列化失败: {e}"))?;
+            write_disk(dir, &clean)
+        }
+    }
+}
+
 pub fn load(dir: &Path) -> Result<String, String> {
     let file = dir.join("inknote.json");
     if !file.exists() {
@@ -256,6 +505,19 @@ pub fn load(dir: &Path) -> Result<String, String> {
         if secrets::value_has_plaintext_secret(&v) {
             secrets::scrub_backup_files(dir);
         }
+        // 内嵌 base64 图片迁移进 assets/：主数据文件可从数 MB 降到几十 KB，
+        // 保存 / 镜像 / 搜索 / 云同步都不再搬运大字符串。仅首次发生。
+        let moved = migrate_inline_images(dir, &mut v);
+        if moved > 0 {
+            if let Ok(clean) = serde_json::to_string(&v) {
+                // 此时 v 尚未回填系统凭据库，写盘内容不含明文密钥（write_disk 仍会防御性 scrub）
+                if secrets::maybe_plaintext_secret(&clean) {
+                    let _ = save(dir, &clean);
+                } else {
+                    let _ = write_disk(dir, &clean);
+                }
+            }
+        }
         secrets::hydrate_value(&mut v, |id| secrets::backend_get(id, dir));
         return Ok(serde_json::to_string(&v).unwrap_or(raw));
     }
@@ -266,39 +528,12 @@ pub fn load(dir: &Path) -> Result<String, String> {
 }
 
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
-    ensure_layout(dir)?;
-    // 落盘前把 AI Key / COS SecretKey / WebDAV 应用密码摘出写入系统凭据库（或应用私有凭据文件），
-    // 磁盘上的 inknote.json 不再含明文密钥。
-    let clean = secrets::scrub(json, dir);
-    let file = dir.join("inknote.json");
-    let tmp = dir.join("inknote.json.tmp");
-
-    // 保留上一版用于回滚（滚动 20 份）
-    if file.exists() {
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-        let backup = dir.join("backups").join(format!("inknote-{stamp}.json"));
-        let prev = std::fs::read_to_string(&file).unwrap_or_default();
-        if !prev.is_empty() && secrets::has_plaintext_secret(&prev) {
-            // 旧文件仍含明文密钥：先清理再备份，避免密钥回流到 backups/
-            let _ = std::fs::write(&backup, secrets::scrub(&prev, dir));
-        } else {
-            let _ = std::fs::copy(&file, &backup);
-        }
-        rotate(&dir.join("backups"), MAX_BACKUPS, "json");
+    // 快速路径：没有出现密钥字段名时不解析不重排，直接写盘（大 JSON 保存的主要开销就在这里）
+    if secrets::maybe_plaintext_secret(json) {
+        let mut v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("数据格式非法: {e}"))?;
+        return save_parsed(dir, &mut v, Some(json));
     }
-
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败: {e}"))?;
-        f.write_all(clean.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
-        f.flush().map_err(|e| format!("落盘失败: {e}"))?;
-    }
-    // Windows 上 rename 覆盖需先移除目标
-    if file.exists() {
-        let _ = std::fs::remove_file(&file);
-    }
-    std::fs::rename(&tmp, &file).map_err(|e| format!("替换数据文件失败: {e}"))?;
-    Ok(())
+    write_disk(dir, json)
 }
 
 pub fn put_asset(dir: &Path, bytes: &[u8], ext: &str) -> Result<String, String> {
@@ -486,6 +721,47 @@ mod sync_tests {
     }
 }
 
+/// 增量写镜像：只写入/覆盖传入的文件（不重建整个 vault，适合只改了少数页面的常规保存）。
+/// 路径校验规则与 write_mirror 一致；不删除未列出的旧文件（结构变化时前端会走全量 write_mirror）。
+pub fn write_mirror_patch(dir: &Path, files: &[(String, String)]) -> Result<usize, String> {
+    let vault = dir.join("mirror").join("vault");
+    std::fs::create_dir_all(&vault).map_err(|e| format!("创建镜像目录失败: {e}"))?;
+    let mut n = 0usize;
+    for (rel, content) in files {
+        let comps: Vec<&str> = rel.split('/').collect();
+        let bad = comps.is_empty()
+            || comps.iter().any(|c| {
+                c.is_empty()
+                    || *c == "."
+                    || *c == ".."
+                    || c.contains('\\')
+                    || c.contains(':')
+                    || c.contains('\0')
+                    || c.len() > 200
+            });
+        if bad {
+            return Err(format!("镜像路径非法: {rel}"));
+        }
+        let mut p = vault.clone();
+        for c in &comps[..comps.len() - 1] {
+            p.push(c);
+        }
+        std::fs::create_dir_all(&p).map_err(|e| format!("创建镜像子目录失败: {e}"))?;
+        let fp = p.join(comps[comps.len() - 1]);
+        let tmp = p.join(format!(".{}.tmp", comps[comps.len() - 1]));
+        std::fs::write(&tmp, content).map_err(|e| format!("写入镜像文件失败({rel}): {e}"))?;
+        if fp.exists() {
+            let _ = std::fs::remove_file(&fp);
+        }
+        if std::fs::rename(&tmp, &fp).is_err() {
+            std::fs::write(&fp, content).map_err(|e| format!("写入镜像文件失败({rel}): {e}"))?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// 把前端生成的 Markdown 可读镜像原子写入 `<dir>/mirror/vault/`：
 /// 先完整写入 `vault.new`，再整体替换 `vault`，任何一步失败都不会破坏上一份镜像。
 /// 只接受 `/` 分隔的相对路径，拒绝 `..`、绝对路径、盘符与反斜杠。
@@ -580,6 +856,82 @@ mod mirror_tests {
         )
         .is_err());
         assert!(dir.join("mirror").join("vault").join("新页面.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn inline_data_image_migrates_to_asset_and_shrinks_html() {
+        let dir = std::env::temp_dir().join(format!("inknote-inline-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let raw_bytes: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw_bytes);
+        let html = format!("<div>hi</div><img src=\"data:image/png;base64,{}\" alt=\"\">", b64);
+        let mut v = json!({
+            "pages": {
+                "p1": { "id": "p1", "blocks": [
+                    { "id": "b1", "type": "text", "html": html },
+                    { "id": "b2", "type": "combo", "html": "<div>x</div>", "items": [ { "html": format!("<img src='data:image/png;base64,{}'>", b64) } ] }
+                ] }
+            }
+        });
+        let moved = migrate_inline_images(&dir, &mut v);
+        assert_eq!(moved, 2, "两处内嵌图片都应迁移");
+        let h1 = v["pages"]["p1"]["blocks"][0]["html"].as_str().unwrap();
+        assert!(!h1.contains("data:image/"), "html 不应再保留 base64");
+        assert!(h1.contains("data-asset=\""), "应改写为 data-asset 引用");
+        assert!(h1.contains("<div>hi</div>") && h1.contains("alt=\"\""), "其余内容与属性保持");
+        assert!(h1.len() < 120, "html 应显著缩小，实际 {}", h1.len());
+        let asset = v["pages"]["p1"]["blocks"][0]["html"]
+            .as_str()
+            .unwrap()
+            .split("data-asset=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string();
+        let saved = std::fs::read(dir.join("assets").join(&asset)).unwrap();
+        assert_eq!(saved, raw_bytes, "资产内容应解码还原原图字节");
+        // 再次扫描不应重复迁移
+        assert_eq!(migrate_inline_images(&dir, &mut v), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mirror_patch_writes_only_listed_and_keeps_others() {
+        let dir = std::env::temp_dir().join(format!("inknote-mirror-patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_mirror(&dir, &[("A/a.md".into(), "old a".into()), ("B/b.md".into(), "keep b".into())]).unwrap();
+        let n = write_mirror_patch(&dir, &[("A/a.md".into(), "new a".into())]).unwrap();
+        assert_eq!(n, 1);
+        let vault = dir.join("mirror").join("vault");
+        assert_eq!(std::fs::read_to_string(vault.join("A").join("a.md")).unwrap(), "new a");
+        assert_eq!(std::fs::read_to_string(vault.join("B").join("b.md")).unwrap(), "keep b", "未列出的旧文件保留");
+        assert!(write_mirror_patch(&dir, &[("../evil.txt".into(), "x".into())]).is_err());
+        assert!(write_mirror_patch(&dir, &[("C:/evil.txt".into(), "x".into())]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_fast_path_writes_without_reformatting() {
+        let dir = std::env::temp_dir().join(format!("inknote-save-fast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let raw = r#"{"prefs":{"theme":"light"},"pages":{}}"#;
+        save(&dir, raw).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("inknote.json")).unwrap(), raw);
+        // 第二次保存生成一份备份
+        let raw2 = r#"{"prefs":{"theme":"dark"},"pages":{}}"#;
+        save(&dir, raw2).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("inknote.json")).unwrap(), raw2);
+        let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().flatten().collect();
+        assert_eq!(backups.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
