@@ -1396,6 +1396,22 @@ function exportPdf(p) {
 // 只在「没在编辑文字 + 选中了文件类块」时接管 Ctrl+C/X，避免抢走正常的文字复制。
 let blockClipboard = null;
 
+/** 撤销/重做重绘后：如果之前正在某个块里输入，把焦点放回该块文字末尾，方便接着打字 */
+function restoreBlockEditing(blockId) {
+  try {
+    const host = document.querySelector(`.block[data-id="${CSS.escape(blockId)}"]`);
+    const ed = host?.querySelector('[contenteditable="true"]');
+    if (!ed) return;
+    ed.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.selectNodeContents(ed);
+    r.collapse(false);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  } catch {}
+}
+
 function bindKeys() {
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -1470,27 +1486,33 @@ function bindKeys() {
       addInkBlock();
       return;
     }
+    // 全局撤销 / 重做：一律走应用级撤销栈（打字、格式、拖拽、缩放、删除、表格、待办、代码…都在同一栈里）。
+    // 之前编辑态把 Ctrl+Z 交给浏览器原生撤销：原生栈与我们的 DOM 格式引擎/重绘不同步，
+    // 常常毫无反应、或者只撤掉刚打的字却留下格式改动，表现为「Ctrl+Z 没反应」。
     if (mod && e.key.toLowerCase() === "z") {
-      // 刚做过格式操作（颜色/字号/粗体…）：这些改动不进浏览器原生 undo 栈，
-      // 必须走应用级 undo 才能撤回；标记有时效，避免误抢后续打字的原生撤回。
-      const fmtJustNow = Date.now() - (window.__fmtUndoArmed || 0) < 4000;
-      if (!editing || fmtJustNow) {
-        e.preventDefault();
-        window.__fmtUndoArmed = 0;
-        if (!undo()) toast("没有可撤销的操作");
-        return;
-      }
-      // 否则（编辑态、纯打字）放行给浏览器原生 undo，保留逐字撤回
+      const ae = document.activeElement;
+      // 弹层里、或焦点在普通输入框（页标题 / 速记条 / 搜索框…）时保留系统原生文本撤销
+      if (!$("#modal-overlay")?.hidden || !$("#search-overlay")?.hidden) return;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
+      e.preventDefault();
+      const host = ae && ae.isContentEditable && ae.closest ? ae.closest("#blocks .block") : null;
+      const backId = host?.dataset.id || null;
+      window.__fmtUndoArmed = 0;
+      const ok = e.shiftKey ? redo() : undo();
+      if (!ok) { toast(e.shiftKey ? "没有可重做的操作" : "没有可撤销的操作"); return; }
+      if (backId) setTimeout(() => restoreBlockEditing(backId), 0);
       return;
     }
-    if (mod && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
-      const fmtJustNow = Date.now() - (window.__fmtUndoArmed || 0) < 4000;
-      if (!editing || fmtJustNow) {
-        e.preventDefault();
-        window.__fmtUndoArmed = 0;
-        if (!redo()) toast("没有可重做的操作");
-        return;
-      }
+    if (mod && e.key.toLowerCase() === "y") {
+      const ae = document.activeElement;
+      if (!$("#modal-overlay")?.hidden || !$("#search-overlay")?.hidden) return;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
+      e.preventDefault();
+      const host = ae && ae.isContentEditable && ae.closest ? ae.closest("#blocks .block") : null;
+      const backId = host?.dataset.id || null;
+      window.__fmtUndoArmed = 0;
+      if (!redo()) { toast("没有可重做的操作"); return; }
+      if (backId) setTimeout(() => restoreBlockEditing(backId), 0);
       return;
     }
     if (mod && e.key === "=") { e.preventDefault(); B.applyZoom(S.zoom * 1.12); return; }

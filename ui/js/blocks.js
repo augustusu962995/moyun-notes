@@ -1,6 +1,6 @@
 /* 自由画布：内容块的渲染、拖拽、缩放、编辑 */
 
-import { S, currentPage, markDirty, pushUndo, emit, touchPage } from "./store.js";
+import { S, currentPage, markDirty, pushUndo, pushUndoGrouped, emit, touchPage } from "./store.js";
 import { $, icon, esc, clamp, debounce, toast, showMenu, menuJustClosed, openModal, closeModal, stripHtml, suggestTitle } from "./util.js";
 import * as api from "./api.js";
 import * as rf from "./richfmt.js";
@@ -429,6 +429,11 @@ function renderText(b) {
  *  keepEmpty=true 时，空文字不自动删块（复合块下面还挂着附件，不能因为文字为空就消失）。 */
 function bindTextEditor(ed, b, el, keepEmpty = false) {
   ed.addEventListener("focus", () => { S.editingBlock = b.id; el.classList.add("is-active", "is-editing"); el.classList.remove("is-object"); });
+  // 打字/删字/输入法上屏前压一帧撤销快照（连续输入按 800ms 停顿分组）；Ctrl+Z 走应用级撤销
+  ed.addEventListener("beforeinput", (e) => {
+    if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+    pushUndoGrouped(`text:${b.id}`);
+  });
   ed.addEventListener("input", () => {
     b.html = readEditorHtml(ed);
     scheduleTextSync();
@@ -451,6 +456,7 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
       // 只摘掉这个块自己，不做整页重绘——否则会把刚点出来的新块焦点一起冲掉。
       const page = currentPage();
       if (page && page.blocks.length > 1) {
+        pushUndo(page); // 先留一帧：撤销时能把刚收起的空块恢复回来
         page.blocks = page.blocks.filter((x) => x.id !== b.id);
         if (S.selBlock === b.id) S.selBlock = null;
         markDirty();
@@ -576,6 +582,10 @@ function renderTodo(b) {
       itemEl.classList.toggle("done", b.items[i].done);
     };
     const textEl = row.querySelector(".todo-text");
+    textEl.addEventListener("beforeinput", (e) => {
+      if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+      pushUndoGrouped(`todo:${b.id}:${i}`);
+    });
     textEl.addEventListener("input", () => { b.items[i].text = textEl.textContent; scheduleTextSync(); });
     textEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); pushUndo(); b.items.splice(i + 1, 0, { text: "", done: false }); markDirty(); renderCanvas(); focusTodoItem(b.id, i + 1); }
@@ -614,6 +624,10 @@ function renderCode(b) {
     `<div class="b-code"><div class="code-head"><span>${esc(b.lang || "代码")}</span><span>${(b.code || "").split("\n").length} 行</span></div><pre contenteditable="true" spellcheck="false">${esc(b.code || "")}</pre></div>`
   );
   const pre = el.querySelector("pre");
+  pre.addEventListener("beforeinput", (e) => {
+    if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+    pushUndoGrouped(`code:${b.id}`);
+  });
   pre.addEventListener("input", () => {
     b.code = pre.textContent;
     scheduleTextSync();
@@ -640,7 +654,12 @@ function renderImage(b) {
       img.style.objectFit = "cover";
     }
   };
-  el.querySelector(".img-cap").addEventListener("input", (e) => { b.caption = e.target.textContent; scheduleTextSync(); });
+  const capEl = el.querySelector(".img-cap");
+  capEl.addEventListener("beforeinput", (e) => {
+    if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+    pushUndoGrouped(`cap:${b.id}`);
+  });
+  capEl.addEventListener("input", (e) => { b.caption = e.target.textContent; scheduleTextSync(); });
   el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
   return el;
 }

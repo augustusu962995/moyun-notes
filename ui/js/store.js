@@ -377,6 +377,7 @@ export function selectPage(pageId, opts = {}) {
   S.db.prefs.lastPage = pageId;
   S.undo = [];
   S.redo = [];
+  editGroup = { key: "", at: 0 };
   emit("page", { pageId, opts });
   scheduleSave();
 }
@@ -849,8 +850,13 @@ export function touchPage(page = currentPage()) {
 
 /* ---------------- 撤销 / 重做 ---------------- */
 
+/* 输入类改动的分组记录：同一输入点（key 相同）短间隔内连续敲字只压一帧快照，
+   Ctrl+Z 一次撤回这一段连续输入；停顿超过 gap 毫秒或换了位置才会新开一帧。 */
+let editGroup = { key: "", at: 0 };
+
 export function pushUndo(page = currentPage(), label = "") {
   if (!page) return;
+  editGroup = { key: "", at: 0 }; // 显式快照（拖拽/删除/格式…）结束当前输入分组
   const snap = JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags });
   const top = S.undo[S.undo.length - 1];
   if (top && top.pageId === page.id && top.snap === snap) return;
@@ -860,21 +866,43 @@ export function pushUndo(page = currentPage(), label = "") {
   emit("undo-state");
 }
 
+/** 输入（打字 / 删字 / 待办文字 / 表格单元格…）变更前调用：按编辑点分组压入撤销帧 */
+export function pushUndoGrouped(key, gap = 800) {
+  const now = Date.now();
+  if (key !== editGroup.key || now - editGroup.at > gap) {
+    pushUndo();
+    editGroup = { key, at: now };
+  } else {
+    editGroup.at = now;
+  }
+}
+
+function applyUndoSnap(item) {
+  const page = getPage(item.pageId);
+  if (!page) return null;
+  const snap = JSON.parse(item.snap);
+  page.title = snap.title;
+  page.blocks = snap.blocks;
+  page.tags = snap.tags || [];
+  page.updated = now();
+  S.selBlock = null;
+  S.selBlocks = [];
+  S.editingBlock = null;
+  editGroup = { key: "", at: 0 };
+  markDirty();
+  // 注意 keepZoom 要放在 opts 里（页面事件处理读 d.opts.keepZoom）：撤销/重做后保持当前画布缩放与滚动位置
+  emit("page", { pageId: page.id, opts: { keepZoom: true } });
+  emit("undo-state");
+  return page;
+}
+
 export function undo() {
   const item = S.undo.pop();
   if (!item) return false;
   const page = getPage(item.pageId);
   if (!page) return false;
   S.redo.push({ ...item, snap: JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags }) });
-  const snap = JSON.parse(item.snap);
-  page.title = snap.title;
-  page.blocks = snap.blocks;
-  page.tags = snap.tags;
-  page.updated = now();
-  markDirty();
-  emit("page", { pageId: page.id, keepZoom: true });
-  emit("undo-state");
-  return true;
+  return !!applyUndoSnap(item);
 }
 
 export function redo() {
@@ -883,15 +911,7 @@ export function redo() {
   const page = getPage(item.pageId);
   if (!page) return false;
   S.undo.push({ ...item, snap: JSON.stringify({ title: page.title, blocks: page.blocks, tags: page.tags }) });
-  const snap = JSON.parse(item.snap);
-  page.title = snap.title;
-  page.blocks = snap.blocks;
-  page.tags = snap.tags;
-  page.updated = now();
-  markDirty();
-  emit("page", { pageId: page.id, keepZoom: true });
-  emit("undo-state");
-  return true;
+  return !!applyUndoSnap(item);
 }
 
 /* ---------------- 主题（浅色 / 深色 / 自动跟随系统） ---------------- */

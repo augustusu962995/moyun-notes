@@ -1,7 +1,7 @@
 /* 在线表格块：直接在页面上输入、增删行列、粘贴 Excel 数据
    与 table.js 的区别：table.js 是本地 Excel 文件的只读预览，这里是可编辑的空表 */
 
-import { S, markDirty, pushUndo } from "./store.js";
+import { S, markDirty, pushUndo, pushUndoGrouped } from "./store.js";
 import { esc, icon, toast } from "./util.js";
 
 const MAX_ROWS = 300;
@@ -347,6 +347,14 @@ export function renderGridBlock(b, host) {
     document.addEventListener("pointerup", onUp);
     document.addEventListener("pointercancel", onUp);
   }, true);
+
+  /* --- 输入：单元格打字前压一帧撤销（连续输入按停顿分组） --- */
+  table.addEventListener("beforeinput", (e) => {
+    const td = e.target.closest("td[data-r]");
+    if (!td) return;
+    if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+    pushUndoGrouped(`grid:${b.id}:${td.dataset.r}:${td.dataset.c}`);
+  });
 
   /* --- 输入：同步回数据 --- */
   table.addEventListener("input", (e) => {

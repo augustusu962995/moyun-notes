@@ -1263,6 +1263,101 @@ def main():
             and v65.get("reset", {}).get("noH") and v65.get("reset", {}).get("noSized") and v65.get("reset", {}).get("natural")
             and v65.get("near", {}).get("sameCount") and v65.get("near", {}).get("sel"), v65))
 
+        # 30. v1.3.66 global Ctrl+Z: typing grouped undo + focus restore, format undo while editing, delete undo, grid cell undo
+        v66 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js');
+          u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          B.setLayout('canvas');
+          const page = store.currentPage();
+          const press = (key, shift) => document.dispatchEvent(new KeyboardEvent('keydown', {key, ctrlKey:true, shiftKey:!!shift, bubbles:true, cancelable:true}));
+          const blk = B.addBlock('text', {x: 40, y: 40}, {html: '撤销原文', focus: false});
+          await new Promise(r=>setTimeout(r,100));
+          const o = {};
+          const curBlk = () => store.currentPage().blocks.find(x=>x.id===blk.id);
+          let host = document.querySelector('.block[data-id="' + blk.id + '"]');
+          let ed = host.querySelector('.b-text');
+          ed.focus();
+          S.undo.length = 0; S.redo.length = 0;
+          const typeBurst = (txt) => {
+            ed.dispatchEvent(new InputEvent('beforeinput', {bubbles:true, inputType:'insertText', data: txt}));
+            ed.innerHTML = (ed.innerHTML || '') + txt;
+            ed.dispatchEvent(new Event('input', {bubbles:true}));
+          };
+          typeBurst('AAA');
+          const stackAfter1 = S.undo.length;
+          typeBurst('BBB');
+          o.group = {after1: stackAfter1, after2: S.undo.length, html: curBlk().html};
+          press('z');
+          await new Promise(r=>setTimeout(r,140));
+          host = document.querySelector('.block[data-id="' + blk.id + '"]');
+          ed = host.querySelector('.b-text');
+          o.undo1 = {html: curBlk().html, stack: S.undo.length, redo: S.redo.length, focusBack: document.activeElement === ed};
+          press('y');
+          await new Promise(r=>setTimeout(r,140));
+          o.redo1 = {html: curBlk().html, stack: S.undo.length, redo: S.redo.length};
+          host = document.querySelector('.block[data-id="' + blk.id + '"]');
+          ed = host.querySelector('.b-text');
+          ed.focus();
+          const rg = document.createRange(); rg.selectNodeContents(ed);
+          const sl = getSelection(); sl.removeAllRanges(); sl.addRange(rg);
+          document.dispatchEvent(new Event('selectionchange'));
+          await new Promise(r=>setTimeout(r,240));
+          const beforeFmt = S.undo.length;
+          const bold = document.querySelector('#fmt-row .fmt-btn[data-c="bold"]');
+          o.boldBtn = !!bold && !bold.disabled;
+          bold && bold.click();
+          await new Promise(r=>setTimeout(r,120));
+          o.fmt = {boldStyled: /font-weight: *(bold|700)/.test(curBlk().html || ''), pushed: S.undo.length - beforeFmt};
+          press('z');
+          await new Promise(r=>setTimeout(r,140));
+          o.fmtUndo = {reverted: !/font-weight: *(bold|700)/.test(curBlk().html || ''), hasText: /AAABBB/.test(curBlk().html || ''), focusInBlock: !!document.activeElement?.closest?.('#blocks'), stack: S.undo.length};
+          const countBefore = store.currentPage().blocks.length;
+          B.selectBlock(blk.id);
+          B.deleteBlock(blk.id);
+          await new Promise(r=>setTimeout(r,90));
+          const countDeleted = store.currentPage().blocks.length;
+          document.activeElement?.blur?.();
+          press('z');
+          await new Promise(r=>setTimeout(r,140));
+          o.delUndo = {before: countBefore, deleted: countDeleted, after: store.currentPage().blocks.length, restored: !!curBlk()};
+          const gp = store.currentPage();
+          const gb = {id: 'b_undo_grid', type: 'grid', x: 0, y: 400, rows: [['甲项','1'],['乙项','2']], cols: 2, headerRow: false, widths: [], heights: []};
+          gp.blocks.push(gb);
+          B.renderCanvas();
+          await new Promise(r=>setTimeout(r,160));
+          const td = document.querySelector('.block[data-id="b_undo_grid"] td[data-r="0"][data-c="0"]');
+          o.gridTd = !!td;
+          if (td) {
+            td.focus();
+            td.dispatchEvent(new InputEvent('beforeinput', {bubbles:true, inputType:'insertText', data:'改'}));
+            td.textContent = '改后单元格';
+            td.dispatchEvent(new Event('input', {bubbles:true}));
+            await new Promise(r=>setTimeout(r,80));
+            const mid = store.currentPage().blocks.find(x=>x.id==='b_undo_grid').rows[0][0];
+            press('z');
+            await new Promise(r=>setTimeout(r,180));
+            o.grid = {edited: mid, restored: store.currentPage().blocks.find(x=>x.id==='b_undo_grid')?.rows[0][0], domCell: document.querySelector('.block[data-id="b_undo_grid"] td[data-r="0"][data-c="0"]')?.textContent};
+          }
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.66 global Ctrl+Z: grouped typing undo, format undo while editing, delete undo, grid cell undo",
+            v66.get("group", {}).get("after1") == 1 and v66.get("group", {}).get("after2") == 1
+            and "AAABBB" in v66.get("group", {}).get("html", "")
+            and "AAA" not in v66.get("undo1", {}).get("html", "") and "BBB" not in v66.get("undo1", {}).get("html", "")
+            and v66.get("undo1", {}).get("focusBack") and v66.get("undo1", {}).get("redo") == 1
+            and "AAABBB" in v66.get("redo1", {}).get("html", "")
+            and v66.get("boldBtn") and v66.get("fmt", {}).get("boldStyled") and v66.get("fmt", {}).get("pushed", 0) >= 1
+            and v66.get("fmtUndo", {}).get("reverted") and v66.get("fmtUndo", {}).get("hasText") and v66.get("fmtUndo", {}).get("focusInBlock")
+            and v66.get("delUndo", {}).get("deleted") == v66.get("delUndo", {}).get("before", 0) - 1
+            and v66.get("delUndo", {}).get("after") == v66.get("delUndo", {}).get("before") and v66.get("delUndo", {}).get("restored")
+            and v66.get("gridTd") and v66.get("grid", {}).get("edited") == "改后单元格"
+            and v66.get("grid", {}).get("restored") == "甲项" and v66.get("grid", {}).get("domCell") == "甲项", v66))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
