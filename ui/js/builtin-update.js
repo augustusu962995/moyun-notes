@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.65",
-  notes: "v1.3.65 更新：1) 方块四条边各管一个方向：左右边只改宽、上下边只改高，拖边时另一尺寸与位置不跳；四角同时改宽高（图片等比）；2) 文字/待办/图文块支持上下缩放，超出内容块内滚动，双击上下边恢复自动高度；3) 选中方块不再抬高压住邻块，缩放手柄命中区收进方块内侧，边缘 16px 内点击优先选中该块不误建文字块，拖动/缩放后不残留手柄状态。",
+  version: "1.3.66",
+  notes: "v1.3.66 更新：1) 全局 Ctrl+Z / Ctrl+Y 统一撤销，文字输入、删除、格式调整、移动缩放方块、表格单元格与行列、待办、代码块、图片说明等全部共用同一撤销栈；2) 同一位置连续打字按 0.8 秒停顿分段撤销，撤销后自动回到原方块继续输入；3) 撤销/重做保持当前画布缩放与滚动位置；4) 页标题、速记条、搜索框等普通输入框保留系统文本撤销。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.65/inknote-1.3.65.exe",
-      size: 17198592,
-      sha256: "588fde23689b93c452fb10f513f503fc0dd2e01074ef00e61faae2e801044911",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.66/inknote-1.3.66.exe",
+      size: 17202688,
+      sha256: "04e3ed054e0c4f5ffd76a58f5c8ac6bb4383bccc28fa426c6cef55807690723c",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.65/inknote-1.3.65.apk",
-      size: 27357092,
-      sha256: "62c7824e819dbd44a724968dca3ea5e0adc3965d00b550d63965a5e71d4e7480",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.66/inknote-1.3.66.apk",
+      size: 27358116,
+      sha256: "29e3fa737f33243825dc82b4496173dd9c29da6eb9f75a9187d2a163b676c364",
     }
   },
 };
