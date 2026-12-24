@@ -1,8 +1,10 @@
 # 墨云笔记 InkNote（Rust + Tauri 2）
 
-原生桌面 + 安卓笔记软件：**Rust 负责存储、表格解析、云同步、AI 接口与更新；前端（原生 HTML/CSS/JS，无打包器）负责自由画布渲染与交互**。Windows 打包为独立 `.exe`，安卓打包为 APK；数据默认留在本机，可选开启腾讯云 COS / 坚果云 WebDAV 多设备合并同步。
+免费开源的 OneNote 平替笔记软件（Windows + 安卓，本地优先，约 16MB）：原生桌面 + 安卓笔记软件，把 **OneNote 式自由画布与 Excel 表格合二为一**。**Rust 负责存储、表格解析、云同步、AI 接口与更新；前端（原生 HTML/CSS/JS，无打包器）负责自由画布渲染与交互**。Windows 打包为独立 `.exe`，安卓打包为 APK；数据默认留在本机，可选开启腾讯云 COS / 坚果云 WebDAV 多设备合并同步。
 
 > 说明：附件里的 `OneNote x64 zh-cn .exe` 是微软 OneNote 的在线安装器（7.5 MB 引导程序），不是可反编译的应用本体；因此本次是**按说明书功能规格重新实现**，而不是逆向原程序。
+
+> 视频介绍（B 站）：[墨云笔记演示视频 · 16MB 的开源 OneNote 平替](https://www.bilibili.com/video/BV1YPSczAEqc)
 
 ## 一、技术栈与目录
 
