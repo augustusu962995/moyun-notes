@@ -418,6 +418,7 @@ function renderText(b) {
     b.bold ? "font-weight:600" : "",
   ].filter(Boolean).join(";");
   const el = blockEl(b, `<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
+  if (b.h) el.classList.add("sized-h");
   const ed = el.querySelector(".b-text");
   bindTextEditor(ed, b, el);
   hydrateInlineAssets(ed);
@@ -564,6 +565,7 @@ function renderTodo(b) {
     )
     .join("")}<div class="todo-add">+ 添加待办</div></div>`;
   const el = blockEl(b, inner);
+  if (b.h) el.classList.add("sized-h");
   el.querySelectorAll(".todo-item").forEach((row) => {
     const i = Number(row.dataset.i);
     row.querySelector(".todo-box").onclick = () => {
@@ -841,6 +843,7 @@ function renderCombo(b) {
     </div>`
   );
   el.classList.add("combo-host-block");
+  if (b.h) el.classList.add("sized-h");
   bindTextEditor(el.querySelector(".combo-text"), b, el, true);
   hydrateInlineAssets(el.querySelector(".combo-text"));
   el.querySelector(".combo-add").addEventListener("click", (e) => {
@@ -1551,9 +1554,24 @@ export function bindCanvas() {
     let pos = {};
     if (!isFlowLayout()) {
       const rect = $("#blocks").getBoundingClientRect();
+      const px = (e.clientX - rect.left) / S.zoom;
+      const py = (e.clientY - rect.top) / S.zoom;
+      // 点在已有块边缘附近（16px 内）：视为想选中它，而不是跳到空白处新建文字块
+      let near = null, best = Infinity;
+      for (const blk of currentPage()?.blocks || []) {
+        const be = document.querySelector(`.block[data-id="${blk.id}"]`);
+        if (!be) continue;
+        const bx = blk.x || 0, by = blk.y || 0, bw = be.offsetWidth || blk.w || 0, bh = be.offsetHeight || blk.h || 0;
+        const pad = 16;
+        if (px >= bx - pad && px <= bx + bw + pad && py >= by - pad && py <= by + bh + pad) {
+          const dist = Math.max(bx - px, px - (bx + bw), by - py, py - (by + bh), 0);
+          if (dist < best) { best = dist; near = blk; }
+        }
+      }
+      if (near) { selectBlock(near.id); return; }
       pos = {
-        x: Math.max(0, (e.clientX - rect.left) / S.zoom),
-        y: Math.max(0, (e.clientY - rect.top) / S.zoom - 14),
+        x: Math.max(0, px),
+        y: Math.max(0, py - 14),
       };
     }
     const block = addBlock("text", pos, { focus: true, html: "", fresh: true });
@@ -1713,7 +1731,7 @@ export function bindCanvas() {
       document.removeEventListener("pointercancel", up);
       if (ev && typeof ev.clientX === "number") { lastX = ev.clientX; lastY = ev.clientY; }
       flush();
-      starts.forEach((s2) => s2.el?.classList.remove("is-dragging"));
+      starts.forEach((s2) => s2.el?.classList.remove("is-dragging", "is-object"));
       document.body.classList.remove("is-block-dragging");
       removeGuides();
       lastBlockActionAt = Date.now();
@@ -1746,7 +1764,7 @@ export function bindCanvas() {
       }
       if (moved) { markDirty(); growSheet(); }
       // 没拖动=单击：未编辑的文字块进入编辑（拖动态已 preventDefault，需手动聚焦）
-      if (!moved && editing && !inEdit) {
+      if (!moved && editing) {
         try { editing.focus(); } catch {}
         S.editingBlock = b.id;
         el.classList.add("is-active", "is-editing");
@@ -1759,81 +1777,79 @@ export function bindCanvas() {
     document.addEventListener("pointercancel", up);
   });
 
-  // 缩放块：四个角都能拖
+  // 缩放块：四条边只改对应轴（e/w 改宽、n/s 改高），四角同时改宽高（图片等比）。
+  // 文字/待办/图文块也支持改高度：超出内容在块内滚动；双击上下边恢复自动高度。
   $("#blocks").addEventListener("pointerdown", (e) => {
     if (isFlowLayout()) return;
     const handle = e.target.closest(".block-edge, .block-corner");
     if (!handle) return;
     const el = handle.closest(".block");
-    const b = findBlock(el.dataset.id);
-    if (!b) return;
+    const b = findBlock(el?.dataset.id);
+    if (!el || !b) return;
+    e.preventDefault();
+    e.stopPropagation();
     pushUndo();
     const dir = handle.dataset.dir || "se";
     const isCorner = dir.length === 2;
-    const rect = { x: b.x || 0, y: b.y || 0, w: el.offsetWidth, h: el.offsetHeight };
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const movableH = b.type !== "text" && b.type !== "todo";
-    const move = (ev) => {
-      const dx = (ev.clientX - sx) / S.zoom;
-      const dy = (ev.clientY - sy) / S.zoom;
-      let { x, y, w, h } = rect;
-      if (movableH) {
-        // 所有手柄一律等比：任何方向都不能把块拉变形。
-        // 角取变化更明显的轴；边线只取该边对应的轴。
-        const horizontal = !isCorner && (dir === "e" || dir === "w");
-        let k;
-        if (isCorner) {
-          const wTry = dir.includes("e") ? rect.w + dx : rect.w - dx;
-          const hTry = dir.includes("s") ? rect.h + dy : rect.h - dy;
-          k = Math.abs(wTry - rect.w) >= Math.abs(hTry - rect.h)
-            ? wTry / Math.max(1, rect.w)
-            : hTry / Math.max(1, rect.h);
-        } else if (horizontal) {
-          k = (dir === "e" ? rect.w + dx : rect.w - dx) / Math.max(1, rect.w);
-        } else {
-          k = (dir === "s" ? rect.h + dy : rect.h - dy) / Math.max(1, rect.h);
-        }
-        // 最小尺寸也按比例一起夹，避免触底时比例悄悄跑掉
-        const kk = Math.max(0.25, 120 / Math.max(1, rect.w), 80 / Math.max(1, rect.h), Math.min(6, k));
-        w = rect.w * kk;
-        h = rect.h * kk;
-        if (horizontal) {
-          // 拖左右边：被拖的对边固定，另一轴居中，块不会上下乱跳
-          if (dir === "w") x = rect.x + (rect.w - w);
-          y = rect.y + (rect.h - h) / 2;
-        } else if (isCorner) {
-          if (dir.includes("w")) x = rect.x + (rect.w - w);
-          if (dir.includes("n")) y = rect.y + (rect.h - h);
-        } else {
-          // 拖上下边：被拖的对边固定，另一轴居中
-          if (dir === "n") y = rect.y + (rect.h - h);
-          x = rect.x + (rect.w - w) / 2;
-        }
+    const hasE = dir.includes("e"), hasW = dir.includes("w"), hasS = dir.includes("s"), hasN = dir.includes("n");
+    const rect = { x: b.x || 0, y: b.y || 0, w: el.offsetWidth || b.w || 200, h: el.offsetHeight || b.h || 80 };
+    const isTextLike = b.type === "text" || b.type === "todo" || b.type === "combo";
+    const MIN_W = isTextLike ? 96 : 120;
+    const MIN_H = isTextLike ? 36 : 60;
+    const keepRatio = isCorner && b.type === "image";
+    const sx = e.clientX, sy = e.clientY;
+    const zoom = S.zoom || 1;
+    let raf = 0, lastX = sx, lastY = sy, moved = false;
+    document.body.classList.add("is-block-resizing");
+
+    const apply = () => {
+      raf = 0;
+      const dx = (lastX - sx) / zoom, dy = (lastY - sy) / zoom;
+      let x = rect.x, y = rect.y, w = rect.w, h = rect.h;
+      if (isCorner && keepRatio) {
+        // 图片四角：等比缩放；锁定在画布内，左上不越界
+        const wTry = hasE ? rect.w + dx : rect.w - dx;
+        const hTry = hasS ? rect.h + dy : rect.h - dy;
+        const k = Math.abs(wTry - rect.w) >= Math.abs(hTry - rect.h) ? wTry / Math.max(1, rect.w) : hTry / Math.max(1, rect.h);
+        const minK = Math.max(0.2, MIN_W / Math.max(1, rect.w), MIN_H / Math.max(1, rect.h));
+        let kk = clamp(k, minK, 8);
+        if (hasW) kk = Math.min(kk, (rect.x + rect.w) / Math.max(1, rect.w));
+        if (hasN) kk = Math.min(kk, (rect.y + rect.h) / Math.max(1, rect.h));
+        kk = Math.max(kk, minK);
+        w = rect.w * kk; h = rect.h * kk;
+        if (hasW) x = rect.x + rect.w - w;
+        if (hasN) y = rect.y + rect.h - h;
       } else {
-        // 文字/待办块高度随内容走，仍只改宽（保持原行为）
-        if (dir.includes("e")) w = Math.max(120, rect.w + dx);
-        if (dir.includes("w")) {
-          w = Math.max(120, rect.w - dx);
-          x = rect.x + (rect.w - w);
+        // 单轴：只改被拖的方向，另一轴完全不动（不会左右乱跳）
+        if (hasE) w = Math.max(MIN_W, rect.w + dx);
+        if (hasW) {
+          const d = Math.max(-rect.x, Math.min(dx, rect.w - MIN_W));
+          w = rect.w - d;
+          x = rect.x + d;
+        }
+        if (hasS) h = Math.max(MIN_H, rect.h + dy);
+        if (hasN) {
+          const d = Math.max(-rect.y, Math.min(dy, rect.h - MIN_H));
+          h = rect.h - d;
+          y = rect.y + d;
         }
       }
-      b.w = Math.round(w);
-      b.resized = true;          // 用户手动缩放过，之后不再自动压缩成小卡片
+      b.w = Math.max(MIN_W, Math.round(w));
+      b.h = Math.max(MIN_H, Math.round(h));
+      b.x = Math.max(0, Math.round(x));
+      b.y = Math.max(0, Math.round(y));
+      b.resized = true;
       b.autoSized = false;
-      b.x = Math.round(Math.max(0, x));
-      b.y = Math.round(Math.max(0, y));
-      if (movableH) {
-        b.h = Math.round(h);
-        el.classList.toggle("sized-h", !!b.h);
-      }
+      el.classList.add("sized-h");
       el.style.width = `${b.w}px`;
+      el.style.height = `${b.h}px`;
       el.style.left = `${b.x}px`;
       el.style.top = `${b.y}px`;
-      if (movableH) {
-        el.style.height = `${b.h}px`;
+      if (b.type === "chart") {
         const body = el.querySelector(".chart-body");
-        if (body) body.style.height = `${b.h - 56}px`;
+        if (body) body.style.height = `${Math.max(24, b.h - 56)}px`;
+      }
+      if (b.type === "ink") {
         const canvas = el.querySelector("canvas");
         if (canvas) {
           const dpr = window.devicePixelRatio || 1;
@@ -1845,9 +1861,23 @@ export function bindCanvas() {
         }
       }
     };
-    const up = () => {
-      document.removeEventListener("pointermove", move);
+    const onMove = (ev) => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (Math.abs(lastX - sx) + Math.abs(lastY - sy) >= 1) moved = true;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    const up = (ev) => {
+      document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      if (ev && typeof ev.clientX === "number") { lastX = ev.clientX; lastY = ev.clientY; }
+      if (Math.abs(lastX - sx) + Math.abs(lastY - sy) >= 1) moved = true;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      document.body.classList.remove("is-block-resizing");
+      el.classList.remove("is-object");
+      updateSelBar();
+      if (!moved) return; // 只是点了一下边线：不改尺寸、不把文字块从自动高度变成固定高度
+      apply();
       lastBlockActionAt = Date.now();
       markDirty();
       if (b.type === "table") {
@@ -1857,10 +1887,28 @@ export function bindCanvas() {
       if (b.type === "ink" || b.type === "chart") renderCanvas();
       growSheet();
     };
-    document.addEventListener("pointermove", move);
+    document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
+  });
+
+  // 双击文字/待办/图文块的上下边线：恢复自动高度
+  $("#blocks").addEventListener("dblclick", (e) => {
+    const handle = e.target.closest('.block-edge[data-dir="n"], .block-edge[data-dir="s"]');
+    if (!handle) return;
+    const el = handle.closest(".block");
+    const b = findBlock(el?.dataset.id);
+    if (!b || !(b.type === "text" || b.type === "todo" || b.type === "combo")) return;
     e.preventDefault();
     e.stopPropagation();
+    pushUndo();
+    delete b.h;
+    delete b.resized;
+    el.classList.remove("sized-h");
+    el.style.height = "";
+    markDirty();
+    growSheet();
+    updateSelBar();
   });
 
   // 空白 + 空格拖动平移

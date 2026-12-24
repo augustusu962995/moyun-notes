@@ -1177,6 +1177,92 @@ def main():
             and v64b.get("slidersAfterHex") == "171,205,239"
             and v64b.get("popClosed") and v64b.get("applied") and v64b.get("selText") == "RGB调色测试文字", v64b))
 
+        # 29. v1.3.65 block resize: e/w only width, n/s only height (text included), corners both, no jump/clamp, reset height, near-edge click selects
+        v65 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const store = await import('./js/store.js');
+          const S = store.S;
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          B.setLayout('canvas');
+          const page = store.currentPage();
+          const blk = B.addBlock('text', { x: 120, y: 120 }, { html: '缩放测试文字一<br>缩放测试文字二', focus: false });
+          await new Promise(r=>setTimeout(r,80));
+          B.selectBlock(blk.id);
+          await new Promise(r=>setTimeout(r,60));
+          const el = document.querySelector('.block[data-id="' + blk.id + '"]');
+          const o = {id: blk.id};
+          o.activeHandlesShown = getComputedStyle(el.querySelector('.block-edge[data-dir="s"]')).display === 'block';
+          o.zActive = getComputedStyle(el).zIndex;
+          const drag = async (dir, dx, dy) => {
+            const h = el.querySelector((dir.length === 2 ? '.block-corner' : '.block-edge') + '[data-dir="' + dir + '"]');
+            const r = el.getBoundingClientRect();
+            const hx = r.left + r.width / 2 + (dir.includes('e') ? r.width / 2 - 3 : dir.includes('w') ? -r.width / 2 + 3 : 0);
+            const hy = r.top + r.height / 2 + (dir.includes('s') ? r.height / 2 - 3 : dir.includes('n') ? -r.height / 2 + 3 : 0);
+            h.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, button:0, pointerType:'mouse', pointerId:88, clientX:hx, clientY:hy}));
+            document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:88, clientX:hx+dx, clientY:hy+dy}));
+            document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:88, clientX:hx+dx, clientY:hy+dy}));
+            await new Promise(r=>setTimeout(r,40));
+            return {x:blk.x, y:blk.y, w:blk.w, h:blk.h, sw:Math.round(el.getBoundingClientRect().width), sh:Math.round(el.getBoundingClientRect().height), sized: el.classList.contains('sized-h'), obj: el.classList.contains('is-object')};
+          };
+          const r0 = {x:blk.x, y:blk.y, w:el.offsetWidth, h:el.offsetHeight};
+          o.r0 = r0;
+          // s edge: only height +40, x/y/width unchanged
+          let a = await drag('s', 0, 40);
+          o.s = {dx:a.x-r0.x, dy:a.y-r0.y, dw:a.w-r0.w, dh:a.h-r0.h, sw:a.sw-r0.w, sh:a.sh-r0.h, sized:a.sized, obj:a.obj};
+          // n edge: y +20, height -20, width/x unchanged
+          const r1 = {x:blk.x, y:blk.y, w:a.w, h:a.h};
+          let b = await drag('n', 0, 20);
+          o.n = {dx:b.x-r1.x, dy:b.y-r1.y, dw:b.w-r1.w, dh:b.h-r1.h};
+          // e edge: width +50 only
+          const r2 = {x:blk.x, y:blk.y, w:b.w, h:b.h};
+          let e = await drag('e', 50, 0);
+          o.e = {dx:e.x-r2.x, dy:e.y-r2.y, dw:e.w-r2.w, dh:e.h-r2.h};
+          // w edge: x +30, width -30 only
+          const r3 = {x:blk.x, y:blk.y, w:e.w, h:e.h};
+          let w = await drag('w', 30, 0);
+          o.w = {dx:w.x-r3.x, dy:w.y-r3.y, dw:w.w-r3.w, dh:w.h-r3.h};
+          // se corner: width +20 height +15, x/y unchanged
+          const r4 = {x:blk.x, y:blk.y, w:w.w, h:w.h};
+          let se = await drag('se', 20, 15);
+          o.se = {dx:se.x-r4.x, dy:se.y-r4.y, dw:se.w-r4.w, dh:se.h-r4.h};
+          // persisted after re-render
+          B.renderCanvas();
+          await new Promise(r=>setTimeout(r,80));
+          const el2 = document.querySelector('.block[data-id="' + blk.id + '"]');
+          o.persist = {h: Math.round(el2.getBoundingClientRect().height) === se.h, sized: el2.classList.contains('sized-h'), inlineH: el2.style.height};
+          // double-click s edge resets auto height for text block
+          const hs = el2.querySelector('.block-edge[data-dir="s"]');
+          hs.dispatchEvent(new MouseEvent('dblclick', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,80));
+          const el3 = document.querySelector('.block[data-id="' + blk.id + '"]');
+          o.reset = {noH: blk.h === undefined, noSized: !el3.classList.contains('sized-h'), natural: Math.round(el3.getBoundingClientRect().height) < se.h};
+          // click near block edge (blank sheet) selects block instead of creating new text block
+          await new Promise(r=>setTimeout(r,800));
+          const beforeN = page.blocks.length;
+          const box = document.querySelector('#blocks').getBoundingClientRect();
+          const z = S.zoom || 1;
+          const sheet = document.querySelector('#sheet');
+          const cx = box.left + Math.max(0, (blk.x || 0) - 8) * z;
+          const cy = box.top + ((blk.y || 0) + 10) * z;
+          sheet.dispatchEvent(new MouseEvent('click', {bubbles:true, clientX:cx, clientY:cy}));
+          await new Promise(r=>setTimeout(r,60));
+          o.near = {sameCount: page.blocks.length === beforeN, sel: S.selBlock === blk.id};
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.65 block resize all edges + corners, text auto height reset, near-edge click selects",
+            v65.get("activeHandlesShown") and v65.get("zActive") in ("auto", "")
+            and v65.get("s", {}).get("dx") == 0 and v65.get("s", {}).get("dy") == 0 and v65.get("s", {}).get("dw") == 0
+            and v65.get("s", {}).get("dh") == 40 and v65.get("s", {}).get("sh") == 40 and v65.get("s", {}).get("sized") and not v65.get("s", {}).get("obj")
+            and v65.get("n", {}).get("dx") == 0 and v65.get("n", {}).get("dy") == 20 and v65.get("n", {}).get("dw") == 0 and v65.get("n", {}).get("dh") == -20
+            and v65.get("e", {}).get("dx") == 0 and v65.get("e", {}).get("dy") == 0 and v65.get("e", {}).get("dw") == 50 and v65.get("e", {}).get("dh") == 0
+            and v65.get("w", {}).get("dx") == 30 and v65.get("w", {}).get("dy") == 0 and v65.get("w", {}).get("dw") == -30 and v65.get("w", {}).get("dh") == 0
+            and v65.get("se", {}).get("dx") == 0 and v65.get("se", {}).get("dy") == 0 and v65.get("se", {}).get("dw") == 20 and v65.get("se", {}).get("dh") == 15
+            and v65.get("persist", {}).get("h") and v65.get("persist", {}).get("sized")
+            and v65.get("reset", {}).get("noH") and v65.get("reset", {}).get("noSized") and v65.get("reset", {}).get("natural")
+            and v65.get("near", {}).get("sameCount") and v65.get("near", {}).get("sel"), v65))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
