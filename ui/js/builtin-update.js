@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.67",
-  notes: "v1.3.67 更新：1) 云同步状态常驻顶部工具栏胶囊（已同步 / 同步中 / 未开启 / 暂时连不上 / 需处理），手机端云图标带状态点；2) 出现暂停自动同步、本地数据明显少于云端、上传或下载失败时，在内容区顶部显示高对比横幅并附「立即下载 / 打开云同步」与关闭按钮，不再用底部提示遮挡正文；3) 修复错误提示深色底配暗红字看不清，改为高对比红色提示。",
+  version: "1.3.68",
+  notes: "v1.3.68 更新：1) 修复启动几秒后自动刷新闪一下：带内容指纹的同步清单改用哈希比对，不再按主数据体积判定「本地偏少」，仅旧版无指纹清单保留体积守卫并计入本机附件体积；2) 同步全自动：检测到云端有新内容、本地落后或云端仍是旧格式时自动下载合并或自动上传整理数据，状态变化过快时冷却后自动重试，不再显示「已暂停自动同步」横幅、也无需手动点「立即下载」；3) 新增本机页面数少于上次同步一半时的保护。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.67/inknote-1.3.67.exe",
-      size: 17202688,
-      sha256: "ddc9589ba8fb30730efaf4d5dd24f877b0a678e09aa2f6fa79b4d4622f558a55",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.68/inknote-1.3.68.exe",
+      size: 17207296,
+      sha256: "dc0938589caf5a906dd61170e5bea9e081901d90d51ec371fa79285db9b85471",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.67/inknote-1.3.67.apk",
-      size: 27360932,
-      sha256: "0481cb50d3de6d38124478dcf34a3295ae8fd71bc0ed863a0e8eec250bd6aad1",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.68/inknote-1.3.68.apk",
+      size: 27362468,
+      sha256: "541dd522f42578a8a1ed71059c5eebddf5b4a48e29f7341acf44eb51e304849f",
     }
   },
 };
