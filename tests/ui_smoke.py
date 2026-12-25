@@ -1425,6 +1425,25 @@ def main():
             and v67.get("off", {}).get("state") == "off" and v67.get("off", {}).get("bannerHidden") and v67.get("off", {}).get("dotHidden")
             and v67.get("lightContrast", 0) >= 7 and v67.get("darkContrast", 0) >= 7, v67))
 
+        # 32. v1.3.68 sync size guard: hashed manifest must NOT treat compact migrated DB as behind
+        v68 = json.loads(c.ev("""(async function(){
+          const sync = await import('./js/sync.js');
+          const o = {};
+          o.legacyBlocks = sync.legacySizeBehind(679000, 4608390, "");
+          o.hashedAllows = sync.legacySizeBehind(679000, 4608390, "8dc96e4e6510");
+          o.smallOk = sync.legacySizeBehind(1000000, 1200000, "");
+          o.zeroLocal = sync.legacySizeBehind(0, 4608390, "");
+          o.pagesDropped = sync.pagesDropped(3, 30);
+          o.pagesOk = sync.pagesDropped(30, 30);
+          o.pagesNoBase = sync.pagesDropped(30, undefined);
+          o.countPages = sync.countPages({pages:{a:{},b:{},c:{}}});
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.68 sync size guard: only legacy hashless manifests use byte-size check; page-drop guard works",
+            v68.get("legacyBlocks") is True and v68.get("hashedAllows") is False and v68.get("smallOk") is False
+            and v68.get("zeroLocal") is False and v68.get("pagesDropped") is True and v68.get("pagesOk") is False
+            and v68.get("pagesNoBase") is False and v68.get("countPages") == 3, v68))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

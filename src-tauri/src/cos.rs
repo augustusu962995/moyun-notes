@@ -208,11 +208,12 @@ pub fn push_workspace(
     // 服务端安全闸：残缺闸 + 内容哈希乐观锁。
     // hash 跨设备一致可比，彻底取代不可比的本地 rev 计数器。
     // - 云端 hash 为空（旧 manifest）：无指纹可比，只保留残缺闸，平滑升级。
+    // - 云端 hash 非空：只信内容哈希乐观锁；体积差不做拦截（图片资产化后主数据会合理变小）。
     // - 本地 base_hash 为空（首次上传）：放行。
     // - 两者都非空且不同：别的设备改过云端 → 拒绝，让前端先拉取合并。
     let remote = check_remote(cfg)?;
     if let Some(remote) = &remote {
-        if remote.db_bytes > 0 && (db.len() as i64) * 16 < remote.db_bytes * 10 {
+        if crate::store::legacy_size_guard(crate::store::local_sync_bytes(dir, db.len()), remote.db_bytes, &remote.hash) {
             return Err(format!(
                 "本地数据明显少于云端（{} / {} 字节），拒绝覆盖；请先点「立即下载」拉取最新数据",
                 db.len(), remote.db_bytes

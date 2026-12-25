@@ -26,9 +26,29 @@ function canAutoPullNow() {
   } catch {}
   return true;
 }
+let autoRetryTimer = null;
 function resetAutoPullGuard() {
   autoPullPausedUntil = 0;
+  if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
   try { sessionStorage.removeItem(LAST_AUTO_PULL); } catch {}
+}
+
+/** 状态变化太快时不再要求用户手动点「立即下载」：自动等冷却结束再拉取合并 */
+function scheduleAutoPullRetry(delayMs) {
+  if (autoRetryTimer) clearTimeout(autoRetryTimer);
+  const wait = Math.max(1500, Math.min(65000, Math.round(delayMs || 0)));
+  autoRetryTimer = setTimeout(() => {
+    autoRetryTimer = null;
+    autoPullPausedUntil = 0;
+    try { sessionStorage.removeItem(LAST_AUTO_PULL); } catch {}
+    pullCheck().catch(() => {});
+  }, wait);
+}
+
+function deferAutoPull() {
+  const wait = Math.max(2000, (autoPullPausedUntil || 0) - Date.now() + 400);
+  syncUi("stale", "等待自动同步", "云端变化较快，稍后会自动重试并合并（无需手动操作）");
+  scheduleAutoPullRetry(wait);
 }
 // 启动门闩：首次同步核对完成前，禁止保存触发的自动上传。
 // 防止开机瞬间任何保存动作（如切页更新 updated）抢在拉取前把本地旧数据推上云。
@@ -144,6 +164,7 @@ async function applyPull(rev, hash, text) {
     customTemplates: S.db?.prefs?.customTemplates?.length ? JSON.parse(JSON.stringify(S.db.prefs.customTemplates)) : null,
   };
   sc.rev = rev;
+  sc.basePages = countPages(db);
   // 记下云端当前内容指纹作为下次上传的乐观锁基线。
   // 合并后的本地内容可能与云端不同，但基线必须对齐「云端当前是什么」，
   // 这样下次上传前比对能识别这期间有没有别的设备改过云端。
@@ -172,6 +193,23 @@ async function applyPull(rev, hash, text) {
   setTimeout(() => location.reload(), 120);
 }
 
+/* ---------- 同步安全闸：只在必要时拦截，不拿体积误伤正常瘦身 ---------- */
+
+export function countPages(db = S.db) {
+  return Object.keys(db?.pages || {}).length;
+}
+
+/** 仅旧版无内容哈希的云端清单才用「数据明显偏少」判断；
+ *  v1.3.64 图片资产化后主数据从 4.6MB 合理缩到 679KB，新清单有 hash 时不再按体积拦。 */
+export function legacySizeBehind(localLen, remoteBytes, remoteHash) {
+  return !remoteHash && remoteBytes > 0 && localLen > 0 && localLen * 1.6 < remoteBytes;
+}
+
+/** 本地页面数少于上次同步的一半：视为数据可能丢失，拒绝覆盖云端 */
+export function pagesDropped(localPages, basePages) {
+  return !!(basePages && localPages * 2 < basePages);
+}
+
 /* ---------- 保存后自动上传 ---------- */
 
 export function pushSoon() {
@@ -196,11 +234,13 @@ export async function pushNow() {
     // 两台设备数字不可比（公司的 rev 可能数值更高但内容更旧），正是覆盖的根因。
     const remote = await cloudCheck(c);
     const localLen = new Blob([JSON.stringify(S.db)]).size;
-    const contentBehind = remote?.dbBytes > 0 && localLen * 1.6 < remote.dbBytes;
+    const localPages = countPages(S.db);
+    const lostPages = pagesDropped(localPages, s.basePages);
+    const contentBehind = legacySizeBehind(localLen, remote?.dbBytes, remote?.hash);
     const cloudChanged = !!(remote?.hash && s.baseHash && remote.hash !== s.baseHash);
     if (cloudChanged) {
       if (!canAutoPullNow()) {
-        syncUi("warn", "已暂停自动同步", "云端内容刚被其它设备更新，且同步状态反复变化；已暂停自动拉取 60 秒，点「立即下载」可手动合并。", "pull", true);
+        deferAutoPull();
         return false;
       }
       syncUi("syncing", "同步中…", `云端已被其它设备更新（指纹 ${remote.hash.slice(0, 10)}），正在合并后再上传`);
@@ -214,9 +254,22 @@ export async function pushNow() {
         return false;
       }
     }
-    if (contentBehind) {
-      syncUi("warn", "需要先下载云端内容", "本地数据明显少于云端，已暂停上传以免覆盖；请先「立即下载」拉取最新数据。", "pull", true);
-      return false;
+    if (lostPages || contentBehind) {
+      // 不再弹横幅让用户手动下载：自动拉取云端并合并（两端内容都保留），合并完自动刷新后重新上传
+      if (!canAutoPullNow()) { deferAutoPull(); return false; }
+      const why = lostPages
+        ? `本机页面（${localPages} 篇）少于上次同步（${s.basePages} 篇）`
+        : "云端还是旧格式数据";
+      syncUi("syncing", "正在自动合并…", `检测到${why}，自动下载云端并合并（两边内容都会保留）`);
+      setStatus(`检测到${why}，正在自动合并…`);
+      try {
+        const r = await cloudPull(S.ws.dir, c, remote.rev, remote.assets || [], remote.updatedAt || 0);
+        await applyPull(r.rev, r.hash || remote.hash, "已自动合并云端内容，正在刷新…");
+        return true;
+      } catch (e) {
+        syncUi("error", "自动合并失败", `下载云端内容失败：${e}；稍后会自动重试。`, "open", true);
+        return false;
+      }
     }
     if (!S.db?.notebooks?.length) {
       syncUi("warn", "本地没有笔记", "本地还没有笔记，请先「立即下载」取回云端内容，避免上传空数据。", "pull", true);
@@ -227,6 +280,7 @@ export async function pushNow() {
     s.rev = r.rev;
     s.lastPush = Date.now();
     s.baseHash = r.hash; // 推成功，基线前移到本次内容
+    s.basePages = countPages(S.db);
     await saveSyncMeta();
     setStatus(`已上传 rev ${r.rev}`);
     syncUi("ok", "已同步", `已上传本次修改到云端 · rev ${r.rev}${fmtTime(s.lastPush) ? " · " + fmtTime(s.lastPush) : ""}`);
@@ -252,14 +306,13 @@ async function pullCheck() {
       return;
     }
     // 内容指纹判定：云端 hash 与本地基线不同 = 云端内容变了（别的设备推的），
-    // 必须拉取合并。旧 manifest 没有 hash 时回退到「体积明显偏少」+ rev 判断。
-    let contentBehind = false;
+    // 必须拉取合并。旧 manifest 没有 hash 时回退到「体积明显偏少」+ rev 判断；
+    // 新 manifest 有 hash 时体积不再参与判定（图片资产化后主数据变小是正常状态）。
+    let localLen = 0;
     if (m.dbBytes > 0) {
-      try {
-        const localLen = new Blob([await api.loadDb()]).size;
-        contentBehind = localLen * 1.6 < m.dbBytes;
-      } catch {}
+      try { localLen = new Blob([await api.loadDb()]).size; } catch {}
     }
+    const contentBehind = pagesDropped(countPages(S.db), s.basePages) || legacySizeBehind(localLen, m.dbBytes, m.hash);
     // 首次升级：本机还没有 baseHash，但云端已有指纹 → 拉取一次合并，建立基线。
     // 这样能补回本机缺失的云端页，且不会误覆盖（合并保两端内容）。
     const firstHashSync = !!(m.hash && !s.baseHash);
@@ -276,9 +329,9 @@ async function pullCheck() {
         return;
       }
       if (!canAutoPullNow()) {
-        // 刚因拉取重载过又判定要拉取：暂停自动刷新，避免无限刷新/弹窗并保住更新安装。
-        // 状态显示在顶部同步横幅（带「立即下载」按钮），不再用底部黑色 toast 盖住笔记正文。
-        syncUi("warn", "已暂停自动同步", "同步状态反复变化，已暂停自动拉取 60 秒；可点「立即下载」或打开云同步设置手动同步。", "pull", true);
+        // 刚因拉取重载过又判定要拉取：短暂冷却防止无限刷新/打断更新安装；
+        // 冷却结束自动重试合并，不需要用户手动点「立即下载」，也不弹警告横幅。
+        deferAutoPull();
         openBootGate();
         return;
       }
@@ -295,6 +348,10 @@ async function pullCheck() {
       }
     } else {
       // 内容一致：静默对齐 rev / 基线（防止本地基线漂移）
+      // 旧格式云端清单（体积远大于本机已资产化的主数据）但指纹仍与基线一致：
+      // 本机内容已合理瘦身，主动推一次把云端也升级成新格式，避免以后每次启动误判。
+      const sizeShrunk = !!m.hash && m.dbBytes > 0 && localLen > 0 && localLen * 1.6 < m.dbBytes && m.hash === (s.baseHash || "");
+      const curPages = countPages(S.db);
       if (m.hash && s.baseHash !== m.hash) {
         s.baseHash = m.hash;
         await saveSyncMeta();
@@ -302,8 +359,13 @@ async function pullCheck() {
         s.rev = m.rev;
         await saveSyncMeta();
       }
+      if (curPages && s.basePages !== curPages) {
+        s.basePages = curPages;
+        await saveSyncMeta();
+      }
       openBootGate();
-      syncUi("ok", "已同步", `云端无新改动 · 核对于 ${fmtTime(Date.now())}`);
+      syncUi("ok", "已同步", sizeShrunk ? "云端是旧格式数据；正在上传整理后的精简数据…" : `云端无新改动 · 核对于 ${fmtTime(Date.now())}`);
+      if (sizeShrunk) setTimeout(() => { pushNow().catch(() => {}); }, 350);
     }
   } catch (e) {
     openBootGate(); // 网络异常不永久阻塞上传

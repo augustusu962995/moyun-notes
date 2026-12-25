@@ -1,6 +1,6 @@
 [package]
 name = "inknote"
-version = "1.3.67"
+version = "1.3.68"
 description = "墨云笔记 InkNote - 自由画布笔记软件"
 authors = ["InkNote"]
 edition = "2021"

@@ -21,6 +21,29 @@ pub fn content_hash(bytes: &[u8]) -> String {
 /// 上云前脱敏：移除本机私有的 AI 配置（尤其 API Key）与云同步凭据
 /// （COS SecretId/SecretKey、WebDAV 账号密码）。只改动返回的字节，不动磁盘文件；
 /// 拉取覆盖后前端会从本地恢复这些设置。
+/// 旧版云端清单（没有内容哈希）才用「数据明显偏少」残缺闸；
+/// 新格式清单（带 hash）改用内容指纹乐观锁，不再拿体积比较：
+/// v1.3.64 把文字块内嵌图片迁移进 assets 后，主数据文件从数 MB 缩到几百 KB 是正常瘦身，
+/// 继续按体积拦截会让每次启动都误判「本地数据偏少」→ 拉取 → 重载（闪一下、循环）。
+/// 本机同步体量：主数据 + assets 目录内文件（图片资产化后主数据变小，但附件仍在本地）
+pub fn local_sync_bytes(dir: &Path, db_len: usize) -> usize {
+    let mut total = db_len as i64;
+    if let Ok(rd) = std::fs::read_dir(dir.join("assets")) {
+        for e in rd.flatten() {
+            if let Ok(md) = e.metadata() {
+                if md.is_file() {
+                    total += md.len() as i64;
+                }
+            }
+        }
+    }
+    total.max(0) as usize
+}
+
+pub fn legacy_size_guard(db_len: usize, remote_bytes: i64, remote_hash: &str) -> bool {
+    remote_hash.is_empty() && remote_bytes > 0 && (db_len as i64) * 16 < remote_bytes * 10
+}
+
 pub fn sanitize_for_sync(db_bytes: &[u8]) -> Vec<u8> {
     let mut v: serde_json::Value = match serde_json::from_slice(db_bytes) {
         Ok(v) => v,
@@ -857,6 +880,24 @@ mod mirror_tests {
         .is_err());
         assert!(dir.join("mirror").join("vault").join("新页面.md").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod legacy_guard_tests {
+    use super::legacy_size_guard;
+
+    #[test]
+    fn legacy_guard_blocks_only_hashless_manifests() {
+        // 旧清单（无 hash）：本地 679KB vs 云端 4.6MB -> 拦截
+        assert!(legacy_size_guard(679_000, 4_608_390, ""));
+        // 新清单（有 hash）：图片资产化后主数据变小属正常，不再按体积拦截
+        assert!(!legacy_size_guard(679_000, 4_608_390, "8dc96e4e6510"));
+        // 旧清单但体积正常 / 远端为空 -> 放行
+        assert!(!legacy_size_guard(1_000_000, 1_200_000, ""));
+        assert!(!legacy_size_guard(679_000, 0, ""));
+        assert!(legacy_size_guard(0, 4_608_390, "")); // 空数据配旧清单仍要拦
+        assert!(!legacy_size_guard(0, 4_608_390, "hash123")); // 新清单交给哈希乐观锁
     }
 }
 

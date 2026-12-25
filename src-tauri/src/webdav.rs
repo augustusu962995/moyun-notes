@@ -188,7 +188,7 @@ pub fn push_workspace(
     // 残缺闸 + 内容哈希乐观锁（与 COS 一致，防别的设备新内容被覆盖）
     let remote = check_remote(cfg)?;
     if let Some(remote) = &remote {
-        if remote.db_bytes > 0 && (db.len() as i64) * 16 < remote.db_bytes * 10 {
+        if crate::store::legacy_size_guard(crate::store::local_sync_bytes(dir, db.len()), remote.db_bytes, &remote.hash) {
             return Err(format!(
                 "本地数据明显少于云端（{} / {} 字节），拒绝覆盖；请先点「立即下载」拉取最新数据",
                 db.len(), remote.db_bytes
