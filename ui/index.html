@@ -116,7 +116,7 @@
     <button id="m-back" title="返回"><svg><use href="#i-chevron"/></svg></button>
     <div id="m-title">墨云笔记</div>
     <div id="m-actions">
-      <button class="icon-btn" id="m-sync" title="云同步"><svg><use href="#i-cloud"/></svg></button>
+      <button class="icon-btn" id="m-sync" title="云同步"><svg><use href="#i-cloud"/></svg><span class="m-sync-dot" id="m-sync-dot" hidden></span></button>
       <button class="icon-btn" id="m-search" title="搜索"><svg><use href="#i-search"/></svg></button>
       <button class="icon-btn" id="m-more" title="更多"><svg><use href="#i-more"/></svg></button>
     </div>
@@ -244,6 +244,7 @@
           <button data-act="export" hidden aria-hidden="true" tabindex="-1"></button>
         </div>
         <div class="tb-spacer"></div>
+        <button class="tb-sync" id="btn-sync-state" data-state="off" title="云同步：未开启同步（点击配置）" aria-label="云同步状态"><svg><use href="#i-cloud"/></svg><span class="tb-sync-label">未开启同步</span></button>
         <button class="tb-btn icon-only" id="btn-layout" data-act="layout" title="切换流式视图 / 画布视图"><svg><use href="#i-layout"/></svg></button>
         <div class="tb-zoom">
           <button class="tb-btn icon-only" data-act="zoom-out" title="缩小"><svg style="transform:scale(.85)"><use href="#i-zoom"/></svg></button>
@@ -257,6 +258,15 @@
       </div>
       <!-- 格式工具栏：独立第二行，独占整宽。31 个 Word 功能按钮不再被顶部块按钮挤成 0 宽 -->
       <div id="fmt-row" class="fmt-row"></div>
+
+      <!-- 云同步状态横幅：出现问题（暂停自动同步 / 上传被拒 / 失败）时显示在内容区顶部，
+           不必用底部黑色 toast 盖住正文；正常时隐藏，状态收进工具栏右侧的同步胶囊 -->
+      <div id="sync-banner" class="sync-banner" hidden role="status" aria-live="polite">
+        <svg class="sync-banner-ico"><use href="#i-cloud"/></svg>
+        <div class="sync-banner-main"><b id="sync-banner-title"></b><span id="sync-banner-detail"></span></div>
+        <button class="btn primary" id="sync-banner-action" type="button">立即下载</button>
+        <button class="icon-btn" id="sync-banner-close" type="button" title="关闭提示"><svg><use href="#i-close"/></svg></button>
+      </div>
 
       <div id="canvas-scroll">
         <div id="canvas-world">

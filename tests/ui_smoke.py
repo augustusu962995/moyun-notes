@@ -1358,6 +1358,73 @@ def main():
             and v66.get("gridTd") and v66.get("grid", {}).get("edited") == "改后单元格"
             and v66.get("grid", {}).get("restored") == "甲项" and v66.get("grid", {}).get("domCell") == "甲项", v66))
 
+        # 31. v1.3.67 sync status UX: topbar chip + top banner (not bottom toast) + readable error toast
+        v67 = json.loads(c.ev("""(async function(){
+          const sync = await import('./js/sync.js');
+          const u = await import('./js/util.js'); u.closeModal();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+          await new Promise(r=>setTimeout(r,60));
+          const o = {};
+          const chip = document.querySelector('#btn-sync-state');
+          const label = chip && chip.querySelector('.tb-sync-label');
+          const banner = document.querySelector('#sync-banner');
+          const title = document.querySelector('#sync-banner-title');
+          const detail = document.querySelector('#sync-banner-detail');
+          const act = document.querySelector('#sync-banner-action');
+          const close = document.querySelector('#sync-banner-close');
+          const dot = document.querySelector('#m-sync-dot');
+          o.dom = !!(chip && label && banner && title && detail && act && close && dot);
+          o.bannerInsideEditor = !!(banner && banner.closest('#editor') && banner.compareDocumentPosition(document.querySelector('#canvas-scroll')) & Node.DOCUMENT_POSITION_FOLLOWING);
+          // warn -> chip + banner with action
+          sync.syncUi('warn', '已暂停自动同步', '同步状态反复变化，已暂停自动拉取 60 秒；可点立即下载手动同步。', 'pull', true);
+          o.warn = {state: chip.dataset.state, label: label.textContent, banner: !banner.hidden, kind: banner.dataset.kind,
+                    title: title.textContent, detail: detail.textContent, act: act.textContent, actHidden: act.hidden};
+          // close dismisses until next state change
+          close.click();
+          o.closed = banner.hidden;
+          // ok -> hidden banner, chip sync ok, dot hidden
+          sync.syncUi('ok', '已同步', '已上传本次修改');
+          o.ok = {state: chip.dataset.state, label: label.textContent, banner: banner.hidden, dotHidden: dot.hidden};
+          // warn again after ok -> banner reappears
+          sync.syncUi('warn', '需要先下载云端内容', '本地数据明显少于云端。', 'pull', true);
+          o.again = !banner.hidden && title.textContent === '需要先下载云端内容';
+          // error -> error banner with open-sync action
+          sync.syncUi('error', '上传失败', '网络异常', 'open', true);
+          o.err = {kind: banner.dataset.kind, banner: !banner.hidden, act: act.textContent};
+          // stale -> chip only, dot visible on mobile icon
+          sync.syncUi('stale', '暂时连不上云端', '稍后自动重试');
+          o.stale = {state: chip.dataset.state, bannerHidden: banner.hidden, dotHidden: dot.hidden, dotKind: dot.dataset.kind};
+          sync.syncUi('off', '未开启同步', '点击配置云同步');
+          o.off = {state: chip.dataset.state, bannerHidden: banner.hidden, dotHidden: dot.hidden};
+          // error toast contrast (both themes)
+          const lum = (rgb) => { const m = (rgb||'').match(/[0-9.]+/g) || [0,0,0]; const a = m.slice(0,3).map(v => { v = Number(v)/255; return v <= 0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4); }); return 0.2126*a[0]+0.7152*a[1]+0.0722*a[2]; };
+          const contrast = (bg, fg) => { const a = lum(bg), b = lum(fg); return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05); };
+          const box = document.querySelector('#toasts');
+          const t = document.createElement('div'); t.className = 'toast err'; t.textContent = '错误对比度测试'; box.appendChild(t);
+          const prevTheme = document.documentElement.dataset.theme;
+          document.documentElement.dataset.theme = 'light';
+          const lcs = getComputedStyle(t);
+          o.lightContrast = Math.round(contrast(lcs.backgroundColor, lcs.color) * 100) / 100;
+          document.documentElement.dataset.theme = 'dark';
+          const dcs = getComputedStyle(t);
+          o.darkContrast = Math.round(contrast(dcs.backgroundColor, dcs.color) * 100) / 100;
+          document.documentElement.dataset.theme = prevTheme || 'light';
+          t.remove();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.67 sync status in topbar chip & top banner (not bottom toast) + high-contrast error toast",
+            v67.get("dom") and v67.get("bannerInsideEditor")
+            and v67.get("warn", {}).get("state") == "warn" and v67.get("warn", {}).get("label") == "已暂停自动同步"
+            and v67.get("warn", {}).get("banner") and v67.get("warn", {}).get("kind") == "warn"
+            and v67.get("warn", {}).get("act") == "立即下载" and not v67.get("warn", {}).get("actHidden")
+            and v67.get("closed")
+            and v67.get("ok", {}).get("state") == "ok" and v67.get("ok", {}).get("label") == "已同步" and v67.get("ok", {}).get("banner") and v67.get("ok", {}).get("dotHidden")
+            and v67.get("again")
+            and v67.get("err", {}).get("kind") == "error" and v67.get("err", {}).get("banner") and v67.get("err", {}).get("act") == "打开云同步"
+            and v67.get("stale", {}).get("state") == "stale" and v67.get("stale", {}).get("bannerHidden") and not v67.get("stale", {}).get("dotHidden") and v67.get("stale", {}).get("dotKind") == "stale"
+            and v67.get("off", {}).get("state") == "off" and v67.get("off", {}).get("bannerHidden") and v67.get("off", {}).get("dotHidden")
+            and v67.get("lightContrast", 0) >= 7 and v67.get("darkContrast", 0) >= 7, v67))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

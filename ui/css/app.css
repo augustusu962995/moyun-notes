@@ -3129,3 +3129,94 @@ body.is-block-dragging #blocks .block { transition: none !important; }
 .block.combo-host-block.sized-h .combo-host { height: 100%; overflow: auto; box-sizing: border-box; }
 body.is-block-resizing { user-select: none; -webkit-user-select: none; }
 body.is-block-resizing #blocks .block { transition: none !important; }
+
+
+/* =====================================================================
+   27. 云同步状态（借鉴 OneNote / Notion / 语雀）：
+   - 状态常驻顶部工具栏右侧胶囊：已同步 / 同步中 / 未开启 / 需处理，点击打开云同步设置；
+   - 需要注意（暂停自动同步、本地明显少于云端、上传/下载失败）时在内容区顶部显示
+     高对比横幅 + 「立即下载 / 打开云同步」按钮，不再用底部黑色 toast 盖住笔记正文；
+   - 修复 Apple 层 `.toast` 强制深色底把红色错误文字盖成"暗红配深灰"看不清的问题。
+   ===================================================================== */
+:root {
+  --sync-ok: #18794e;
+  --sync-warn: #8a5600;
+  --sync-warn-bg: #fff4d6;
+  --sync-warn-fg: #4a3300;
+  --sync-warn-br: #e2bd63;
+}
+html[data-theme="dark"] {
+  --sync-ok: #6fd99a;
+  --sync-warn: #ffd479;
+  --sync-warn-bg: #44330b;
+  --sync-warn-fg: #ffe8b0;
+  --sync-warn-br: #7d6420;
+}
+
+.tb-sync {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 32px; padding: 0 10px; margin: 0 2px;
+  border: 0; border-radius: 999px; background: transparent;
+  color: var(--md-on-surface-variant); font: inherit; font-size: 12px; font-weight: 600;
+  white-space: nowrap; flex: 0 0 auto; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.tb-sync:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); color: var(--md-on-surface); }
+.tb-sync svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.tb-sync[data-state="off"] { opacity: .72; }
+.tb-sync[data-state="ok"] { color: var(--sync-ok); }
+.tb-sync[data-state="syncing"] { color: var(--md-primary); }
+.tb-sync[data-state="stale"] { color: var(--sync-warn); }
+.tb-sync[data-state="warn"] { color: var(--sync-warn-fg); background: var(--sync-warn-bg); box-shadow: inset 0 0 0 1px var(--sync-warn-br); }
+.tb-sync[data-state="error"] { color: var(--md-on-error-container); background: var(--md-error-container); }
+@media (max-width: 1120px) {
+  .tb-sync-label { display: none; }
+  .tb-sync { padding: 0 8px; }
+}
+
+#m-sync { position: relative; }
+.m-sync-dot {
+  position: absolute; top: 7px; right: 7px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--sync-warn); box-shadow: 0 0 0 2px var(--md-surface-container, #fff);
+  pointer-events: none;
+}
+.m-sync-dot[hidden] { display: none; }
+.m-sync-dot[data-kind="syncing"] { background: var(--md-primary); }
+.m-sync-dot[data-kind="stale"] { background: var(--sync-warn); }
+.m-sync-dot[data-kind="warn"] { background: var(--sync-warn); }
+.m-sync-dot[data-kind="error"] { background: var(--md-error); }
+
+.sync-banner {
+  display: flex; align-items: center; gap: 10px;
+  margin: 8px 12px 0; padding: 9px 10px 9px 12px;
+  border-radius: 12px; border: 1px solid var(--sync-warn-br);
+  background: var(--sync-warn-bg); color: var(--sync-warn-fg);
+  font-size: 13px; line-height: 1.5; flex: 0 0 auto;
+  box-shadow: var(--md-elev-1); position: relative; z-index: 5;
+}
+.sync-banner[hidden] { display: none !important; }
+.sync-banner[data-kind="error"] {
+  background: var(--md-error-container); color: var(--md-on-error-container);
+  border-color: color-mix(in srgb, var(--md-error) 38%, transparent);
+}
+.sync-banner-ico { width: 20px; height: 20px; flex: 0 0 auto; opacity: .9; }
+.sync-banner-main { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.sync-banner-main b { font-weight: 700; font-size: 13.5px; }
+.sync-banner-main span { opacity: .92; }
+.sync-banner .btn.primary { height: 32px; padding: 0 14px; flex: 0 0 auto; font-size: 12.5px; }
+.sync-banner .icon-btn { width: 30px; height: 30px; flex: 0 0 auto; color: inherit; opacity: .78; }
+.sync-banner .icon-btn:hover { background: color-mix(in srgb, currentColor 12%, transparent); opacity: 1; }
+@media (max-width: 640px) {
+  .sync-banner { margin: 6px 8px 0; padding: 8px 8px 8px 10px; font-size: 12.5px; gap: 8px; }
+  .sync-banner-main b { font-size: 13px; }
+  .sync-banner .btn.primary { height: 34px; padding: 0 11px; }
+}
+
+/* 高对比错误 toast：覆盖 Apple 层的深色胶囊底，避免"深灰底 + 暗红字"看不清 */
+.toast.err {
+  background: #8f1d16 !important; color: #fff4f3 !important;
+  font-weight: 600 !important;
+}
+html[data-theme="dark"] .toast.err {
+  background: #ffb4ab !important; color: #410002 !important;
+}

@@ -159,6 +159,7 @@ async function applyPull(rev, hash, text) {
     if (localPacks.customTemplates) db.prefs.customTemplates = localPacks.customTemplates;
   }
   await api.saveDb(JSON.stringify(db));
+  try { syncUi("syncing", "正在应用云端内容…", text); } catch {}
   toast(text, "ok");
   // 拉取已完成首次核对，开放上传门闩并持久化，供 reload 后把合并结果推上云
   openBootGate();
@@ -187,6 +188,7 @@ export async function pushNow() {
   const s = cfg();
   const c = apiCfg();
   if (!s.enabled || !c) return false;
+  syncUi("syncing", "同步中…", "正在检查云端并上传本次修改");
   try {
     // 安全闸（内容哈希乐观锁）：云端当前内容指纹 != 本地上次同步的基线，
     // 说明这期间别的设备改过云端——直接覆盖会丢对方数据，必须先合并拉取。
@@ -198,25 +200,26 @@ export async function pushNow() {
     const cloudChanged = !!(remote?.hash && s.baseHash && remote.hash !== s.baseHash);
     if (cloudChanged) {
       if (!canAutoPullNow()) {
-        setStatus("同步状态反复变化，已暂停自动拉取 60 秒；稍后手动点「立即下载」即可", true);
+        syncUi("warn", "已暂停自动同步", "云端内容刚被其它设备更新，且同步状态反复变化；已暂停自动拉取 60 秒，点「立即下载」可手动合并。", "pull", true);
         return false;
       }
+      syncUi("syncing", "同步中…", `云端已被其它设备更新（指纹 ${remote.hash.slice(0, 10)}），正在合并后再上传`);
       setStatus(`云端已被其它设备更新（指纹 ${remote.hash.slice(0, 10)}），正在合并后再上传…`);
       try {
         const r = await cloudPull(S.ws.dir, c, remote.rev, remote.assets || [], remote.updatedAt || 0);
         await applyPull(r.rev, r.hash || remote.hash, "已合并云端新内容，正在重新上传…");
         return true; // applyPull 会 reload，重载后的保存流程会再推合并后的数据
       } catch (e) {
-        setStatus(`合并云端内容失败，已暂停上传以免覆盖：${e}`, true);
+        syncUi("error", "合并云端失败", `已暂停上传以免覆盖云端内容：${e}`, "open", true);
         return false;
       }
     }
     if (contentBehind) {
-      setStatus(`本地数据明显少于云端，拒绝覆盖；请先点「立即下载」拉取最新数据`, true);
+      syncUi("warn", "需要先下载云端内容", "本地数据明显少于云端，已暂停上传以免覆盖；请先「立即下载」拉取最新数据。", "pull", true);
       return false;
     }
     if (!S.db?.notebooks?.length) {
-      setStatus("本地还没有笔记，请先点「立即下载」，不要上传空数据", true);
+      syncUi("warn", "本地没有笔记", "本地还没有笔记，请先「立即下载」取回云端内容，避免上传空数据。", "pull", true);
       return false;
     }
     // 把基线传给 Rust 做服务端乐观锁：若上传前云端 hash 又变了，Rust 会拒绝覆盖。
@@ -226,9 +229,10 @@ export async function pushNow() {
     s.baseHash = r.hash; // 推成功，基线前移到本次内容
     await saveSyncMeta();
     setStatus(`已上传 rev ${r.rev}`);
+    syncUi("ok", "已同步", `已上传本次修改到云端 · rev ${r.rev}${fmtTime(s.lastPush) ? " · " + fmtTime(s.lastPush) : ""}`);
     return true;
   } catch (e) {
-    setStatus(`上传失败：${e}`, true);
+    syncUi("error", "上传失败", `本次修改没有传到云端：${e}`, "open", true);
     return false;
   }
 }
@@ -244,6 +248,7 @@ async function pullCheck() {
     if (!m) {
       // 云端还没有数据，无内容可核对——开放门闩让本机首次上传
       openBootGate();
+      syncUi("ok", "已同步", "云端还没有数据；本机修改后会自动上传");
       return;
     }
     // 内容指纹判定：云端 hash 与本地基线不同 = 云端内容变了（别的设备推的），
@@ -267,20 +272,23 @@ async function pullCheck() {
         if (m.hash) s.baseHash = m.hash;
         await saveSyncMeta();
         openBootGate();
+        syncUi("ok", "已同步", `云端无新改动 · 核对于 ${fmtTime(Date.now())}`);
         return;
       }
       if (!canAutoPullNow()) {
-        // 刚因拉取重载过又判定要拉取：暂停自动刷新，避免无限刷新/弹窗并保住更新安装
-        toast("同步状态反复变化，已暂停自动拉取 60 秒；可在云同步设置里手动点「立即下载」", "err");
+        // 刚因拉取重载过又判定要拉取：暂停自动刷新，避免无限刷新/弹窗并保住更新安装。
+        // 状态显示在顶部同步横幅（带「立即下载」按钮），不再用底部黑色 toast 盖住笔记正文。
+        syncUi("warn", "已暂停自动同步", "同步状态反复变化，已暂停自动拉取 60 秒；可点「立即下载」或打开云同步设置手动同步。", "pull", true);
         openBootGate();
         return;
       }
       pulling = true;
+      syncUi("syncing", "正在拉取…", "发现云端有其它设备的新内容，正在下载并合并（两边内容都会保留）");
       try {
         const r = await cloudPull(S.ws.dir, c, m.rev, m.assets || [], m.updatedAt || 0);
         await applyPull(r.rev, r.hash || m.hash, `已从云端拉取新版本（rev ${r.rev}，${r.assets} 个新附件），正在刷新…`);
       } catch (e) {
-        toast(`拉取失败：${e}`, "err");
+        syncUi("error", "拉取失败", `从云端下载失败：${e}。稍后会自动重试，也可点「打开云同步」查看。`, "open", true);
         openBootGate(); // 拉取失败也放行，避免永久卡住上传；上传仍有服务端乐观锁兜底
       } finally {
         pulling = false;
@@ -295,9 +303,15 @@ async function pullCheck() {
         await saveSyncMeta();
       }
       openBootGate();
+      syncUi("ok", "已同步", `云端无新改动 · 核对于 ${fmtTime(Date.now())}`);
     }
-  } catch {
+  } catch (e) {
     openBootGate(); // 网络异常不永久阻塞上传
+    // 离线/网络抖动只在顶部胶囊提示"暂时连不上"，不弹横幅打扰写作
+    if (!cfg()?.enabled) return;
+    if (syncUiState.kind !== "warn" && syncUiState.kind !== "error") {
+      syncUi("stale", "暂时连不上云端", `稍后会自动重试（${e?.message || e || "网络异常"}）`);
+    }
   }
 }
 
@@ -309,6 +323,94 @@ function setStatus(text, bad = false) {
     el.textContent = text;
     el.style.color = bad ? "var(--md-error, #b3261e)" : "var(--md-on-surface-variant)";
   }
+}
+
+/* ---------- 全局同步状态（借鉴 OneNote / Notion / 语雀：状态常驻顶部，不盖正文） ----------
+   kind: off 未开启 | syncing 同步中 | ok 已同步 | stale 暂时连不上（胶囊提示，不打扰）
+         warn 需要注意（顶部横幅 + 操作按钮）| error 失败（顶部横幅，高对比） */
+const syncUiState = { kind: "off", label: "未开启同步", detail: "", action: "" };
+let syncUiBound = false;
+let syncBannerDismissedKey = "";
+const syncUiKey = () => `${syncUiState.kind}|${syncUiState.label}|${syncUiState.detail}`;
+
+function runSyncUiAction(action) {
+  if (action === "pull") {
+    openSyncModal();
+    // 弹层打开后直接触发「立即下载」按钮，少点一次
+    setTimeout(() => { try { document.querySelector('#modal-overlay [data-k="pull"]')?.click(); } catch {} }, 120);
+  } else {
+    openSyncModal();
+  }
+}
+
+function renderSyncUi() {
+  const st = syncUiState;
+  const tip = st.detail ? ` · ${st.detail}` : "";
+  const chip = document.querySelector("#btn-sync-state");
+  if (chip) {
+    chip.dataset.state = st.kind;
+    chip.title = `云同步：${st.label}${tip}（点击查看）`;
+    chip.setAttribute("aria-label", `云同步状态：${st.label}`);
+    const lb = chip.querySelector(".tb-sync-label");
+    if (lb) lb.textContent = st.label;
+  }
+  const mBtn = document.querySelector("#m-sync");
+  if (mBtn) {
+    mBtn.dataset.state = st.kind;
+    mBtn.title = `云同步：${st.label}${tip}`;
+  }
+  const dot = document.querySelector("#m-sync-dot");
+  if (dot) {
+    dot.hidden = st.kind === "off" || st.kind === "ok";
+    dot.dataset.kind = st.kind;
+  }
+  const banner = document.querySelector("#sync-banner");
+  if (banner) {
+    const need = st.kind === "warn" || st.kind === "error";
+    const hidden = !need || syncBannerDismissedKey === syncUiKey();
+    banner.hidden = hidden;
+    if (need) {
+      banner.dataset.kind = st.kind;
+      const title = banner.querySelector("#sync-banner-title");
+      const detail = banner.querySelector("#sync-banner-detail");
+      if (title) title.textContent = st.label;
+      if (detail) detail.textContent = st.detail;
+      const act = banner.querySelector("#sync-banner-action");
+      if (act) {
+        act.hidden = !st.action;
+        act.textContent = st.action === "pull" ? "立即下载" : "打开云同步";
+      }
+    }
+  }
+}
+
+function bindSyncUi() {
+  if (syncUiBound) return;
+  syncUiBound = true;
+  document.querySelector("#btn-sync-state")?.addEventListener("click", () => {
+    if (syncUiState.kind === "warn" || syncUiState.kind === "error") runSyncUiAction(syncUiState.action);
+    else openSyncModal();
+  });
+  document.querySelector("#sync-banner-action")?.addEventListener("click", () => runSyncUiAction(syncUiState.action));
+  document.querySelector("#sync-banner-close")?.addEventListener("click", () => {
+    syncBannerDismissedKey = syncUiKey();
+    renderSyncUi();
+  });
+}
+
+/** 更新全局同步状态（顶部胶囊 + 必要时的顶部横幅）；同时把长文案写进设置弹层底部状态行 */
+export function syncUi(kind, label, detail = "", action = "", modalBad = false) {
+  bindSyncUi();
+  const changed = kind !== syncUiState.kind || label !== syncUiState.label || detail !== syncUiState.detail || action !== syncUiState.action;
+  syncUiState.kind = kind;
+  syncUiState.label = label;
+  syncUiState.detail = detail;
+  syncUiState.action = action || "";
+  // 恢复正常后清掉旧横幅的"已关闭"记忆，下次再出问题会重新显示
+  if (kind !== "warn" && kind !== "error") syncBannerDismissedKey = "";
+  if (changed || syncUiBound) renderSyncUi();
+  if (detail || label) setStatus(detail ? `${label}：${detail}` : label, !!modalBad);
+  return changed;
 }
 
 export function openSyncModal() {
@@ -640,16 +742,19 @@ export function openSyncModal() {
           return;
         }
         setStatus("正在检查云端…");
+        syncUi("syncing", "正在拉取…", "正在检查云端并下载合并");
         try {
           const m = await cloudCheck(apiCfg() || {});
           if (!m) {
             setStatus("云端还没有数据，先在别的设备上传");
+            syncUi("ok", "已同步", "云端还没有数据；在别的设备上传后这里会自动同步");
             return;
           }
           const r = await cloudPull(S.ws.dir, apiCfg(), m.rev, m.assets || [], m.updatedAt || 0);
           await applyPull(r.rev, r.hash, `已拉取 rev ${r.rev}（${r.assets} 个新附件），正在刷新…`);
         } catch (e) {
           setStatus(String(e), true);
+          syncUi("error", "拉取失败", `从云端下载失败：${e}`, "open", true);
         }
       };
       function saveForm(s2) {
@@ -676,7 +781,10 @@ export function openSyncModal() {
 }
 
 export function initSync() {
-  cfg(); // 初始化默认值
+  bindSyncUi();
+  const s0 = cfg(); // 初始化默认值
+  if (s0.enabled && apiCfg()) syncUi("syncing", "核对中…", "启动后正在核对云端内容");
+  else syncUi("off", "未开启同步", "点击配置云同步（换手机也能看到笔记）");
   on("saved", () => pushSoon());
   setInterval(pullCheck, 60000);
   // 拉取合并后 reload 回来：把合并结果（例如本机修好的格式）推回云端一次。
