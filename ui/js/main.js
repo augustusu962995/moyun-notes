@@ -20,6 +20,7 @@ import { initSync, openSyncModal, pushNow } from "./sync.js";
 import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
 import { openSettings } from "./settings.js";
 import { openAiMedia, openSystemOcr } from "./ai-media.js";
+import { openRecordModal, initMeeting } from "./meeting.js";
 import { openWebClip, parseInkClipHtml, clipHtmlToPage } from "./clipper.js";
 import { oneDocToImport } from "./onenote.js";
 import { vaultMdToBlocks, vaultPageTitle, collectPageAssets, rewriteVaultAssetLinks } from "./importers.js";
@@ -47,6 +48,7 @@ import {
   ui.bindPageList();
   ui.bindPanel();
   B.bindCanvas();
+  initMeeting();
   bindToolbar();
   bindMenuBar();
   B.initPinchZoom();        // 触摸屏双指缩放
@@ -312,6 +314,7 @@ function bindToolbar() {
           { label: "最近删除", icon: "trash", run: openTrash },
           "-",
           { label: "系统 OCR（图片转文字）", icon: "image", run: openSystemOcr },
+          { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
           { label: "AI 识别（语音 / 截图）", icon: "sticky", run: () => openAiMedia("vision") },
           { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
         ]);
@@ -368,6 +371,7 @@ function bindMenuBar() {
         { label: "导入本地表格…", icon: "import", run: insertTableFlow },
         { label: "图片", icon: "image", run: insertImageFlow },
         { label: "附件", icon: "file", run: insertFileFlow },
+        { label: "录音 · AI 纪要（记录面聊 / 会议）", icon: "mic", run: openRecordModal },
         { label: "图文块（文字 + 附件）", icon: "sticky", run: () => B.addBlock("combo", {}, { html: "", items: [], focus: true }) },
         { label: "手写", icon: "pen", run: () => addInkBlock() },
         { label: "代码块", icon: "code", run: () => B.addBlock("code", {}, { code: "", lang: "代码" }) },
@@ -636,7 +640,8 @@ async function insertImageFlow() {
   if (!path) return;
   try {
     const meta = await api.importAsset(path);
-    B.addBlock("image", {}, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
+    const nb = B.addBlock("image", {}, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
+    if (nb) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" });
   } catch (e) { toast(String(e), "err"); }
 }
 
@@ -648,17 +653,19 @@ async function insertFileFlow() {
     const ext = (meta.name.split(".").pop() || "").toLowerCase();
     if (ext === "docx") {
       const doc = await api.readDocx(await api.assetPath(meta.asset));
-      B.addBlock("doc", {}, {
+      const nb = B.addBlock("doc", {}, {
         asset: meta.asset, name: meta.name, size: meta.size,
         html: doc.html, plain: doc.plain, w: 700, h: 460,
         source: { path, asset: meta.asset, ext },
       });
+      if (nb) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" });
       return;
     }
     if (ext === "doc") {
       toast("老版 .doc 无法预览，建议在 Word 里另存为 .docx", "err");
     }
-    B.addBlock("file", {}, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
+    const nb = B.addBlock("file", {}, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
+    if (nb) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" });
   } catch (e) { toast(String(e), "err"); }
 }
 
@@ -1637,6 +1644,7 @@ function bindDrop() {
     if (!files.length) return;
     const combo = comboElFromPoint(e.clientX, e.clientY);
     if (combo) { await B.addComboItems(combo.dataset.id, files, false); return; }
+    const noteBelow = files.length === 1; // 只拖入一个图片 / 附件时：下方自动留出可写说明的文字块
     let cur = dropPos(e);
     for (const file of files) {
       const at = { ...cur };
@@ -1655,7 +1663,7 @@ function bindDrop() {
         } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
           const meta = await api.importAssetFile(file);
           const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
-          if (nb) cur = advanceDropPos(at, nb);
+          if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
         } else if (ext === "one") {
           importOneBuffer(file.name, () => api.importOneBytes(file.name, file));
         } else if (ext === "docx") {
@@ -1672,7 +1680,7 @@ function bindDrop() {
         } else {
           const meta = await api.importAssetFile(file);
           const nb = B.addBlock("file", at, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
-          if (nb) cur = advanceDropPos(at, nb);
+          if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
         }
       } catch (err) {
         importError(String(err), file.name);
@@ -1702,7 +1710,7 @@ function bindDrop() {
       const combo = p2 ? comboElFromPoint(p2.clientX, p2.clientY) : null;
       lastDragPoint = null;
       if (combo) { await B.addComboItems(combo.dataset.id, paths, true); return; }
-      await insertDroppedPaths(paths, pos);
+      await insertDroppedPaths(paths, pos, paths.length === 1);
     }).catch(() => {});
   }
 }
@@ -1710,7 +1718,7 @@ function bindDrop() {
 let lastDragPoint = null;
 
 /* 从本地路径插入拖进来的文件（Tauri drag-drop 事件给的是路径，不是 File 对象） */
-async function insertDroppedPaths(paths, pos) {
+async function insertDroppedPaths(paths, pos, noteBelow = false) {
   let cur = pos;
   for (const path of paths) {
     const at = { ...cur };
@@ -1730,7 +1738,7 @@ async function insertDroppedPaths(paths, pos) {
       } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
         const meta = await api.importAsset(path);
         const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
-        if (nb) cur = advanceDropPos(at, nb);
+        if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
       } else if (ext === "docx") {
         const meta = await api.importAsset(path);
         const doc = await api.readDocx(await api.assetPath(meta.asset));
@@ -1746,7 +1754,7 @@ async function insertDroppedPaths(paths, pos) {
       } else {
         const meta = await api.importAsset(path);
         const nb = B.addBlock("file", at, { asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size) });
-        if (nb) cur = advanceDropPos(at, nb);
+        if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
       }
     } catch (err) {
       importError(String(err), name);
@@ -1771,7 +1779,7 @@ function advanceDropPos(at, block) {
 
 /** 剪贴板里的文件：表格/图片/Word 走对应预览，其余一律作为附件卡片插入。
  *  以前这里只认图片，PDF/TXT/压缩包等粘贴后会被静默丢掉。 */
-async function insertPastedFiles(files, startPos) {
+async function insertPastedFiles(files, startPos, noteBelow = false) {
   let cur = startPos || B.nextSpot();
   for (const file of files) {
     const at = { ...cur };
@@ -1791,7 +1799,7 @@ async function insertPastedFiles(files, startPos) {
       } else if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext)) {
         const meta = await api.importAssetFile(file);
         const nb = B.addBlock("image", at, { ...(meta.asset ? { asset: meta.asset } : { dataUrl: meta.data_url }), caption: "", w: 440 });
-        if (nb) cur = advanceDropPos(at, nb);
+        if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
       } else {
         if (ext === "one") {
           await importOneBuffer(name, () => api.importOneBytes(name, file));
@@ -1814,7 +1822,7 @@ async function insertPastedFiles(files, startPos) {
         const nb = B.addBlock("file", at, {
           asset: meta.asset, name: meta.name, size: meta.size, displaySize: fmtSize(meta.size),
         });
-        if (nb) cur = advanceDropPos(at, nb);
+        if (nb) { cur = advanceDropPos(at, nb); if (noteBelow) B.addTextBelow(nb.id, { placeholder: "在下方写点说明…" }); }
         toast(`已插入附件「${meta.name}」`, "ok");
       }
     } catch (err) {
@@ -1835,7 +1843,7 @@ function bindPaste() {
         return;
       }
       e.preventDefault();
-      await insertPastedFiles(files);
+      await insertPastedFiles(files, undefined, files.length === 1);
       return;
     }
     // 浏览器扩展「墨云笔记网页剪藏」：复制的内容开头带 <!--INKNOTE-CLIP:1:…-->，编辑态也接管，直接生成新页面

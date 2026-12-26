@@ -176,6 +176,24 @@ export async function aiTranscribe(cfg, dataUrl, filename, language = "zh") {
   return invoke("ai_transcribe", { cfg, dataUrl, filename, language });
 }
 
+/** 直接对本地录音文件做语音转写（Android 原生录音文件在应用私有目录，免去大 base64 传 IPC） */
+export async function aiTranscribeFile(cfg, path, filename, language = "zh") {
+  return invoke("ai_transcribe_file", { cfg, path, filename, language });
+}
+
+/* ---------- 手机端原生录音（Android RecorderPlugin） ---------- */
+export async function recStart() { return invoke("rec_start"); }
+export async function recPause() { return invoke("rec_pause"); }
+export async function recResume() { return invoke("rec_resume"); }
+export async function recStop() { return invoke("rec_stop"); }
+export async function recCancel() { return invoke("rec_cancel"); }
+export async function recAmp() { return invoke("rec_amp"); }
+
+/** 把录好的音频入库为资产（不回传大 base64） */
+export async function storeRecordingAsset(path, name) {
+  return invoke("store_recording_asset", { path, name });
+}
+
 export async function checkUpdate(source) {
   return invoke("check_update", { source });
 }

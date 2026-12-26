@@ -104,6 +104,8 @@ def main():
             "--disable-gpu",
             "--no-sandbox",
             "--window-size=1400,900",
+            "--use-fake-device-for-media-stream",
+            "--use-fake-ui-for-media-stream",
             f"--remote-debugging-port={dbg}",
             f"--user-data-dir={profile}",
             f"http://127.0.0.1:{port}/index.html",
@@ -1443,6 +1445,76 @@ def main():
             v68.get("legacyBlocks") is True and v68.get("hashedAllows") is False and v68.get("smallOk") is False
             and v68.get("zeroLocal") is False and v68.get("pagesDropped") is True and v68.get("pagesOk") is False
             and v68.get("pagesNoBase") is False and v68.get("countPages") == 3, v68))
+
+        # 37. v1.3.69 date normalization + 录音·AI 纪要（fake mic recording -> saved page with audio） + 图片下方自动文字块
+        v69 = json.loads(c.ev("""(async function(){
+          const U = await import('./js/util.js');
+          const M = await import('./js/meeting.js');
+          const o = {};
+          o.d1 = U.normDateText('3/24/25');
+          o.d2 = U.normDateText('10/28/2025');
+          o.d3 = U.normDateText('11/5/2026 9:30 AM');
+          o.keep = U.normDateText('3/4') + '|' + U.normDateText('2025-03-24') + '|' + U.normDateText('1/2/3/4') + '|' + U.normDateText('=SUM(A1:A2)');
+          o.html = M.summaryToHtml('**摘要**\\n- 第一点\\n<script>x</script>');
+          o.safe = !/<script/i.test(o.html) && o.html.includes('<b>摘要</b>') && o.html.includes('- 第一点');
+          const ps = M.parseSummary('标题：周会纪要\\n\\n【摘要】讨论了排期');
+          o.parsed = ps.title + '|' + ps.body;
+          const store = await import('./js/store.js');
+          const before = Object.keys(store.S.db.pages).length;
+          document.querySelector('#m-record').click();
+          o.modalOpen = !document.querySelector('#modal-overlay').hidden;
+          o.modalTitle = document.querySelector('#modal-title').textContent;
+          o.idle = !document.querySelector('[data-rec-sec="idle"]').hidden;
+          o.startBtn = !!document.querySelector('#rec-start');
+          document.querySelector('#rec-start').click();
+          for (let i = 0; i < 60; i++) { if (!document.querySelector('[data-rec-sec="live"]').hidden) break; await new Promise(r => setTimeout(r, 150)); }
+          await new Promise(r => setTimeout(r, 1300));
+          o.toasts = document.querySelector('#toasts').textContent.slice(0, 80);
+          o.live = !document.querySelector('[data-rec-sec="live"]').hidden;
+          o.timer = document.querySelector('#rec-timer').textContent;
+          o.bars = document.querySelectorAll('#rec-wave i').length;
+          document.querySelector('#rec-pause').click();
+          await new Promise(r => setTimeout(r, 350));
+          o.pauseLabel = document.querySelector('#rec-live-label').textContent;
+          o.pauseBtn = document.querySelector('#rec-pause').textContent;
+          document.querySelector('#rec-pause').click();
+          await new Promise(r => setTimeout(r, 300));
+          o.resumeBtn = document.querySelector('#rec-pause').textContent;
+          document.querySelector('#rec-stop').click();
+          for (let i = 0; i < 100; i++) { if (!document.querySelector('[data-rec-sec="done"]').hidden) break; await new Promise(r => setTimeout(r, 150)); }
+          o.done = !document.querySelector('[data-rec-sec="done"]').hidden;
+          o.audioInfo = document.querySelector('#rec-audio-info').textContent;
+          o.saveNewShown = !document.querySelector('#rec-save-new').hidden;
+          o.errText = document.querySelector('#rec-err').textContent.slice(0, 30);
+          document.querySelector('#rec-save-new').click();
+          await new Promise(r => setTimeout(r, 600));
+          const after = Object.keys(store.S.db.pages).length;
+          o.pagesDelta = after - before;
+          const pg = store.currentPage();
+          o.pageTitle = pg && pg.title;
+          o.pageTypes = (pg && pg.blocks || []).map(b => b.type);
+          o.audioBlock = ((pg && pg.blocks || []).find(b => b.type === 'file') || {}).name || '';
+          o.closed = document.querySelector('#modal-overlay').hidden;
+          const B = await import('./js/blocks.js');
+          const img = B.addBlock('image', {}, { dataUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', caption: '', w: 180 });
+          const tb = B.addTextBelow(img.id, { placeholder: '在下方写点说明…' });
+          o.belowText = !!tb && tb.type === 'text';
+          o.belowY = !!tb && (tb.y > (img.y || 0));
+          o.belowPh = (document.querySelector('.block[data-id="' + tb.id + '"] .b-text') || {}).getAttribute && document.querySelector('.block[data-id="' + tb.id + '"] .b-text').getAttribute('data-ph');
+          o.belowFocus = !!document.activeElement && document.activeElement.closest('.block') && document.activeElement.closest('.block').dataset.id === tb.id;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.69 date normalize + record modal (fake mic -> AI-free save new page with audio block) + caption text block below image",
+            v69.get("d1") == "2025-03-24" and v69.get("d2") == "2025-10-28" and v69.get("d3") == "2026-11-05 9:30 AM"
+            and v69.get("keep") == "3/4|2025-03-24|1/2/3/4|=SUM(A1:A2)" and v69.get("safe") is True
+            and v69.get("parsed") == "周会纪要|【摘要】讨论了排期"
+            and v69.get("modalOpen") is True and v69.get("idle") is True and v69.get("startBtn") is True
+            and v69.get("live") is True and v69.get("timer", "") >= "00:01" and v69.get("bars") == 9
+            and v69.get("pauseLabel") == "已暂停" and v69.get("pauseBtn") == "继续" and v69.get("resumeBtn") == "暂停"
+            and v69.get("done") is True and v69.get("saveNewShown") is True
+            and v69.get("pagesDelta") == 1 and "file" in (v69.get("pageTypes") or []) and v69.get("closed") is True
+            and v69.get("belowText") is True and v69.get("belowY") is True and v69.get("belowPh") == "在下方写点说明…"
+            and v69.get("belowFocus") is True, v69))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

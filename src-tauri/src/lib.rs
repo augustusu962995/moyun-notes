@@ -10,6 +10,7 @@
 pub mod cos;
 pub mod webdav;
 pub mod apk_install;
+pub mod recorder;
 mod clip;
 mod docx;
 mod migrate;
@@ -26,6 +27,7 @@ use base64::Engine;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
+use recorder::RecorderExt;
 
 #[derive(Serialize)]
 pub struct WorkspaceInfo {
@@ -636,6 +638,65 @@ fn set_autostart(enabled: bool) -> Result<system_ext::AutostartState, String> {
     system_ext::set_autostart(enabled)
 }
 
+/* ---------- 手机端原生录音（Android RecorderPlugin） ---------- */
+
+#[tauri::command]
+fn rec_start(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().start()
+}
+#[tauri::command]
+fn rec_pause(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().pause()
+}
+#[tauri::command]
+fn rec_resume(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().resume()
+}
+#[tauri::command]
+fn rec_stop(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().stop()
+}
+#[tauri::command]
+fn rec_cancel(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().cancel()
+}
+#[tauri::command]
+fn rec_amp(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().amplitude()
+}
+
+/// 把录好的音频入库为内容寻址资产（不把大 base64 回传前端；导入后清理临时录音文件）
+#[tauri::command]
+fn store_recording_asset(app: AppHandle, path: String, name: Option<String>) -> Result<AssetMeta, String> {
+    let dir = data_dir(&app)?;
+    store::ensure_layout(&dir)?;
+    let src = Path::new(&path);
+    let bytes = std::fs::read(src).map_err(|e| format!("读取录音失败: {e}"))?;
+    if bytes.is_empty() {
+        return Err("录音文件为空".into());
+    }
+    let disp = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| src.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "录音.m4a".into()));
+    let ext = Path::new(&disp)
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .or_else(|| src.extension().map(|s| s.to_string_lossy().to_lowercase()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "m4a".into());
+    let asset = store::put_asset(&dir, &bytes, &ext)?;
+    let mime = mime_of(&ext);
+    let size = bytes.len() as u64;
+    // 保留原录音文件：转写失败后「重试转写」还要按原路径再读一次（缓存目录由系统自动清理）
+    Ok(AssetMeta { asset, name: disp, size, mime, data_url: String::new() })
+}
+
+/// 直接读本地录音文件做语音转写（不经 IPC 传大 base64）
+#[tauri::command]
+fn ai_transcribe_file(cfg: system_ext::AiConfig, path: String, filename: String, language: String) -> Result<String, String> {
+    system_ext::ai_transcribe_file(cfg, path, filename, language)
+}
+
 #[tauri::command]
 fn ai_test(cfg: system_ext::AiConfig) -> Result<String, String> {
     system_ext::ai_test(cfg)
@@ -877,6 +938,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(apk_install::init())
+        .plugin(recorder::init())
         .invoke_handler(tauri::generate_handler![
             ws_info,
             load_db,
@@ -909,6 +971,14 @@ pub fn run() {
             cos_check,
             cos_pull,
             install_apk,
+            rec_start,
+            rec_pause,
+            rec_resume,
+            rec_stop,
+            rec_cancel,
+            rec_amp,
+            store_recording_asset,
+            ai_transcribe_file,
             webdav_test,
             webdav_push,
             webdav_check,

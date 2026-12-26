@@ -1,7 +1,7 @@
 /* 表格块：Excel/CSV 内容的页面内预览、编辑、公式、图表 */
 
 import { S, currentPage, markDirty, pushUndo, saveNow } from "./store.js";
-import { $, $$, icon, esc, clamp, toast, showMenu, promptModal } from "./util.js";
+import { $, $$, icon, esc, clamp, toast, showMenu, promptModal, normDateText } from "./util.js";
 import * as api from "./api.js";
 import { addBlock, renderCanvas, assetUrl } from "./blocks.js";
 import { startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
@@ -210,7 +210,8 @@ export function cellDisplayOf(sheet, b, r, c) {
     }
     return String(v);
   }
-  return raw;
+  // 已导入的旧数据里日期可能是美式 3/24/25：显示时统一成 2025-03-24（新导入的由后端直接输出 ISO）
+  return normDateText(raw);
 }
 
 /* ---------------- 渲染 ---------------- */

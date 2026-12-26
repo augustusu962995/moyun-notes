@@ -2,7 +2,7 @@
    与 table.js 的区别：table.js 是本地 Excel 文件的只读预览，这里是可编辑的空表 */
 
 import { S, markDirty, pushUndo, pushUndoGrouped } from "./store.js";
-import { esc, icon, toast } from "./util.js";
+import { esc, icon, toast, normDateText } from "./util.js";
 
 const MAX_ROWS = 300;
 const MAX_COLS = 40;
@@ -100,7 +100,7 @@ export function renderGridBlock(b, host) {
       const cells = row
         .map((v, c) => {
           const cls = b.headerRow && r === 0 ? "hdr" : "";
-          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(v)}</td>`;
+          return `<td class="${cls}" contenteditable="true" data-r="${r}" data-c="${c}" spellcheck="false">${esc(normDateText(v))}</td>`;
         })
         .join("");
       const h = heights[r] || 0;

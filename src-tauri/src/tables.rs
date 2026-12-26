@@ -493,11 +493,135 @@ fn cell_text(cell: &umya_spreadsheet::Cell) -> String {
                 }
             }
         }
+        // 带年份的数字日期格式（m/d/yy、mm-dd-yyyy、yyyy/m/d、m/d/yyyy h:mm 等）统一成
+        // 中文习惯的 YYYY-MM-DD（有时间的保留 HH:mm）；纯月日 m/d 格式（考勤表表头）保持不动
+        if let Some(serial) = cell.value_number() {
+            if let Some(iso) = fmt_excel_iso_date(serial, &code) {
+                return iso;
+            }
+        }
     }
     let v = cell.formatted_value();
     if !v.is_empty() { return v; }
     // 格式化引擎对某些极特殊的格式码可能返回空，退回原始值，绝不丢数据
     cell.value().to_string()
+}
+
+/// 去掉数字格式码里的字面量与修饰：`"..."` 引号文本、`\x` 转义、`_x`/`*x` 占位、`[...]` 颜色/区域/条件段。
+/// 剩下的才是 y/m/d/h/s 这类真正占位符。
+fn strip_format_literals(code: &str) -> String {
+    let mut out = String::new();
+    let mut chars = code.chars().peekable();
+    let mut in_quote = false;
+    while let Some(c) = chars.next() {
+        if in_quote {
+            if c == '"' { in_quote = false; }
+            continue;
+        }
+        match c {
+            '"' => in_quote = true,
+            '\\' | '_' | '*' => { chars.next(); }
+            '[' => { for x in chars.by_ref() { if x == ']' { break; } } }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// 是否是「带年份的纯数字日期格式」：m/d/yy、mm-dd-yyyy、yyyy/m/d、m/d/yyyy h:mm 等。
+/// 中文年月日/星期格式交给原有逻辑；纯月日 m/d（没有年份）不改成完整日期，考勤表表头要用「1/1」。
+fn is_plain_date_code(code: &str) -> bool {
+    if code.contains('年') || code.contains('月') || code.contains('日') || code.contains("星期") || code.contains("上午") || code.contains("下午") {
+        return false;
+    }
+    let first = code.split(';').next().unwrap_or(code);
+    let core = strip_format_literals(first).to_lowercase();
+    if core.is_empty() || core.contains('[') || core.contains(']') {
+        return false;
+    }
+    let has_y = core.chars().any(|c| c == 'y');
+    let has_d = core.chars().any(|c| c == 'd');
+    let has_m = core.chars().any(|c| c == 'm');
+    if !(has_y && (has_d || has_m)) {
+        return false;
+    }
+    // 只允许日期时间占位符与分隔符，避免把 "#,##0 \"y\"" 这类型号当成日期
+    core.chars().all(|c| matches!(c, 'y' | 'm' | 'd' | 'h' | 's' | 'a' | 'p' | '/' | '-' | '.' | ':' | ' ' | ','))
+}
+
+/// Excel 1900 日期系统的序列号 → (年, 月, 日, 时, 分, 秒)。
+/// 序列 1 = 1900-01-01；序列 60 是 Excel 把 1900 当闰年造出来的假 2 月 29 日，直接放弃；
+/// 序列 ≥61 走「1899-12-30 + n 天」的标准换算，1..=59 因假闰日少一天走「1899-12-31 + n 天」。
+fn excel_serial_parts(serial: f64) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    if !serial.is_finite() || serial < 1.0 || serial >= 2958466.0 {
+        return None;
+    }
+    let days = serial.floor() as i64;
+    if days == 60 {
+        return None;
+    }
+    let mut unix_days = if days >= 61 { days - 25569 } else { days - 25568 };
+    let frac = serial - serial.floor();
+    let mut secs = (frac * 86400.0).round() as i64;
+    if secs >= 86400 {
+        secs -= 86400;
+        unix_days += 1;
+    }
+    let (y, m, d) = civil_from_days(unix_days);
+    let hh = (secs / 3600) as u32;
+    let mm = ((secs % 3600) / 60) as u32;
+    let ss = (secs % 60) as u32;
+    Some((y, m, d, hh, mm, ss))
+}
+
+/// 1970-01-01 起的天数 → 公历年月日（Howard Hinnant 的 civil_from_days 算法）
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as i64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m, d)
+}
+
+/// 把日期格式的单元格序列号格式化为统一的中文习惯显示：YYYY-MM-DD（含时间格式再加 HH:mm[:ss]）。
+/// 不是带年份的数字日期格式时返回 None，由 umya 数字格式引擎或星期逻辑处理。
+fn fmt_excel_iso_date(serial: f64, code: &str) -> Option<String> {
+    if !is_plain_date_code(code) {
+        return None;
+    }
+    let (y, m, d, hh, mm, ss) = excel_serial_parts(serial)?;
+    let first = code.split(';').next().unwrap_or(code);
+    let core = strip_format_literals(first).to_lowercase();
+    let has_time = core.contains('h') || core.contains('s');
+    if !has_time {
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    let with_ss = core.contains('s');
+    if core.contains('a') || core.contains('p') {
+        let (h12, suffix) = if hh == 0 {
+            (12, "上午")
+        } else if hh < 12 {
+            (hh, "上午")
+        } else if hh == 12 {
+            (12, "下午")
+        } else {
+            (hh - 12, "下午")
+        };
+        if with_ss {
+            return Some(format!("{y:04}-{m:02}-{d:02} {suffix}{h12}:{mm:02}:{ss:02}"));
+        }
+        return Some(format!("{y:04}-{m:02}-{d:02} {suffix}{h12}:{mm:02}"));
+    }
+    if with_ss {
+        return Some(format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}"));
+    }
+    Some(format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}"))
 }
 
 struct WeekdayCn { full: &'static str, short: &'static str }
@@ -873,6 +997,28 @@ mod tests {
         // 2026-12-01（周二，序列 46357）与 12-06（周日，序列 46362）
         assert_eq!(excel_weekday_cn(46357.0).unwrap().short, "周二");
         assert_eq!(excel_weekday_cn(46362.0).unwrap().short, "周日");
+    }
+
+    #[test]
+    fn excel_dates_render_iso_and_month_day_stays() {
+        // 2025-03-24 = 45740；2025-10-28 = 45958；2026-11-05 = 46331；2026-12-03 = 46359
+        assert_eq!(fmt_excel_iso_date(45740.0, "m/d/yy").as_deref(), Some("2025-03-24"));
+        assert_eq!(fmt_excel_iso_date(45740.0, "[$-409]m/d/yy;@").as_deref(), Some("2025-03-24"));
+        assert_eq!(fmt_excel_iso_date(45958.0, "m/d/yyyy").as_deref(), Some("2025-10-28"));
+        assert_eq!(fmt_excel_iso_date(46331.0, "[$-409]m/d/yyyy").as_deref(), Some("2026-11-05"));
+        assert_eq!(fmt_excel_iso_date(46359.0, "yyyy/m/d").as_deref(), Some("2026-12-03"));
+        assert_eq!(fmt_excel_iso_date(45740.0, "yyyy-mm-dd").as_deref(), Some("2025-03-24"));
+        // 带时间的保留时分（12 小时制转成上午/下午）
+        assert_eq!(fmt_excel_iso_date(45740.5, "m/d/yy h:mm").as_deref(), Some("2025-03-24 12:00"));
+        assert_eq!(fmt_excel_iso_date(45740.75, "m/d/yy h:mm AM/PM").as_deref(), Some("2025-03-24 下午6:00"));
+        // 纯月日（考勤表表头 m/d）不改成完整日期
+        assert_eq!(fmt_excel_iso_date(45740.0, "m/d;@"), None);
+        assert_eq!(fmt_excel_iso_date(45740.0, r#"m"月"d"日""#), None);
+        assert_eq!(fmt_excel_iso_date(45740.0, r#"yyyy"年"m"月"d"日""#), None);
+        // 1900 闰年假日期（序列 60）与普通数字格式不处理
+        assert_eq!(excel_serial_parts(60.0), None);
+        assert_eq!(fmt_excel_iso_date(1234.0, "0.00"), None);
+        assert_eq!(fmt_excel_iso_date(1.0, "m/d/yy").as_deref(), Some("1900-01-01"));
     }
 
     #[test]

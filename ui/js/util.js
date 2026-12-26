@@ -234,3 +234,18 @@ export function suggestTitle(texts) {
   cut = cut.slice(0, 24).replace(/[，、：:；\s]+$/, "");
   return cut ? cut + "…" : "";
 }
+
+/** 旧版表格数据里美式日期文本（M/D/YY 或 M/D/YYYY）→ 中文习惯的 YYYY-MM-DD。
+ *  只认完整的「月/日/年」三段（可带时间），避免把分数、比例误改；其它文本原样返回。 */
+export function normDateText(v) {
+  const s = String(v ?? "");
+  const m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp][Mm])?)?\s*$/.exec(s);
+  if (!m) return s;
+  let y = Number(m[3]);
+  if (m[3].length === 2) y += y >= 70 ? 1900 : 2000;
+  const mo = Number(m[1]), d = Number(m[2]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return s;
+  const ymd = `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const time = m[4] ? m[4].trim().replace(/\s*([AaPp])[Mm]\s*$/, (_, ap) => ` ${ap.toUpperCase()}M`) : "";
+  return time ? `${ymd} ${time}` : ymd;
+}

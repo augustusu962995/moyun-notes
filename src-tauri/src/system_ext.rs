@@ -2,8 +2,10 @@
 //!  * Windows 开机自启：写 HKCU\...\Run 注册表，用 reg.exe（系统自带），不依赖新依赖
 //!  * AI 聊天：调用 OpenAI 兼容 /chat/completions（ ureq 已在依赖里 ）
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
 pub struct AutostartState {
@@ -261,17 +263,6 @@ pub fn ai_vision(cfg: AiConfig, system: String, prompt: String, images: Vec<Stri
 /// 语音/音频转文字：data_url 为 audio/* 的 data URL（录音或上传的音频文件）。
 /// 走 OpenAI 兼容的 /audio/transcriptions（multipart/form-data，模型默认 whisper-1）。
 pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language: String) -> Result<String, String> {
-    use base64::Engine;
-    let base = if cfg.audio_base_url.trim().is_empty() {
-        cfg.base_url.trim().trim_end_matches('/').to_string()
-    } else {
-        cfg.audio_base_url.trim().trim_end_matches('/').to_string()
-    };
-    if base.is_empty() {
-        return Err("还没有配置 AI 接口地址".into());
-    }
-    let url = endpoint(&base, "/audio/transcriptions");
-    let audio_key = if cfg.audio_api_key.trim().is_empty() { cfg.api_key.trim() } else { cfg.audio_api_key.trim() };
     let (mime, b64) = match data_url.split_once(',') {
         Some((head, payload)) if head.starts_with("data:") => {
             let mime = head.trim_start_matches("data:").split(';').next().unwrap_or("audio/webm").to_string();
@@ -282,13 +273,97 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("音频数据解码失败: {e}"))?;
+    let mime = if mime.is_empty() { "audio/webm".to_string() } else { mime };
+    transcribe_bytes(&cfg, bytes, &mime, &filename, &language)
+}
+
+/// 直接读本地录音文件做转写（手机端原生录音走这里，避免大文件 base64 往返 IPC）。
+pub fn ai_transcribe_file(cfg: AiConfig, path: String, filename: String, language: String) -> Result<String, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取录音文件失败: {e}"))?;
+    let ext = Path::new(&filename)
+        .extension()
+        .or_else(|| Path::new(&path).extension())
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "m4a" | "mp4" => "audio/mp4",
+        "wav" => "audio/wav",
+        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
+        "ogg" | "opus" => "audio/ogg",
+        "webm" => "audio/webm",
+        "aac" => "audio/aac",
+        "amr" => "audio/amr",
+        "flac" => "audio/flac",
+        _ => "application/octet-stream",
+    };
+    let fname = if filename.trim().is_empty() { format!("audio.{ext}") } else { filename };
+    transcribe_bytes(&cfg, bytes, mime, &fname, &language)
+}
+
+/// 发言人标签：OpenAI 的 diarize 模型返回 "A" / "B" / "1" 这类短标识
+fn speaker_label(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return "说话人".to_string();
+    }
+    let short_ascii = s.chars().count() <= 3 && s.chars().all(|c| c.is_ascii_alphanumeric());
+    if short_ascii { format!("说话人{}", s.to_uppercase()) } else { s.to_string() }
+}
+
+/// 把 diarized_json 的 segments 合并成「说话人A：…… / 说话人B：……」逐段文字稿。
+/// 同一位发言人连续的多段合并到一行；没有 segments 时返回 None 由调用方退回 text 字段。
+pub fn format_diarized(v: &serde_json::Value) -> Option<String> {
+    let segs = v.get("segments")?.as_array()?;
+    let mut out = String::new();
+    let mut last = String::new();
+    let mut count = 0usize;
+    for seg in segs {
+        let txt = seg.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if txt.is_empty() {
+            continue;
+        }
+        let spk = seg.get("speaker").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        if count == 0 || spk != last {
+            if count > 0 {
+                out.push('\n');
+            }
+            out.push_str(&format!("{}：{}", speaker_label(&spk), txt));
+            last = spk.clone();
+        } else {
+            let tail_ws = out.chars().last().map(|c| c.is_whitespace()).unwrap_or(true);
+            if !tail_ws {
+                out.push(' ');
+            }
+            out.push_str(txt);
+        }
+        count += 1;
+    }
+    if count == 0 { None } else { Some(out) }
+}
+
+fn transcribe_bytes(cfg: &AiConfig, bytes: Vec<u8>, mime: &str, filename: &str, language: &str) -> Result<String, String> {
+    let base = if cfg.audio_base_url.trim().is_empty() {
+        cfg.base_url.trim().trim_end_matches('/').to_string()
+    } else {
+        cfg.audio_base_url.trim().trim_end_matches('/').to_string()
+    };
+    if base.is_empty() {
+        return Err("还没有配置 AI 接口地址".into());
+    }
+    let url = endpoint(&base, "/audio/transcriptions");
+    let audio_key = if cfg.audio_api_key.trim().is_empty() { cfg.api_key.trim() } else { cfg.audio_api_key.trim() };
     if bytes.is_empty() {
         return Err("音频内容为空".into());
     }
-    let mime = if mime.is_empty() { "audio/webm".to_string() } else { mime };
+    if bytes.len() > 24 * 1024 * 1024 {
+        return Err("录音超过约 24MB（约 45 分钟），请分段录制后再分别总结".into());
+    }
+    let mime = if mime.is_empty() { "audio/webm" } else { mime };
     let model = if cfg.audio_model.trim().is_empty() { "whisper-1" } else { cfg.audio_model.trim() };
     let safe_name: String = filename.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-').collect();
     let fname = if safe_name.is_empty() { "audio.webm".to_string() } else { safe_name };
+    // 支持说话人分离的模型（如 gpt-4o-transcribe-diarize）：按段返回带 speaker 的逐字稿
+    let diarize = model.to_lowercase().contains("diarize");
 
     let boundary = "----InkNoteAudioBoundary7MA4YWxkTrZu0gW";
     let mut body: Vec<u8> = Vec::new();
@@ -299,6 +374,10 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
     if !language.trim().is_empty() {
         field("language", language.trim());
     }
+    if diarize {
+        field("response_format", "diarized_json");
+        field("chunking_strategy", "auto");
+    }
     body.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
     );
@@ -307,7 +386,7 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(10))
-        .timeout_read(std::time::Duration::from_secs(240))
+        .timeout_read(std::time::Duration::from_secs(300))
         .build();
     let mut req = agent
         .post(&url)
@@ -322,7 +401,7 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
             let _ = std::io::Read::take(&mut r.into_reader(), 4096).read_to_end(&mut buf);
             let txt = String::from_utf8_lossy(&buf).to_string();
             let extra = if code == 404 || code == 400 {
-                "。若该服务商不提供 /audio/transcriptions 语音转写，请在「高级」里填独立语音接口地址/Key（如 OpenAI whisper-1、Groq whisper）"
+                "。若该服务商不提供 /audio/transcriptions 语音转写，请在「编辑」里填独立语音接口地址/Key（如 OpenAI whisper-1、Groq whisper）"
             } else { "" };
             format!("{}{}", friendly_ai_error(code, &txt), extra)
         }
@@ -330,19 +409,24 @@ pub fn ai_transcribe(cfg: AiConfig, data_url: String, filename: String, language
     })?;
     let mut out = Vec::new();
     resp.into_reader()
-        .take(2 * 1024 * 1024)
+        .take(4 * 1024 * 1024)
         .read_to_end(&mut out)
         .map_err(|e| format!("读取语音识别结果失败: {e}"))?;
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out) {
-        if let Some(t) = v.get("text").and_then(|x| x.as_str()) {
-            return Ok(t.trim().to_string());
-        }
         if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|x| x.as_str()) {
             return Err(format!("语音识别失败: {err}"));
         }
+        if diarize {
+            if let Some(t) = format_diarized(&v) {
+                return Ok(t.chars().take(60000).collect());
+            }
+        }
+        if let Some(t) = v.get("text").and_then(|x| x.as_str()) {
+            return Ok(t.trim().to_string());
+        }
     }
     let plain = String::from_utf8_lossy(&out).trim().to_string();
-    if plain.is_empty() { Err("语音识别没有返回内容".into()) } else { Ok(plain.chars().take(20000).collect()) }
+    if plain.is_empty() { Err("语音识别没有返回内容".into()) } else { Ok(plain.chars().take(60000).collect()) }
 }
 
 /// 测试 AI 配置是否可用
@@ -662,4 +746,68 @@ mod ai_tests {
         println!("LIVE [deepseek] ai_list_models error: {err2}");
         assert!(err2.contains("HTTP 401") && err2.contains("API Key 无效"), "unexpected deepseek error: {err2}");
     }
+    #[test]
+    fn diarized_segments_format_speaker_turns() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"text":"大家好 我们开始 好的","segments":[
+                {"speaker":"A","text":"大家好","start":0,"end":1.2},
+                {"speaker":"A","text":"我们开始","start":1.2,"end":2.4},
+                {"speaker":"B","text":"好的","start":2.5,"end":3.0}]}"#,
+        )
+        .unwrap();
+        let out = format_diarized(&v).unwrap();
+        assert_eq!(out, "说话人A：大家好 我们开始\n说话人B：好的");
+        assert!(format_diarized(&serde_json::json!({"text":"only"})).is_none());
+    }
+
+    #[test]
+    fn transcribe_file_uses_audio_mime_and_diarize_fields() {
+        use std::io::Write;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut got = Vec::new();
+                let mut tmp = [0u8; 8192];
+                loop {
+                    match s.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            got.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&got[..pos]).to_lowercase();
+                                if head.contains("transfer-encoding: chunked") {
+                                    // ureq 对切片请求体会用 chunked 编码，读到终止块才算收完
+                                    if got.windows(7).any(|w| w == b"\r\n0\r\n\r\n") || got.ends_with(b"0\r\n\r\n") { break; }
+                                } else {
+                                    let cl = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                                    if got.len() >= pos + 4 + cl { break; }
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(got);
+                let body = r#"{"text":"hello","segments":[{"speaker":"A","text":"你好"},{"speaker":"B","text":"在的"}]}"#;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join("inknote-rec-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("rec-test.m4a");
+        std::fs::write(&f, b"FAKEAUDIO").unwrap();
+        let mut c = cfg(format!("http://{addr}"));
+        c.audio_model = "gpt-4o-transcribe-diarize".into();
+        let out = ai_transcribe_file(c, f.to_string_lossy().to_string(), "rec-test.m4a".into(), "zh".into()).unwrap();
+        assert_eq!(out, "说话人A：你好\n说话人B：在的");
+        let raw = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("response_format") && text.contains("diarized_json"), "missing diarize fields");
+        assert!(text.contains("audio/mp4") && text.contains("rec-test.m4a"), "missing m4a mime/filename");
+        let _ = std::fs::remove_file(&f);
+    }
+
 }

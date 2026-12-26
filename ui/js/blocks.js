@@ -1052,6 +1052,7 @@ function fileBadge(name = "", type = "") {
   if (ext === "xlsx" || ext === "xls" || ext === "csv") return { letter: "X", color: "#217346", label: "Excel" };
   if (ext === "pptx" || ext === "ppt") return { letter: "P", color: "#c43e1c", label: "PPT" };
   if (ext === "pdf") return { letter: "P", color: "#d93025", label: "PDF" };
+  if (["mp3", "wav", "m4a", "aac", "ogg", "opus", "amr", "flac", "webm"].includes(ext)) return { letter: "♪", color: "#e0602b", label: "录音" };
   return { letter: "•", color: "#5f6b7a", label: "文件" };
 }
 
@@ -1076,8 +1077,45 @@ function bindMiniPreview(b, el) {
   });
 }
 
+const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "opus", "amr", "flac"];
+
+/** 录音 / 音频附件：弹窗里直接播放（录音纪要保存的音频卡片双击即可回听） */
+function isAudioBlock(b) {
+  const ext = String(b?.name || "").split(".").pop().toLowerCase();
+  return AUDIO_EXT.includes(ext);
+}
+
+function openAudioPreview(b) {
+  const name = b.name || "录音";
+  openModal({
+    title: name,
+    body: `<div class="audio-preview">
+        <audio id="file-audio" controls preload="metadata" style="width:100%"></audio>
+        <div class="audio-status" id="file-audio-status">正在载入录音…</div>
+      </div>`,
+    foot: `<button class="btn" data-k="close">关闭</button>`,
+    onMount: (bd, ft) => {
+      ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      const audio = bd.querySelector("#file-audio");
+      const st = bd.querySelector("#file-audio-status");
+      (async () => {
+        try {
+          const url = await blobUrlForAsset(b.asset);
+          if (!bd.isConnected) return;
+          if (!url) throw new Error("找不到录音文件");
+          audio.src = url;
+          st.textContent = b.size ? `录音大小 ${fmtBytes(b.size)}，点播放回听` : "点播放回听";
+        } catch (e) {
+          st.textContent = `无法载入录音：${String(e?.message || e)}`;
+        }
+      })();
+    },
+  });
+}
+
 /** 卡片双击：弹窗里只读预览文件内容（不占画布） */
 function openFilePreview(b) {
+  if (isAudioBlock(b)) { openAudioPreview(b); return; }
   const badge = fileBadge(b.name || "", b.type);
   const body = b.html
     ? `<div class="doc-body doc-preview-modal">${b.html}</div>`
@@ -2157,6 +2195,46 @@ export function addBlock(type, opts = {}, extra = {}) {
     }
   }
   return block;
+}
+
+/** 在指定块的正下方追加一个可编辑文字块并聚焦（图片 / 附件插入后的说明文字）。
+ *  流式视图：追加到页面末尾，自然排在图片 / 附件下方；
+ *  画布视图：按参考块底部定位，和它左对齐。没输入内容就失焦时，空块会自动收起。 */
+export function addTextBelow(anchorId, opts = {}) {
+  const b = findBlock(anchorId);
+  if (!b) return null;
+  let pos = {};
+  if (!isFlowLayout()) {
+    const el = document.querySelector(`.block[data-id="${anchorId}"]`);
+    const h = el?.offsetHeight || b.h || 120;
+    const gap = Number.isFinite(opts.gap) ? opts.gap : 8;
+    pos = { x: Math.max(0, Math.round(b.x || 0)), y: Math.max(0, Math.round((b.y || 0) + h + gap)) };
+  }
+  const tb = addBlock("text", pos, { html: "", focus: opts.focus !== false, fresh: true });
+  if (tb) {
+    const ed = document.querySelector(`.block[data-id="${tb.id}"] .b-text`);
+    if (ed) ed.setAttribute("data-ph", opts.placeholder || "在下方写点说明…");
+    try { document.querySelector(`.block[data-id="${tb.id}"]`)?.scrollIntoView({ block: "nearest" }); } catch {}
+    // 图片 / Word 预览的尺寸是异步加载完才确定的：刚插入时块高还很小，
+    // 等图片撑开后再把说明文字块挪到真正的下方，避免叠在图上。
+    if (!isFlowLayout() && ["image", "doc", "file"].includes(b.type)) {
+      const settle = () => {
+        const ab = findBlock(anchorId), t = findBlock(tb.id);
+        const ae = document.querySelector(`.block[data-id="${anchorId}"]`);
+        const te = document.querySelector(`.block[data-id="${tb.id}"]`);
+        if (!ab || !t || !ae || !te) return;
+        if (String(t.html || "").replace(/<[^>]+>/g, "").trim()) return; // 已经开始写说明就不再挪动
+        const want = Math.round((ab.y || 0) + (ae.offsetHeight || 0) + 8);
+        if (Math.abs((t.y || 0) - want) > 6) {
+          t.y = want;
+          te.style.top = `${want}px`;
+          try { growSheet(); } catch {}
+        }
+      };
+      [180, 480, 1000, 1800].forEach((ms) => setTimeout(settle, ms));
+    }
+  }
+  return tb;
 }
 
 /** 把一段文字作为新的文字块追加到指定页面末尾（不切换当前页面、不重绘当前画布，用于速记箱等后台收集） */

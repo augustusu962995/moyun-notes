@@ -13,6 +13,7 @@ import { openSyncModal } from "./sync.js";
 import { openUpdateSourceModal, checkForUpdate } from "./update.js";
 import { openNotebookVisibility, openLaunchModal, preferredSectionId } from "./ui.js";
 import { openSettings } from "./settings.js";
+import { openRecordModal } from "./meeting.js";
 
 export const isCompact = () => window.matchMedia("(max-width: 640px)").matches;
 
@@ -173,10 +174,12 @@ export function initShell() {
   });
 
   $("#m-search")?.addEventListener("click", () => $('[data-rail="search"]')?.click());
+  $("#m-record")?.addEventListener("click", () => openRecordModal());
 
   $("#m-more")?.addEventListener("click", (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.right - 200, r.bottom + 6, [
+      { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
       { label: "设置…", icon: "grid", run: openSettings },
       { label: "云同步（COS / 坚果云）", icon: "cloud", run: () => openSyncModal() },
       { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
@@ -215,6 +218,8 @@ export function initShell() {
 
   const insertItems = () => [
     { label: "新建页面", icon: "plus", run: () => newPage() },
+    "-",
+    { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
     "-",
     { label: quickTarget() === "inbox" ? "速记保存到：速记箱（点此改为当前页）" : "速记保存到：当前页（点此改为速记箱）", icon: "sticky", run: toggleQuickTarget },
     { label: "打开速记箱", icon: "notebook", run: openQuickInbox },
