@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.72",
-  notes: "v1.3.72 更新：\n- 导入的表格（Excel / CSV / OneNote）工具条新增「转为在线表格」：每个工作表变成可编辑在线表格，可直接改单元格、增删行列、调列宽行高，并可继续嵌套子表；公式结果已求值、自动去掉尾部空行空列、保留首行标题；空表或超出上限的工作表会跳过并提示；转换可 Ctrl+Z 撤销。\n- 修复启动页设置：设置 →「启动页与默认位置」新增「启动时打开」，可选上次停留页面、指定页面或指定分区的第一页；指定后每次启动直接进入该页，不再进入上次所在的其他笔记本。\n- 文档：新增 OneNote 功能对标与借鉴路线图（docs/onenote-parity.md）。",
+  version: "1.3.73",
+  notes: "v1.3.73 更新：\n- Word（.docx）预览新增「表格转在线」：文档预览工具栏与预览弹窗均可把文档里的表格转成可编辑的在线表格，插在文档下方；单元格内的嵌套表格会还原成「文字 + 子表同格」（最多 3 层）；原文档预览保留，可 Ctrl+Z 撤销，空表或超限表格会跳过并提示。\n- OneNote（.one）导入：含嵌套表格的表格直接导入为可编辑在线表格（文字 + 子表同格，最多 3 层，更深层摊成文字保留），普通表格仍为只读预览并可再一键转为在线表格。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.72/inknote-1.3.72.exe",
-      size: 17263616,
-      sha256: "f21e4faa1a78e87ec1cddcbfe222bbb92d88231038114f652ab34e240c3306fc",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.73/inknote-1.3.73.exe",
+      size: 17278976,
+      sha256: "d7c0080ba092cdef9a23473661559a166e0ee9053152b496e2747c557ccd5b0b",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.72/inknote-1.3.72.apk",
-      size: 27474880,
-      sha256: "d45e027ecbc6ccd297f319560a82d838cd9d12ea058188038b53eb8ff6180d70",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.73/inknote-1.3.73.apk",
+      size: 27482080,
+      sha256: "4a61fe4a90ad5e52a26d0d1fd79b7070e3ed0aee7bf584bb2c20cc3f02471761",
     }
   },
 };

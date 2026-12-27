@@ -150,30 +150,58 @@ def main():
     attach_name = f"inknote-{a.version}.exe"
     exe_url = f"https://gitee.com/{OWNER}/{DIST_REPO}/releases/download/{tag}/{attach_name}"
     if not a.skip_release:
-        rel = api(f"/repos/{OWNER}/{DIST_REPO}/releases", token, "POST",
-                  {"tag_name": tag, "name": f"墨云笔记 {tag}", "body": a.notes, "target_commitish": "master"})
+        # 幂等：同名 release 已存在（例如上次上传附件时遇到 5xx 中断）就复用，不重复创建
+        existing = None
+        try:
+            rels = api(f"/repos/{OWNER}/{DIST_REPO}/releases?per_page=100", token)
+            if isinstance(rels, list):
+                existing = next((r for r in rels if r.get("tag_name") == tag), None)
+        except Exception as e:
+            print("⚠ 查询已有 release 失败（继续尝试创建）：", str(e)[:120])
+        if existing:
+            rel = existing
+            print("复用已有 release:", tag, "id=", rel.get("id"))
+        else:
+            rel = api(f"/repos/{OWNER}/{DIST_REPO}/releases", token, "POST",
+                      {"tag_name": tag, "name": f"墨云笔记 {tag}", "body": a.notes, "target_commitish": "master"})
         rid = rel.get("id")
         if not rid:
             print("创建 release 失败：", str(rel)[:300])
             return 1
         print("release id:", rid)
-        content = open(EXE_SRC, "rb").read()
-        up = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
-                 {"access_token": token}, {"file": (attach_name, content)})
-        if not up.get("browser_download_url"):
-            print("附件上传失败：", str(up)[:300])
+        have_assets = {x.get("name") for x in (rel.get("assets") or [])}
+
+        def upload(name, content):
+            """上传附件；已存在同名附件则跳过（支持中断后重跑）"""
+            if name in have_assets:
+                print("附件已存在，跳过：", name)
+                return True
+            for attempt in range(3):
+                try:
+                    up = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
+                             {"access_token": token}, {"file": (name, content)})
+                except Exception as e:
+                    up = {"err": str(e)[:160]}
+                    print(f"附件上传异常（第 {attempt + 1} 次）：", str(e)[:160])
+                if up.get("browser_download_url"):
+                    return up.get("browser_download_url")
+                print("附件上传失败：", str(up)[:200])
+                time.sleep(2 + attempt * 2)
+            return None
+
+        up_url = upload(attach_name, open(EXE_SRC, "rb").read())
+        if not up_url:
+            print("exe 附件上传失败，清单未更新；修好网络后重跑本命令即可（会复用已有 release）")
             return 1
-        print("附件:", up.get("browser_download_url"))
+        print("附件:", up_url)
 
         if os.path.exists(APK_SRC):
-            apk_name = f"inknote-{a.version}.apk"
-            apk = open(APK_SRC, "rb").read()
-            up2 = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
-                      {"access_token": token}, {"file": (apk_name, apk)})
-            if up2.get("browser_download_url"):
-                print("APK:", up2.get("browser_download_url"))
+            apk_url = upload(f"inknote-{a.version}.apk", open(APK_SRC, "rb").read())
+            if apk_url:
+                print("APK:", apk_url)
             else:
-                print("APK 上传失败：", str(up2)[:200])
+                print("APK 上传失败：清单未更新；修好网络后重跑本命令即可（会跳过已上传的 exe）")
+                return 1
 
     # 清单（客户端走 contents API 读这个文件）
     os.makedirs(os.path.join(REPO_DIR, "update"), exist_ok=True)
