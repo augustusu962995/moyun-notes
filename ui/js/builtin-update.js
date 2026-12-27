@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.73",
-  notes: "v1.3.73 更新：\n- Word（.docx）预览新增「表格转在线」：文档预览工具栏与预览弹窗均可把文档里的表格转成可编辑的在线表格，插在文档下方；单元格内的嵌套表格会还原成「文字 + 子表同格」（最多 3 层）；原文档预览保留，可 Ctrl+Z 撤销，空表或超限表格会跳过并提示。\n- OneNote（.one）导入：含嵌套表格的表格直接导入为可编辑在线表格（文字 + 子表同格，最多 3 层，更深层摊成文字保留），普通表格仍为只读预览并可再一键转为在线表格。",
+  version: "1.3.74",
+  notes: "v1.3.74 更新：\n- 新增 OneNote 式行内标签：文字块与待办块可加多个标签（待办 / 重要 / 问题 / 想法 / 稍后 / 自定义），标签条可点改、无标签块悬停或选中出现标签按钮、右键菜单「标签…」；「待办」可勾选，完成后整段划线变灰。\n- 新增「标签汇总」（更多 → 标签汇总）：跨笔记本 / 分区 / 子页面汇总所有标签段落，支持按标签筛选、在汇总里直接勾选待办并回写原页面、点击条目跳回并闪烁定位；全库搜索也能搜到行内标签。\n- 手机端交互修整：去掉与底部「搜索」重复的顶栏搜索图标；去掉只在部分层级出现的顶栏返回箭头（返回用系统侧滑或底部标签）；笔记本卡片显示展开箭头、点标题只展开/收起分区，并去掉与底部重复的「新建分区」加号；打开格式面板后返回键先收起面板、不再直接退出页面；手机流式布局点空白可连续新建空白段落，输入文字后也能继续新增。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.73/inknote-1.3.73.exe",
-      size: 17278976,
-      sha256: "d7c0080ba092cdef9a23473661559a166e0ee9053152b496e2747c557ccd5b0b",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.74/inknote-1.3.74.exe",
+      size: 17287168,
+      sha256: "1493e5acf9be0dbe3eefbc6dfef8112ef8c57d3d5f27ad68135600fc51ec377a",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.73/inknote-1.3.73.apk",
-      size: 27482080,
-      sha256: "4a61fe4a90ad5e52a26d0d1fd79b7070e3ed0aee7bf584bb2c20cc3f02471761",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.74/inknote-1.3.74.apk",
+      size: 27505772,
+      sha256: "e630f086ca524e46bdc0d83d52b826faeb13317c6820807b6f0bc3d97e73c635",
     }
   },
 };
