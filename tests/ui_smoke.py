@@ -1724,6 +1724,88 @@ def main():
             and v72b.get("bootDeleted") == v72b.get("savedPage")
             and bool(v72b.get("bootNoLast")), v72b))
 
+        # 38. v1.3.73 Word preview tables -> nested online grids; OneNote rich_rows (nested tables) -> editable nested grid
+        v73 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const G = await import('./js/grid.js');
+          const st = await import('./js/store.js');
+          const N = await import('./js/onenote.js');
+          const o = {};
+          const wrap = document.createElement('div');
+          wrap.innerHTML = `<table class="doc-tbl"><tr><td>外层左</td><td><p>外层右-说明</p><table class="doc-tbl"><tr><td>内层A</td><td>内层B</td></tr><tr><td>内层C</td><td>内层D</td></tr></table></td></tr><tr><td>外2</td><td>外3</td></tr></table>`;
+          const g0 = B.htmlTableToGrid(wrap.querySelector('table'), 0);
+          o.pureRows = JSON.stringify(g0.rows);
+          o.pureCols = g0.cols;
+          o.pureHeader = g0.headerRow;
+          const p = st.currentPage();
+          const docBlock = { id:'b_doctbl73', type:'doc', x:30, y:40, w:700, h:300, name:'带表.docx',
+            html: `<p>文档正文</p><table class="doc-tbl"><tr><td>列1</td><td><p>说明</p><table class="doc-tbl"><tr><td>子1</td><td>子2</td></tr></table></td></tr><tr><td>A</td><td>B</td></tr></table><p>尾</p>` };
+          p.blocks.push(docBlock);
+          B.renderCanvas();
+          await new Promise(r => setTimeout(r, 80));
+          o.docBtn = !!document.querySelector('.block[data-id="b_doctbl73"] [data-d="to-grid"]');
+          const res = B.docTablesToGrids(docBlock);
+          o.docGrids = res.grids.length;
+          o.docSkipped = res.skipped.length;
+          const gb = res.grids[0];
+          o.docCols = gb && gb.cols;
+          o.docNestedText = gb && gb.rows[0][1] && gb.rows[0][1].text;
+          o.docNestedSub = gb && !!(gb.rows[0][1] && gb.rows[0][1].table && gb.rows[0][1].table.rows[0][0] === '子1');
+          o.docKept = p.blocks.some(b => b.id === 'b_doctbl73');
+          const idxDoc = p.blocks.findIndex(b => b.id === 'b_doctbl73');
+          const idxGrid = p.blocks.findIndex(b => b.id === gb.id);
+          o.docAdjacent = idxGrid === idxDoc + 1;
+          o.docBelow = gb.y > (docBlock.y || 0);
+          o.docDom = !!document.querySelector('.block[data-id="' + gb.id + '"] table.b-grid');
+          o.docNestedDom = !!document.querySelector('.block[data-id="' + gb.id + '"] table.b-grid[data-path="0:1"]');
+          st.undo();
+          await new Promise(r => setTimeout(r, 250));
+          const p2 = st.currentPage();
+          o.docUndo = p2.blocks.some(b => b.id === 'b_doctbl73') && !p2.blocks.some(b => b.id === gb.id);
+
+          const conv = N.onePageToInkBlocks({ blocks: [
+            { kind:'table', rows:[['外A','外B'],['外C','外D']], rich_rows:{ rows:[['外A',{text:'子表说明', table:{rows:[['内1','内2'],['内3','内4']], cols:2}}],['外C','外D']], cols:2 } },
+            { kind:'table', rows:[['旧表1','旧表2']], cols:2 },
+            { kind:'paragraph', text:'普通段落' }
+          ] }, 1234567);
+          o.oneTypes = conv.blocks.map(b => b.type).join(',');
+          const nb = conv.blocks[0];
+          o.oneNested = !!(nb.rows && nb.rows[0] && nb.rows[0][1] && typeof nb.rows[0][1] === 'object' && nb.rows[0][1].table && nb.rows[0][1].table.rows[0][0] === '内1');
+          o.oneText = nb.rows && nb.rows[0][1] && nb.rows[0][1].text;
+          o.oneCols = nb.cols;
+          o.oneHeader = nb.headerRow;
+          const host = document.createElement('div');
+          host.style.cssText = 'position:fixed;left:10px;top:10px;width:640px;z-index:99999;background:#fff';
+          document.body.appendChild(host);
+          G.renderGridBlock(nb, host);
+          o.oneDom = !!host.querySelector('table.b-grid[data-path="0:1"]');
+          o.oneDeep = !!(nb.rows[0][1].table.rows[0][0] && host.querySelector('table.b-grid[data-path="0:1"] td[data-r="0"][data-c="0"]'));
+          host.remove();
+          // 4 层输入：第 4 层摊成文字，不产生第 4 层 table 对象
+          const T4 = { rows:[['L4']], cols:1 };
+          const T3 = { rows:[[{ text:'L3', table:T4 }]], cols:1 };
+          const T2 = { rows:[['L2',{ text:'', table:T3 }]], cols:2 };
+          const deepIn = { kind:'table', rich_rows:{ rows:[['L1',{ text:'', table:T2 }]], cols:2 } };
+          const dc = N.onePageToInkBlocks({ blocks:[deepIn] }, 7654321).blocks[0];
+          const c3 = dc.rows[0][1].table.rows[0][1].table.rows[0][0];
+          o.deepFlat = typeof c3 === 'string' && c3.indexOf('L3') >= 0 && c3.indexOf('L4') >= 0;
+          // 清理测试块
+          const p3 = st.currentPage();
+          p3.blocks = p3.blocks.filter(b => b.id !== 'b_doctbl73' && b.id !== gb.id);
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.73 Word preview tables -> online grids (nested table preserved, toolbar button, inserted below doc, undo) + OneNote rich_rows nested table -> editable grid (3 levels, 4th flattened)",
+            v73.get("pureCols") == 2 and v73.get("pureHeader") is False
+            and json.loads(v73.get("pureRows")) == [["外层左", {"text": "外层右-说明", "table": {"rows": [["内层A","内层B"],["内层C","内层D"]], "cols": 2, "headerRow": False, "widths": [], "heights": [], "pad": "s"}}], ["外2","外3"]]
+            and v73.get("docBtn") is True and v73.get("docGrids") == 1 and v73.get("docSkipped") == 0
+            and v73.get("docCols") == 2 and v73.get("docNestedText") == "说明" and v73.get("docNestedSub") is True
+            and v73.get("docKept") is True and v73.get("docAdjacent") is True and v73.get("docBelow") is True
+            and v73.get("docDom") is True and v73.get("docNestedDom") is True and v73.get("docUndo") is True
+            and v73.get("oneTypes") == "grid,table,text" and v73.get("oneNested") is True and v73.get("oneText") == "子表说明"
+            and v73.get("oneCols") == 2 and v73.get("oneHeader") is False
+            and v73.get("oneDom") is True and v73.get("oneDeep") is True and v73.get("deepFlat") is True, v73))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

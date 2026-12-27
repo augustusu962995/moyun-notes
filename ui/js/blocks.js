@@ -1120,14 +1120,20 @@ function openFilePreview(b) {
   const body = b.html
     ? `<div class="doc-body doc-preview-modal">${b.html}</div>`
     : `<div class="doc-empty">这个文件还没有可预览的内容。<br>点下方「用 Word / WPS 打开」查看。</div>`;
+  const hasPreviewTables = b.type === "doc" && /<table[\s>]/i.test(b.html || "");
   openModal({
     title: b.name || badge.label,
     wide: true,
     body,
     foot: `<button class="btn" data-k="close">关闭</button>
+           ${hasPreviewTables ? `<button class="btn" data-k="togrid">表格转为在线表格</button>` : ""}
            <button class="btn primary" data-k="open">用 Word / WPS 打开</button>`,
     onMount: (bd, ft) => {
       ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      ft.querySelector('[data-k="togrid"]')?.addEventListener("click", () => {
+        const res = convertDocTablesFlow(b);
+        if (res?.grids?.length) closeModal();
+      });
       ft.querySelector('[data-k="open"]').onclick = () => {
         openDocExternal(b, document.querySelector(`.block[data-id="${b.id}"]`));
       };
@@ -1135,19 +1141,136 @@ function openFilePreview(b) {
   });
 }
 
+/* ---------------- Word 预览里的表格 → 在线表格（含单元格内嵌套表） ---------------- */
+
+const DOC_GRID_MAX_ROWS = 300, DOC_GRID_MAX_COLS = 40, DOC_GRID_MAX_DEPTH = 3;
+
+/** 把一个 HTML <table> 元素转成在线表格结构（含单元格里的嵌套表 → { text, table }，最多 3 层） */
+export function htmlTableToGrid(tableEl, depth = 0) {
+  if (!tableEl) return null;
+  const trs = [];
+  for (const c of Array.from(tableEl.children || [])) {
+    const tag = (c.tagName || "").toLowerCase();
+    if (tag === "tr") trs.push(c);
+    else if (["thead", "tbody", "tfoot"].includes(tag)) {
+      for (const x of Array.from(c.children || [])) if ((x.tagName || "").toLowerCase() === "tr") trs.push(x);
+    }
+  }
+  const rows = [];
+  let firstRowTh = false;
+  for (const tr of trs) {
+    if (rows.length >= DOC_GRID_MAX_ROWS) break;
+    const cellEls = Array.from(tr.children || []).filter((x) => ["td", "th"].includes((x.tagName || "").toLowerCase()));
+    if (!cellEls.length) continue;
+    if (rows.length === 0) firstRowTh = cellEls.every((x) => (x.tagName || "").toLowerCase() === "th");
+    const row = [];
+    for (const cell of cellEls) {
+      if (row.length >= DOC_GRID_MAX_COLS) break;
+      const sub = cell.querySelector ? cell.querySelector("table") : null;
+      const clone = cell.cloneNode(true);
+      clone.querySelectorAll("table").forEach((t) => t.remove());
+      let text = (clone.textContent || "").replace(/\u00a0/g, " ").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+      if (sub && depth + 1 < DOC_GRID_MAX_DEPTH) {
+        const g = htmlTableToGrid(sub, depth + 1);
+        if (g && g.rows.length) {
+          row.push({ text: text.slice(0, 2000), table: { rows: g.rows, cols: g.cols, headerRow: false, widths: [], heights: [], pad: "s" } });
+          continue;
+        }
+      }
+      if (sub) {
+        const flat = (sub.textContent || "").replace(/[ \t\r\n]+/g, " ").trim();
+        if (flat) text = [text, flat].filter(Boolean).join(" ");
+      }
+      row.push(text.slice(0, 2000));
+    }
+    if (row.length) rows.push(row);
+  }
+  if (!rows.length) return null;
+  const cellEmpty = (c) => typeof c === "string" && !c.trim();
+  while (rows.length > 1 && rows[rows.length - 1].every(cellEmpty)) rows.pop();
+  let cols = Math.max(1, ...rows.map((r) => r.length));
+  let lastCol = cols - 1;
+  const colEmpty = (c) => rows.every((r) => cellEmpty(r[c]));
+  while (lastCol > 0 && colEmpty(lastCol)) lastCol--;
+  cols = lastCol + 1;
+  for (const r of rows) {
+    while (r.length < cols) r.push("");
+    r.length = cols;
+  }
+  return { rows, cols, headerRow: firstRowTh };
+}
+
+/** 把 Word(.docx) 预览里的所有表格转成在线表格块，插在文档块正下方；返回 { grids, skipped } */
+export function docTablesToGrids(b) {
+  const page = currentPage();
+  if (!page || !b || !b.html) return { grids: [], skipped: [] };
+  const host = document.createElement("div");
+  host.innerHTML = b.html;
+  const tables = Array.from(host.querySelectorAll("table")).filter((t) => !t.parentElement?.closest("table"));
+  const parsed = [];
+  const skipped = [];
+  for (const t of tables) {
+    const g = htmlTableToGrid(t, 0);
+    if (!g) continue;
+    if (g.rows.length > DOC_GRID_MAX_ROWS || g.cols > DOC_GRID_MAX_COLS) {
+      skipped.push(`${g.rows.length} 行 × ${g.cols} 列超出上限（300 行 × 40 列）`);
+      continue;
+    }
+    parsed.push(g);
+  }
+  if (!parsed.length) return { grids: [], skipped };
+  pushUndo(page, "Word 表格转为在线表格");
+  const docEl = document.querySelector(`.block[data-id="${b.id}"]`);
+  const x = Math.max(0, Math.round(Number(b.x) || 0));
+  const baseH = docEl?.offsetHeight || Number(b.h) || 320;
+  let y = Math.max(0, Math.round((Number(b.y) || 0) + baseH + 14));
+  const seed = Date.now();
+  const grids = parsed.map((g, i) => {
+    const blk = {
+      id: `b_g${seed.toString(36)}${i}${Math.random().toString(36).slice(2, 6)}`,
+      type: "grid", x, y, w: Math.min(980, Math.max(420, 96 + g.cols * 116)),
+      rows: g.rows, cols: g.cols, headerRow: g.headerRow, widths: [], heights: [], pad: "m",
+    };
+    y += Math.max(120, g.rows.length * 36 + 66) + 12;
+    return blk;
+  });
+  const i = page.blocks.findIndex((x2) => x2.id === b.id);
+  if (i < 0) return { grids: [], skipped };
+  page.blocks.splice(i + 1, 0, ...grids);
+  S.selBlock = grids[0].id;
+  markDirty();
+  renderCanvas();
+  return { grids, skipped };
+}
+
+/** 按钮 / 菜单统一入口：转换并提示结果 */
+export function convertDocTablesFlow(b) {
+  const res = docTablesToGrids(b);
+  if (!res.grids.length) {
+    toast(res.skipped.length ? `Word 里的表格无法转换：${res.skipped[0]}` : "Word 文档里没有可转换的表格", "err");
+    return res;
+  }
+  try { document.querySelector(`.block[data-id="${res.grids[0].id}"]`)?.scrollIntoView({ block: "nearest" }); } catch {}
+  const skipNote = res.skipped.length ? `；${res.skipped.length} 张表未转换（${res.skipped[0]}）` : "";
+  toast(`已把 ${res.grids.length} 张 Word 表格转为在线表格，插在文档下方，可编辑/嵌套${skipNote}${res.skipped.length ? "" : "；Ctrl+Z 可撤销"}`, res.skipped.length ? "err" : "ok");
+  return res;
+}
+
 /* ---------------- Word 文档（只读预览） ---------------- */
 
 function renderDoc(b) {
   const mini = !previewEnabled(b);
   compactMiniBlock(b, mini);
+  const hasDocTables = /<table[\s>]/i.test(b.html || "");
   const el = blockEl(
     b,
     mini ? miniBlockHtml(b, "page") :
     `<div class="b-doc">
       <div class="doc-head">
         <span class="doc-name" title="${esc(b.name || "")}">${icon("page")}${esc(b.name || "Word 文档")}</span>
-        <span class="tbl-badge-ro" title="预览只读；用 Word / WPS 打开可编辑">只读</span>
+        <span class="tbl-badge-ro" title="预览只读；用 Word / WPS 打开可编辑，或点「表格转在线」">只读</span>
         <div class="doc-tools">
+          ${hasDocTables ? `<button class="icon-btn" data-d="to-grid" title="把 Word 里的表格转为可编辑的在线表格（单元格内嵌套表也会还原成子表）" style="width:auto;padding:0 8px;font-size:11.5px;font-weight:600;color:var(--accent)">表格转在线</button>` : ""}
           <button class="icon-btn" data-d="expand" title="${b.expanded ? "还原大小" : "放大到整页"}">${icon(b.expanded ? "collapse" : "expand")}</button>
           <button class="icon-btn" data-d="open" title="用 Word / WPS 打开编辑（保存后自动同步）">${icon("file")}</button>
           <button class="icon-btn" data-d="refresh" title="重新读取内容">${icon("refresh")}</button>
@@ -1160,6 +1283,7 @@ function renderDoc(b) {
   else {
     hydrateInlineAssets(el.querySelector(".doc-body") || el);
     el.querySelector('[data-d="expand"]').onclick = (e) => { e.stopPropagation(); toggleExpandBlock(b.id); };
+    el.querySelector('[data-d="to-grid"]')?.addEventListener("click", (e) => { e.stopPropagation(); convertDocTablesFlow(b); });
     el.querySelector('[data-d="open"]').onclick = (e) => { e.stopPropagation(); openDocExternal(b, el); };
     el.querySelector('[data-d="refresh"]').onclick = async (e) => {
       e.stopPropagation();

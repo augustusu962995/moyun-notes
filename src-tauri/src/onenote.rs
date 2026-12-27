@@ -88,6 +88,9 @@ pub struct OneBlock {
     pub level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<Vec<String>>>,
+    /// 单元格里含嵌套表格时的结构化行：单元格为字符串或 `{ text, table }`（与在线表格 grid 数据同构）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rich_rows: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1171,6 +1174,138 @@ struct Block {
     attach_mime: Option<&'static str>,
 }
 
+/// 单元格纯文字（含所有嵌套子块的文字；用于扁平 rows 兜底）
+fn cell_text(block: &Block) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let own = clean_text(&block.text);
+    if !own.is_empty() {
+        parts.push(own);
+    }
+    for c in &block.children {
+        let t = cell_text(c);
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    parts.join("\n")
+}
+
+/// 单元格自己的文字（跳过表格子块，嵌套表格的文字由 table_json 放进 {text, table}）
+fn cell_own_text(block: &Block) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if block.kind != "table" {
+        let own = clean_text(&block.text);
+        if !own.is_empty() {
+            parts.push(own);
+        }
+    }
+    for c in &block.children {
+        if c.kind == "table" {
+            continue;
+        }
+        let t = cell_own_text(c);
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    parts.join("\n")
+}
+
+/// 单元格里嵌套的表格（直接子块优先，其次递归查找容器里的表格）
+fn cell_nested_table(block: &Block) -> Option<&Block> {
+    if let Some(t) = block.children.iter().find(|c| c.kind == "table") {
+        return Some(t);
+    }
+    for c in &block.children {
+        if let Some(t) = cell_nested_table(c) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+fn table_row_blocks(block: &Block) -> Vec<&Block> {
+    if block.children.iter().any(|c| c.kind == "row") {
+        block.children.iter().filter(|c| c.kind == "row").collect()
+    } else {
+        block.children.iter().collect()
+    }
+}
+
+fn table_row_cells(rb: &Block) -> Vec<&Block> {
+    if rb.children.iter().any(|c| c.kind == "cell") {
+        rb.children.iter().filter(|c| c.kind == "cell").collect()
+    } else {
+        rb.children.iter().collect()
+    }
+}
+
+/// 表格（含任一单元格里的嵌套表格）是否需要结构化输出
+fn table_has_nested(block: &Block) -> bool {
+    for rb in table_row_blocks(block) {
+        for cell in table_row_cells(rb) {
+            if cell_nested_table(cell).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 把 OneNote 表格转成在线表格（grid）可用的结构化 JSON：
+/// `{ rows, cols, headerRow, widths, heights, pad }`，单元格为字符串或 `{ text, table }`；最多 3 层。
+fn table_json(block: &Block, depth: usize) -> Option<serde_json::Value> {
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut cols = 0usize;
+    for rb in table_row_blocks(block) {
+        if rows.len() >= MAX_TABLE_ROWS {
+            break;
+        }
+        let mut row: Vec<serde_json::Value> = Vec::new();
+        for cell in table_row_cells(rb) {
+            if row.len() >= MAX_TABLE_COLS {
+                break;
+            }
+            let mut text = cell_own_text(cell).trim().to_string();
+            let sub_block = cell_nested_table(cell);
+            let nested = if depth < 2 { sub_block.and_then(|t| table_json(t, depth + 1)) } else { None };
+            if let Some(sub) = nested {
+                if text.chars().count() > 2000 {
+                    text = text.chars().take(2000).collect();
+                }
+                row.push(serde_json::json!({ "text": text, "table": sub }));
+            } else {
+                // 已到 3 层上限：再深的嵌套表摊成文字留在格子里，不丢内容
+                if let Some(t) = sub_block {
+                    let extra = cell_text(t).trim().to_string();
+                    if !extra.is_empty() {
+                        text = if text.is_empty() { extra } else { format!("{text}\n{extra}") };
+                    }
+                }
+                if text.chars().count() > 2000 {
+                    text = text.chars().take(2000).collect();
+                }
+                row.push(serde_json::Value::String(text));
+            }
+        }
+        if !row.is_empty() {
+            cols = cols.max(row.len());
+            rows.push(row);
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "rows": rows,
+        "cols": cols,
+        "headerRow": false,
+        "widths": [],
+        "heights": [],
+        "pad": if depth == 0 { "m" } else { "s" }
+    }))
+}
+
 fn normalize_jcid(jcid: u32) -> u32 {
     jcid & 0x001B_FFFF
 }
@@ -1527,21 +1662,6 @@ impl<'a> Assembler<'a> {
         parts.join(" ")
     }
 
-    fn cell_text(&self, block: &Block) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        let own = clean_text(&block.text);
-        if !own.is_empty() {
-            parts.push(own);
-        }
-        for c in &block.children {
-            let t = self.cell_text(c);
-            if !t.is_empty() {
-                parts.push(t);
-            }
-        }
-        parts.join("\n")
-    }
-
     fn flatten(&self, block: &Block, out: &mut Vec<OneBlock>, ctx: &mut FlatCtx, list: Option<(bool, u32)>) {
         if out.len() >= MAX_BLOCKS_PER_PAGE {
             ctx.truncated = true;
@@ -1576,9 +1696,11 @@ impl<'a> Assembler<'a> {
             }
             "table" => {
                 if let Some(rows) = self.table_rows(block) {
+                    let rich = if table_has_nested(block) { table_json(block, 0) } else { None };
                     out.push(OneBlock {
                         kind: "table".into(),
                         rows: Some(rows),
+                        rich_rows: rich,
                         ..Default::default()
                     });
                 }
@@ -1672,6 +1794,12 @@ impl<'a> Assembler<'a> {
     }
 
     fn table_rows(&self, block: &Block) -> Option<Vec<Vec<String>>> {
+        table_rows_flat(block)
+    }
+}
+
+/// 扁平表格行（单元格文字含子表文字；不依赖 Reader/Store，便于单测）
+fn table_rows_flat(block: &Block) -> Option<Vec<Vec<String>>> {
         let row_blocks: Vec<&Block> = if block.children.iter().any(|c| c.kind == "row") {
             block.children.iter().filter(|c| c.kind == "row").collect()
         } else {
@@ -1692,7 +1820,7 @@ impl<'a> Assembler<'a> {
                 if row.len() >= MAX_TABLE_COLS {
                     break;
                 }
-                let mut text = self.cell_text(cell);
+                let mut text = cell_text(cell);
                 text = text.trim().to_string();
                 if text.chars().count() > 2000 {
                     text = text.chars().take(2000).collect();
@@ -1713,8 +1841,9 @@ impl<'a> Assembler<'a> {
             }
         }
         Some(rows)
-    }
+}
 
+impl<'a> Assembler<'a> {
     fn page(&self, obj: &OneObj) -> OnePage {
         let mut raw_blocks: Vec<Block> = Vec::new();
         let mut ancestry: Vec<String> = vec![obj.id.clone()];
@@ -1977,4 +2106,72 @@ mod tests {
         let err2 = parse(&SIMPLE_TABLE[..SIMPLE_TABLE.len() / 3], "x.one").unwrap_err();
         assert!(!err2.is_empty());
     }
+    fn tb(kind: &str, text: &str, children: Vec<Block>) -> Block {
+        Block { kind: kind.into(), text: text.into(), children, ..Default::default() }
+    }
+
+    #[test]
+    fn nested_table_builds_rich_rows_for_grid() {
+        let inner = tb("table", "", vec![
+            tb("row", "", vec![
+                tb("cell", "内1", vec![]),
+                tb("cell", "内2", vec![]),
+            ]),
+            tb("row", "", vec![
+                tb("cell", "内3", vec![]),
+                tb("cell", "内4", vec![]),
+            ]),
+        ]);
+        let outer = tb("table", "", vec![
+            tb("row", "", vec![
+                tb("cell", "外A", vec![]),
+                tb("cell", "子表说明", vec![inner]),
+            ]),
+            tb("row", "", vec![
+                tb("cell", "外C", vec![]),
+                tb("cell", "外D", vec![]),
+            ]),
+        ]);
+        assert!(table_has_nested(&outer));
+        let j = table_json(&outer, 0).expect("rich rows");
+        assert_eq!(j["cols"], 2);
+        assert_eq!(j["rows"][0][0], "外A");
+        assert_eq!(j["rows"][0][1]["text"], "子表说明");
+        let sub = &j["rows"][0][1]["table"];
+        assert_eq!(sub["cols"], 2);
+        assert_eq!(sub["pad"], "s");
+        assert_eq!(sub["rows"][0][0], "内1");
+        assert_eq!(sub["rows"][1][1], "内4");
+        assert_eq!(j["rows"][1][1], "外D");
+        // 扁平 rows 仍保留（兼容旧路径）
+        let flat = table_rows_flat(&outer).unwrap();
+        assert_eq!(flat[0][0], "外A");
+        assert!(flat[0][1].contains("子表说明") && flat[0][1].contains("内1"));
+    }
+
+    #[test]
+    fn deep_nested_table_flattens_beyond_third_level() {
+        let l4 = tb("table", "", vec![tb("row", "", vec![tb("cell", "第四层", vec![])])]);
+        let l3 = tb("table", "", vec![tb("row", "", vec![tb("cell", "L3", vec![l4])])]);
+        let l2 = tb("table", "", vec![tb("row", "", vec![tb("cell", "L2", vec![l3])])]);
+        let l1 = tb("table", "", vec![tb("row", "", vec![tb("cell", "L1", vec![l2])])]);
+        let j = table_json(&l1, 0).expect("json");
+        // L1（根）→ L2（子表）→ L3（孙表）共 3 层允许；L4 不再嵌套，摊成文字留在 L3 的单元格里
+        assert_eq!(j["rows"][0][0]["text"], "L1");
+        let sub2 = &j["rows"][0][0]["table"];
+        assert_eq!(sub2["rows"][0][0]["text"], "L2");
+        let sub3 = &sub2["rows"][0][0]["table"];
+        assert!(sub3.is_object(), "第三层应为子表: {sub3}");
+        let cell3 = &sub3["rows"][0][0];
+        assert!(cell3.is_string(), "第四层不再嵌套、摊平成文字: {cell3}");
+        let t3 = cell3.as_str().unwrap_or("");
+        assert!(t3.contains("L3") && t3.contains("第四层"), "摊平文字保留: {t3}");
+    }
+
+    #[test]
+    fn flat_table_does_not_set_rich_rows() {
+        let outer = tb("table", "", vec![tb("row", "", vec![tb("cell", "A", vec![]), tb("cell", "B", vec![])])]);
+        assert!(!table_has_nested(&outer));
+    }
+
 }
