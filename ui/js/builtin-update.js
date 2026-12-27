@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.71",
-  notes: "v1.3.71 更新：\n- 在线表格支持 OneNote 式「表格嵌套」：选中单元格点「嵌套表格」即可在格子里插入子表（文字 + 子表同格，最多 3 层）；每层可独立输入/粘贴、加删行列、拖边框调列宽行高、首行标题；点「移除嵌套」保留外层文字，支持撤销。\n- 导出：HTML 保留真正的嵌套表格；Markdown 以〔子表：…〕标注。\n- Word（.docx）导入保留单元格里的嵌套表格与图片。\n- 说明：Excel（xlsx/xls）、ODS、CSV 本身没有嵌套表格概念，导入后为只读平面表；可编辑表格与 Word 预览支持嵌套。",
+  version: "1.3.72",
+  notes: "v1.3.72 更新：\n- 导入的表格（Excel / CSV / OneNote）工具条新增「转为在线表格」：每个工作表变成可编辑在线表格，可直接改单元格、增删行列、调列宽行高，并可继续嵌套子表；公式结果已求值、自动去掉尾部空行空列、保留首行标题；空表或超出上限的工作表会跳过并提示；转换可 Ctrl+Z 撤销。\n- 修复启动页设置：设置 →「启动页与默认位置」新增「启动时打开」，可选上次停留页面、指定页面或指定分区的第一页；指定后每次启动直接进入该页，不再进入上次所在的其他笔记本。\n- 文档：新增 OneNote 功能对标与借鉴路线图（docs/onenote-parity.md）。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.71/inknote-1.3.71.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.72/inknote-1.3.72.exe",
       size: 17263616,
-      sha256: "2bb17aecf456a4b9d3dafe75ba6ecc9dbe6812ce2cf1a02cde7e05606dd9417a",
+      sha256: "f21e4faa1a78e87ec1cddcbfe222bbb92d88231038114f652ab34e240c3306fc",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.71/inknote-1.3.71.apk",
-      size: 27472320,
-      sha256: "85ab47005c833fd172babad95c5ba0f030803458199bd764461633c7d248243d",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.72/inknote-1.3.72.apk",
+      size: 27474880,
+      sha256: "d45e027ecbc6ccd297f319560a82d838cd9d12ea058188038b53eb8ff6180d70",
     }
   },
 };
