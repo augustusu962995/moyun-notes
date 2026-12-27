@@ -675,3 +675,22 @@ export function initFormatBar(findBlock) {
   document.addEventListener("keyup", debounce(refresh, 100));
   refresh();
 }
+
+/* ---------- 供手机端返回键 / 视图切换调用：收起格式浮层 ---------- */
+function closeFmtPopups() {
+  let closed = false;
+  if (morePop) { closeMorePop(); closed = true; }
+  if (colorPop) { closeColorPop(); closed = true; }
+  return closed;
+}
+function closeFmtUI() {
+  const closed = closeFmtPopups();
+  try { getSelection()?.removeAllRanges(); } catch {}
+  const mbar = $("#m-fmt");
+  if (mbar) mbar.hidden = true;
+  const r = $("#fmt-row");
+  if (r) r.classList.add("is-off");
+  return closed;
+}
+window.__inknoteCloseFmtUI = closeFmtPopups; // 返回键：只关弹层，true 表示已消费这次返回
+window.__inknoteHideFmtUI = closeFmtUI;     // 切换视图：弹层 + 底部格式条一起收

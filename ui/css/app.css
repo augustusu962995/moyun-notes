@@ -3408,3 +3408,179 @@ html[data-theme="dark"] .rec-err { background: #410002; color: #ffb4ab; border-c
 
 /* v1.3.72 启动页设置：按模式切换显示的选项行 */
 .fmt-defaults label[hidden] { display: none !important; }
+
+/* =====================================================================
+   24. v1.3.74 行内标签（OneNote 式）+ 跨页「标签汇总」
+   ---------------------------------------------------------------------
+   - 文字 / 待办块可挂多个标签（待办 / 重要 / 问题 / 想法 / 稍后 / 自定义）。
+   - 有标签时块顶部显示标签条；没标签时悬停 / 选中显示右上角幽灵标签按钮。
+   - 「待办」标签带勾选框，勾选后段落划线变灰，并在标签汇总里沉底。
+   ===================================================================== */
+.t-todo { --tc: var(--md-primary); }
+.t-important { --tc: var(--md-error); }
+.t-question { --tc: var(--gold); }
+.t-idea { --tc: var(--md-tertiary); }
+.t-later { --tc: var(--md-secondary); }
+.t-custom { --tc: var(--md-on-surface-variant); }
+
+.blk-tags {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 2px 4px 4px 6px;
+}
+.blk-tag {
+  --tc: var(--md-secondary);
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 21px; padding: 0 8px 0 6px; border-radius: 11px;
+  font-size: 11.5px; line-height: 1; font-weight: 500; white-space: nowrap;
+  color: var(--tc);
+  background: color-mix(in srgb, var(--tc) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tc) 28%, transparent);
+  user-select: none; cursor: pointer;
+  font-family: var(--font, inherit);
+}
+.blk-tag > svg { width: 12px; height: 12px; stroke-width: 2; }
+.blk-tag.is-done { opacity: .62; text-decoration: line-through; }
+.blk-tag-add {
+  display: inline-flex; align-items: center; gap: 2px; height: 21px; padding: 0 6px;
+  border-radius: 11px; border: 1px dashed var(--md-outline-variant);
+  background: transparent; color: var(--md-on-surface-variant); font-size: 11px; cursor: pointer;
+}
+.blk-tag-add svg { width: 11px; height: 11px; }
+.blk-tag-add:hover { color: var(--md-primary); border-color: var(--md-primary); }
+
+/* 「待办」标签里的勾选框（块内与汇总面板共用） */
+.blk-tag-check {
+  width: 14px; height: 14px; flex: 0 0 auto; display: inline-grid; place-items: center;
+  border: 1.5px solid var(--md-primary); border-radius: 3px; background: transparent;
+  color: transparent; cursor: pointer; box-sizing: border-box;
+}
+.blk-tag-check svg { width: 9px; height: 9px; stroke-width: 3.2; opacity: 0; }
+.blk-tag-check.is-on { background: var(--md-primary); border-color: var(--md-primary); color: var(--md-on-primary); }
+.blk-tag-check.is-on svg { opacity: 1; }
+
+/* 没有标签时：悬停或选中块才浮现的幽灵标签按钮 */
+.blk-tag-ghost {
+  position: absolute; top: 2px; right: 4px; width: 24px; height: 24px; padding: 0;
+  display: grid; place-items: center; border-radius: 6px; border: 1px solid transparent;
+  background: transparent; color: var(--md-on-surface-variant); cursor: pointer; z-index: 5;
+  opacity: 0; pointer-events: none; transition: opacity .12s, background .12s;
+}
+.block.b-text:hover > .blk-tag-ghost, .block.is-active > .blk-tag-ghost,
+.block.b-todo:hover > .blk-tag-ghost { opacity: .85; pointer-events: auto; }
+.blk-tag-ghost:hover { background: var(--md-surface-container-high); color: var(--md-primary); opacity: 1; }
+.blk-tag-ghost svg { width: 14px; height: 14px; }
+
+/* 勾选「待办」后整段划线变灰 */
+.block.is-tagdone > .b-text { color: var(--md-on-surface-variant); text-decoration: line-through; }
+.block.is-tagdone > .b-todo .todo-text { color: var(--md-on-surface-variant); }
+
+/* 汇总面板跳转后的闪烁提示 */
+.block.is-tag-focus {
+  outline-color: var(--md-primary) !important;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-primary) 16%, transparent);
+}
+
+/* ---------- 标签选择弹窗 ---------- */
+.tag-pick { display: flex; flex-direction: column; gap: 10px; }
+.tag-pick-hint { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--md-on-surface-variant); }
+.tag-pick-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag-pick-item {
+  --tc: var(--md-secondary);
+  display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 14px;
+  border-radius: 19px; font-size: 13.5px; font-weight: 500; cursor: pointer;
+  color: var(--tc); background: color-mix(in srgb, var(--tc) 9%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--tc) 30%, transparent);
+  transition: background .12s, border-color .12s;
+}
+.tag-pick-item svg { width: 16px; height: 16px; }
+.tag-pick-item.is-on {
+  background: var(--tc); border-color: var(--tc); color: var(--md-surface-container-lowest);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc) 20%, transparent);
+}
+.tag-pick-custom { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--md-on-surface-variant); }
+.tag-pick-custom-row { display: flex; gap: 8px; align-items: center; }
+.tag-pick-custom-row input {
+  flex: 1; min-width: 0; height: 38px; padding: 0 11px; border-radius: 10px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface); font-size: 14px; outline: none;
+}
+.tag-pick-custom-row input:focus { border-color: var(--md-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 16%, transparent); }
+.tag-pick-curlabel { font-size: 12px; color: var(--md-on-surface-variant); margin-top: 2px; }
+.tag-pick-cur { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; align-items: center; }
+.tag-pick-none { font-size: 12px; color: var(--md-on-surface-variant); }
+.tag-pick .blk-tag { cursor: pointer; height: 24px; }
+.blk-tag-x { margin-left: 1px; opacity: .55; font-size: 13px; line-height: 1; }
+
+/* ---------- 标签汇总弹窗 ---------- */
+.tag-sum { display: flex; flex-direction: column; gap: 10px; }
+.tag-sum-stats { font-size: 12.5px; line-height: 1.7; color: var(--md-on-surface-variant); }
+.tag-sum-stats b { color: var(--md-on-surface); font-weight: 600; }
+.tag-sum-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-sum-chip {
+  --tc: var(--md-secondary);
+  display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 11px;
+  border-radius: 15px; border: 1px solid color-mix(in srgb, var(--tc) 26%, transparent);
+  background: transparent; color: var(--md-on-surface-variant); font-size: 12.5px; cursor: pointer;
+  font-family: var(--font, inherit);
+}
+.tag-sum-chip svg { width: 13px; height: 13px; color: var(--tc); }
+.tag-sum-chip em { font-style: normal; font-size: 11px; opacity: .75; margin-left: 2px; }
+.tag-sum-chip:hover { background: color-mix(in srgb, var(--tc) 9%, transparent); }
+.tag-sum-chip.is-on {
+  background: color-mix(in srgb, var(--tc) 16%, transparent);
+  border-color: var(--tc); color: var(--md-on-surface); font-weight: 600;
+}
+.tag-sum-list { display: flex; flex-direction: column; gap: 7px; max-height: 50vh; overflow-y: auto; padding-right: 2px; }
+.tag-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low); cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.tag-row:hover { border-color: color-mix(in srgb, var(--md-primary) 55%, var(--md-outline-variant)); background: var(--md-surface-container); }
+.tag-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.tag-row-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.tag-row-chips .blk-tag { height: 22px; padding: 0 8px; }
+.tag-row-text { font-size: 13.5px; line-height: 1.6; color: var(--md-on-surface); word-break: break-word; white-space: pre-wrap; }
+.tag-row-meta { font-size: 11.5px; color: var(--md-on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-row-go { color: var(--md-on-surface-variant); opacity: .55; flex: 0 0 auto; display: grid; place-items: center; }
+.tag-row-go svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+.tag-row.is-done .tag-row-text { text-decoration: line-through; color: var(--md-on-surface-variant); }
+.tag-row.is-done .tag-row-go, .tag-row.is-done .tag-row-meta { opacity: .5; }
+.tag-sum-empty { padding: 22px 8px; text-align: center; font-size: 13px; line-height: 1.8; color: var(--md-on-surface-variant); }
+.tag-sum-empty-title { font-size: 14px; font-weight: 600; color: var(--md-on-surface); margin-bottom: 4px; }
+.tag-sum-empty p { margin: 0; }
+
+@media (max-width: 640px) {
+  .tag-pick-item { min-height: 42px; }
+  .tag-pick-custom-row input { font-size: 16px; height: 42px; }
+  .tag-sum-list { max-height: 54vh; }
+  .tag-row { padding: 11px 12px; }
+  .blk-tag-ghost { width: 30px; height: 30px; opacity: .7; pointer-events: auto; }
+  .block.b-text:hover > .blk-tag-ghost, .block.is-active > .blk-tag-ghost { opacity: .95; }
+  .blk-tag { height: 24px; }
+}
+
+/* =====================================================================
+   25. v1.3.74 手机端交互修整（2026-12-28）
+   ---------------------------------------------------------------------
+   - 顶栏搜索图标与底部「搜索」标签重复 → 手机端去掉顶栏搜索图标。
+   - 顶栏返回箭头只在非编辑页出现、编辑页反而没有 → 手机端统一隐藏，
+     返回交给系统侧滑 / 底部「笔记本 · 页面」标签。
+   - 笔记本卡片：
+       1) 标题行只负责展开/收起分区，并显示明确的展开箭头；
+       2) 去掉标题行里与底部「+ 新建分区」重复的加号。
+   ===================================================================== */
+@media (max-width: 640px) {
+  #m-actions #m-search { display: none !important; }
+  #m-topbar #m-back { display: none !important; }
+  #m-topbar #m-title { padding-left: 8px; }
+  .nb-actions {
+    position: static !important; transform: none !important;
+    display: flex !important; align-items: center; gap: 0;
+  }
+  .nb-actions [data-addsec] { display: none !important; }
+  .nb-head { padding-right: 6px !important; gap: 4px !important; }
+  .nb-caret { display: grid !important; width: 26px; height: 26px; flex: 0 0 auto; }
+  .nb-head .nb-name { flex: 1 1 auto; min-width: 0; }
+}

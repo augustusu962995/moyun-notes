@@ -491,6 +491,11 @@ function notebookMenu(nbId, x, y) {
   showMenu(x, y, [
     { label: "新建分区", icon: "plus", run: () => addSectionFlow(nbId) },
     {
+      label: nb.collapsed ? "展开分区" : "收起分区",
+      icon: "chevron",
+      run: () => { nb.collapsed = !nb.collapsed; markDirty(); renderSidebar(); },
+    },
+    {
       label: "重命名",
       icon: "page",
       run: async () => {

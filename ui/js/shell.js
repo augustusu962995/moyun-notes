@@ -14,6 +14,7 @@ import { openUpdateSourceModal, checkForUpdate } from "./update.js";
 import { openNotebookVisibility, openLaunchModal, preferredSectionId } from "./ui.js";
 import { openSettings } from "./settings.js";
 import { openRecordModal } from "./meeting.js";
+import { openTagSummary } from "./tags.js";
 
 export const isCompact = () => window.matchMedia("(max-width: 640px)").matches;
 
@@ -48,6 +49,8 @@ function swallowClicks(ms) {
 /* 供 Android 原生层调用：返回 true 表示已在应用内处理返回，false 表示可退出应用。
    优先关闭浮层（菜单/弹窗/手写工具条/格式行），再按视图层级逐级返回。 */
 window.__inknoteBack = function () {
+  // 0) 先收起格式弹层（「更多格式」面板 / 颜色面板）：只关面板，不离开当前编辑页
+  try { if (window.__inknoteCloseFmtUI?.()) return true; } catch {}
   // 1) 关掉右键菜单 / 模态弹窗
   const menu = document.getElementById("menu");
   if (menu && !menu.hidden) { menu.hidden = true; return true; }
@@ -88,6 +91,12 @@ function scheduleView(view, delay = 60) {
 
 function applyView(view) {
   document.body.dataset.view = view;
+  // 切视图时收尾：关闭格式弹层 / 底部格式条，清掉选区并让输入框失焦（否则键盘/格式条会留在新视图上）
+  try { window.__inknoteHideFmtUI?.(); } catch {}
+  if (view !== "editor") {
+    try { document.activeElement?.blur?.(); } catch {}
+    try { getSelection()?.removeAllRanges(); } catch {}
+  }
   syncNav(view);
   syncTitle();
 }
@@ -137,6 +146,7 @@ function openQuickInbox() {
 }
 
 export function initShell() {
+  window.addEventListener("inknote:goto-editor", () => { if (isCompact()) setView("editor", true); });
   // 手机冷启动落位：默认隐私首页（不露出上次看的笔记），用户可在设置里改为笔记本列表。
   // 桌面端 body[data-view] 的初值 editor 保持不变。
   if (isCompact()) {
@@ -188,6 +198,7 @@ export function initShell() {
       "-",
       { label: "新建页面", icon: "plus", run: () => newPage() },
       { label: "速记箱", icon: "sticky", run: openQuickInbox },
+      { label: "标签汇总", icon: "tag", run: () => openTagSummary() },
       { label: "时间线速记…", icon: "history", run: openFragmentTimeline },
       { label: "碎片归位（合并本页文字）…", icon: "text", run: openOrganizeFragments },
       "-",
@@ -266,12 +277,14 @@ export function initShell() {
   });
   on("structure", () => syncTitle());
 
-  // 点分区/笔记本后进入页面列表（只在笔记本视图里响应，避免在别的视图被穿透点中）
+  // 点分区进入页面列表（只在笔记本视图里响应，避免在别的视图被穿透点中）。
+  // 手机端点笔记本标题（.nb-head）只做展开/收起分区，不再误触发跳页面列表；
+  // 进页面列表统一走：点某个分区行 / 点底部「页面」/ 系统返回。
   $("#notebook-list")?.addEventListener("click", (e) => {
     if (!isCompact()) return;
     if (document.body.dataset.view !== "notebooks") return;
-    if (e.target.closest("[data-caret], .nb-actions, button")) return;
-    if (e.target.closest(".sec") || e.target.closest(".nb-head")) scheduleView("pages");
+    if (e.target.closest("[data-caret], .nb-actions, button, .nb-head")) return;
+    if (e.target.closest(".sec")) scheduleView("pages");
   });
 
   // 点击页面卡片进入编辑（同样只在页面视图里响应）

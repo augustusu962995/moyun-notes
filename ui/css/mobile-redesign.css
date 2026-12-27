@@ -249,7 +249,12 @@
     color: var(--nb-text) !important;
     flex: 1 1 auto;
   }
-  #notebook-list .nb-caret { display: none !important; }
+  /* 展开/收起指示箭头：手机端也显示，点笔记本标题行即可切换 */
+  #notebook-list .nb-caret {
+    display: grid !important; place-items: center;
+    width: 26px !important; height: 26px !important; flex: 0 0 auto;
+    color: var(--nb-text-2) !important;
+  }
   #notebook-list .nb-actions { position: static !important; transform: none !important; }
   #notebook-list .nb-actions .icon-btn {
     width: 30px !important;

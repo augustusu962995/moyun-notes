@@ -1806,6 +1806,220 @@ def main():
             and v73.get("oneCols") == 2 and v73.get("oneHeader") is False
             and v73.get("oneDom") is True and v73.get("oneDeep") is True and v73.get("deepFlat") is True, v73))
 
+        # 39. v1.3.74 inline tags (render, toggle done, picker presets + custom) + cross-page tag summary (counts, filter, checkbox, jump)
+        v74 = json.loads(c.ev("""(async function(){
+          const B = await import('./js/blocks.js');
+          const T = await import('./js/tags.js');
+          const st = await import('./js/store.js');
+          const o = {};
+          const p = st.currentPage();
+          const ids = ['b_tag1','b_tag2','b_tag3'];
+          p.blocks = (p.blocks || []).filter(x => !ids.includes(x.id));
+          p.blocks.push({ id:'b_tag1', type:'text', x:10, y:10, w:320, html:'<b>买牛奶</b>', tags:['待办','重要','客户A'] });
+          p.blocks.push({ id:'b_tag2', type:'text', x:10, y:90, w:320, html:'普通段落' });
+          p.blocks.push({ id:'b_tag3', type:'todo', x:10, y:150, w:320, items:[{text:'写周报', done:false}], tags:['想法'] });
+          B.renderCanvas();
+          await new Promise(r => setTimeout(r, 160));
+          const el1 = document.querySelector('.block[data-id="b_tag1"]');
+          const el2 = document.querySelector('.block[data-id="b_tag2"]');
+          const el3 = document.querySelector('.block[data-id="b_tag3"]');
+          o.chips1 = el1.querySelectorAll('.blk-tags .blk-tag').length;
+          o.hasTodoChip = !!el1.querySelector('.blk-tag.t-todo');
+          o.hasImpChip = !!el1.querySelector('.blk-tag.t-important');
+          o.hasCustomChip = !!el1.querySelector('.blk-tag.t-custom');
+          o.hasCheck = !!el1.querySelector('[data-tag-check]');
+          o.noGhostTagged = !el1.querySelector('.blk-tag-ghost');
+          o.ghostUntagged = !!el2.querySelector('.blk-tag-ghost') && !el2.querySelector('.blk-tags');
+          o.todoTagged = !!el3.querySelector('.blk-tags .blk-tag.t-idea') && !!el3.querySelector('.blk-tag-add');
+          el1.querySelector('[data-tag-check]').click();
+          await new Promise(r => setTimeout(r, 120));
+          const g1 = st.currentPage().blocks.find(x => x.id === 'b_tag1');
+          o.done1 = g1.tagDone === true;
+          o.doneClass = document.querySelector('.block[data-id="b_tag1"]').classList.contains('is-tagdone');
+          o.doneChip = document.querySelector('.block[data-id="b_tag1"] .blk-tag.t-todo').classList.contains('is-done');
+          T.openTagPicker('b_tag2');
+          await new Promise(r => setTimeout(r, 140));
+          o.pickOpen = !document.querySelector('#modal-overlay').hidden && document.querySelector('#modal-title').textContent === '标签';
+          o.presets = document.querySelectorAll('[data-tag-preset]').length;
+          document.querySelector('[data-tag-preset="问题"]').click();
+          const inp = document.querySelector('#tag-pick-input');
+          inp.value = '客户B';
+          document.querySelector('#tag-pick-add').click();
+          await new Promise(r => setTimeout(r, 60));
+          o.curChips = document.querySelectorAll('#tag-pick-cur .blk-tag').length;
+          document.querySelector('[data-tag-preset="问题"]').click();
+          await new Promise(r => setTimeout(r, 40));
+          o.curAfterToggleOff = document.querySelectorAll('#tag-pick-cur .blk-tag').length;
+          document.querySelector('[data-tag-preset="问题"]').click();
+          document.querySelector('#modal-overlay [data-k="ok"]').click();
+          await new Promise(r => setTimeout(r, 220));
+          const g2 = st.currentPage().blocks.find(x => x.id === 'b_tag2');
+          o.tags2 = JSON.stringify(g2.tags);
+          o.pickerClosed = document.querySelector('#modal-overlay').hidden;
+          o.bar2 = !!document.querySelector('.block[data-id="b_tag2"] .blk-tags');
+          T.openTagSummary();
+          await new Promise(r => setTimeout(r, 160));
+          o.sumTitle = document.querySelector('#modal-title').textContent;
+          o.sumChips = document.querySelectorAll('.tag-sum-chip').length;
+          o.sumRowsAll = document.querySelectorAll('.tag-row').length;
+          o.stats = (document.querySelector('.tag-sum-stats') || {}).textContent || '';
+          document.querySelector('[data-sum-filter="问题"]').click();
+          await new Promise(r => setTimeout(r, 120));
+          o.rowsQuestion = document.querySelectorAll('.tag-row').length;
+          o.rowQuestionText = (document.querySelector('.tag-row .tag-row-text') || {}).textContent || '';
+          o.stillOpen = !document.querySelector('#modal-overlay').hidden;
+          document.querySelector('[data-sum-filter="all"]').click();
+          await new Promise(r => setTimeout(r, 100));
+          document.querySelector('.tag-row[data-block="b_tag1"] [data-sum-check]').click();
+          await new Promise(r => setTimeout(r, 140));
+          const g1b = st.currentPage().blocks.find(x => x.id === 'b_tag1');
+          o.doneAfterSum = g1b.tagDone === false;
+          o.stillOpen2 = !document.querySelector('#modal-overlay').hidden;
+          document.querySelector('.tag-row[data-block="b_tag2"]').click();
+          await new Promise(r => setTimeout(r, 220));
+          o.jumpClosed = document.querySelector('#modal-overlay').hidden;
+          const be2 = document.querySelector('.block[data-id="b_tag2"]');
+          o.jumpFocus = !!be2 && be2.classList.contains('is-tag-focus');
+          const p2 = st.currentPage();
+          p2.blocks = p2.blocks.filter(x => !ids.includes(x.id));
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.74 inline tags: chips on paragraph/todo, ghost add button, checkbox toggles done + strikethrough, picker presets/custom, summary counts/filter/checkbox/jump",
+            v74.get("chips1") == 3 and v74.get("hasTodoChip") is True and v74.get("hasImpChip") is True
+            and v74.get("hasCustomChip") is True and v74.get("hasCheck") is True and v74.get("noGhostTagged") is True
+            and v74.get("ghostUntagged") is True and v74.get("todoTagged") is True
+            and v74.get("done1") is True and v74.get("doneClass") is True and v74.get("doneChip") is True
+            and v74.get("pickOpen") is True and v74.get("presets") == 5 and v74.get("curChips") == 2
+            and v74.get("curAfterToggleOff") == 1
+            and sorted(json.loads(v74.get("tags2") or "[]")) == sorted(["问题", "客户B"])
+            and v74.get("pickerClosed") is True and v74.get("bar2") is True
+            and v74.get("sumTitle") == "标签汇总" and v74.get("sumChips", 0) >= 6 and v74.get("sumRowsAll") == 3
+            and "3 条带标签内容" in (v74.get("stats") or "")
+            and v74.get("rowsQuestion") == 1 and v74.get("rowQuestionText") == "普通段落" and v74.get("stillOpen") is True
+            and v74.get("doneAfterSum") is True and v74.get("stillOpen2") is True
+            and v74.get("jumpClosed") is True and v74.get("jumpFocus") is True, v74))
+
+        # 40. v1.3.74 mobile UI fixes: single search / no redundant back arrow / notebook caret + no duplicate + / format popup closes on back without leaving page / blank tap adds blocks even after typing
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        v74m = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const ui = await import('./js/ui.js');
+          const B = await import('./js/blocks.js');
+          const o = {};
+          const vis = (sel) => { const el = document.querySelector(sel); if (!el) return false; const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          document.body.dataset.view = 'notebooks';
+          ui.renderSidebar();
+          await wait(260);
+          o.searchHidden = !vis('#m-search');
+          o.fabVis = vis('#fab');
+          o.navSearchVis = vis('.mnav[data-mnav="search"]');
+          o.backHiddenNb = !vis('#m-back');
+          o.dupAddHidden = !vis('.nb-actions [data-addsec]');
+          o.caretVis = vis('#notebook-list .nb:not(.collapsed) .nb-caret');
+          o.secNewVis = vis('.sec-new');
+          o.moreVis = vis('.nb-actions [data-nbmenu]');
+          const nb = st.S.db.notebooks[0];
+          nb.collapsed = true; ui.renderSidebar(); await wait(80);
+          o.caretRotCollapsed = document.querySelector('.nb[data-nb="' + nb.id + '"]')?.classList.contains('collapsed') === true;
+          document.querySelector('.nb[data-nb="' + nb.id + '"] .nb-head').click();
+          await wait(260);
+          o.expandedByHead = nb.collapsed === false;
+          o.viewStayedNotebooks = document.body.dataset.view === 'notebooks';
+          o.sectionsShown = document.querySelectorAll('.nb[data-nb="' + nb.id + '"] .sec').length > 0;
+          document.querySelector('.nb[data-nb="' + nb.id + '"] .nb-head').click();
+          await wait(200);
+          o.collapsedByHead = nb.collapsed === true && document.body.dataset.view === 'notebooks';
+          nb.collapsed = false; ui.renderSidebar(); await wait(380);
+          const sec = document.querySelector('.nb[data-nb="' + nb.id + '"] .sec');
+          if (sec) sec.click();
+          await wait(320);
+          o.secToPages = document.body.dataset.view === 'pages';
+          o.backHiddenPages = !vis('#m-back');
+          document.body.dataset.view = 'editor'; await wait(400);
+          o.backHiddenEditor = !vis('#m-back');
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [];
+          B.renderCanvas();
+          await wait(150);
+          const tapAt = (x, y) => {
+            const el = document.elementFromPoint(x, y);
+            if (!el) return false;
+            for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+              el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
+            }
+            return true;
+          };
+          const tapBlank = () => {
+            const mf = document.querySelector('#m-fmt');
+            const mfVisible = mf && !mf.hidden && getComputedStyle(mf).display !== 'none';
+            const mfTop = mfVisible ? mf.getBoundingClientRect().top : window.innerHeight - 130;
+            const br = document.querySelector('#blocks').getBoundingClientRect();
+            const sr = document.querySelector('#sheet').getBoundingClientRect();
+            const y = Math.max(sr.top + 30, Math.min(mfTop - 46, Math.max(br.bottom + 70, sr.top + 160)));
+            const x = Math.round((sr.left + sr.right) / 2);
+            const el0 = document.elementFromPoint(x, y);
+            const okTarget = !!(el0 && !el0.closest('.block') && !el0.closest('#m-fmt') && !el0.closest('#quick-bar'));
+            tapAt(x, y);
+            return { okTarget, target: el0 ? (el0.id || el0.className || el0.tagName) : '', y };
+          };
+          o.tap1 = tapBlank(); await wait(180);
+          o.tapN1 = p.blocks.length;
+          o.tap2 = tapBlank(); await wait(180);
+          o.tapN2 = p.blocks.length;
+          const focused = document.activeElement;
+          if (focused && focused.classList && focused.classList.contains('b-text')) {
+            focused.innerHTML = '输入文字';
+            focused.dispatchEvent(new Event('input', { bubbles: true }));
+            await wait(120);
+          }
+          o.tap3 = tapBlank(); await wait(240);
+          o.tapAfterText = p.blocks.length;
+          o.tap4 = tapBlank(); await wait(240);
+          o.tapAfterText2 = p.blocks.length;
+          o.lastFocused = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('.block') && document.activeElement.closest('.block') === document.querySelector('#blocks .block:last-child'));
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          // 格式弹层：返回键只关弹层、不离开编辑页；切视图时也会收起
+          document.body.dataset.view = 'editor';
+          const firstEd = document.querySelector('.block .b-text');
+          firstEd?.focus();
+          await wait(120);
+          const openMore = () => { const b = document.querySelector('#m-fmt [data-c="__more"]'); if (!b) return false; b.click(); return !!document.querySelector('.fmt-more-pop'); };
+          o.moreOpened = openMore();
+          o.back1 = window.__inknoteBack();
+          o.moreClosedByBack = !document.querySelector('.fmt-more-pop');
+          o.stillEditor = document.body.dataset.view === 'editor';
+          await wait(420);
+          o.moreOpened2 = openMore();
+          document.querySelector('#m-navbar .mnav[data-mnav="notes"]')?.click();
+          await wait(320);
+          o.moreClosedOnView = !document.querySelector('.fmt-more-pop');
+          o.viewAfterNav = document.body.dataset.view;
+          openMore();
+          o.back2 = window.__inknoteBack();
+          o.viewAfterBack2 = document.body.dataset.view;
+          document.body.dataset.view = 'editor';
+          return JSON.stringify(o);
+        })()""", True))
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        checks.append(("v1.3.74 mobile fixes: top search hidden (bottom nav keeps search), back arrow hidden on all views, notebook caret toggles without leaving notebooks, duplicate add-section hidden, format popup back closes only popup then view, blank taps add blocks after typing",
+            v74m.get("searchHidden") is True and v74m.get("navSearchVis") is True
+            and v74m.get("backHiddenNb") is True and v74m.get("backHiddenPages") is True and v74m.get("backHiddenEditor") is True
+            and v74m.get("dupAddHidden") is True and v74m.get("caretVis") is True and v74m.get("secNewVis") is True and v74m.get("moreVis") is True
+            and v74m.get("expandedByHead") is True and v74m.get("viewStayedNotebooks") is True and v74m.get("sectionsShown") is True
+            and v74m.get("collapsedByHead") is True and v74m.get("caretRotCollapsed") is True
+            and v74m.get("secToPages") is True
+            and (v74m.get("tap1") or {}).get("okTarget") is True and (v74m.get("tap2") or {}).get("okTarget") is True
+            and (v74m.get("tap3") or {}).get("okTarget") is True and (v74m.get("tap4") or {}).get("okTarget") is True
+            and v74m.get("tapN1") == 1 and v74m.get("tapN2") == 2
+            and v74m.get("tapAfterText") == 3 and v74m.get("tapAfterText2") == 4 and v74m.get("lastFocused") is True
+            and v74m.get("moreOpened") is True and v74m.get("back1") is True and v74m.get("moreClosedByBack") is True and v74m.get("stillEditor") is True
+            and v74m.get("moreOpened2") is True and v74m.get("moreClosedOnView") is True and v74m.get("viewAfterNav") == "notebooks"
+            and v74m.get("back2") is True and v74m.get("viewAfterBack2") == "notebooks", v74m))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

@@ -9,6 +9,7 @@ import { renderGridBlock, gridCommand, makeGrid } from "./grid.js";
 import { startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
 import { renderPageList, renderPanel } from "./ui.js";
 import * as Ink from "./ink.js";
+import { renderTagBar, bindTagBar, openTagPicker } from "./tags.js";
 
 const BLOCK_DEFAULTS = {
   text: {},
@@ -417,9 +418,11 @@ function renderText(b) {
     b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
     b.bold ? "font-weight:600" : "",
   ].filter(Boolean).join(";");
-  const el = blockEl(b, `<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
+  const el = blockEl(b, `${renderTagBar(b)}<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
   if (b.h) el.classList.add("sized-h");
+  if (b.tagDone && Array.isArray(b.tags) && b.tags.includes("待办")) el.classList.add("is-tagdone");
   const ed = el.querySelector(".b-text");
+  bindTagBar(el, b);
   bindTextEditor(ed, b, el);
   hydrateInlineAssets(ed);
   return el;
@@ -449,9 +452,12 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
     }
     S.editingBlock = null;
     el.classList.remove("is-editing");
+    // 手机端流式布局里「点空白新建」出的空块保留下来：OneNote 式连续点空白可以铺出多个空白段落，
+    // 输入文字后再点空白也能继续加；桌面端仍保持空块失焦自动收起。
+    const keepFreshBlank = !!b.fresh && b.type === "text" && window.matchMedia("(max-width: 640px)").matches;
     // 块可能刚在粘贴时被就地升级成 combo（文字+附件）——这类块即使文字为空也不能删，
     // 否则「空文字块 Ctrl+V 文件」会因重建 DOM 触发的失焦把刚升级的块误删。
-    if (!keepEmpty && b.type !== "combo" && (!b.html || !b.html.replace(/<br\s*\/?>/g, "").replace(/<[^>]+>/g, "").trim())) {
+    if (!keepEmpty && !keepFreshBlank && b.type !== "combo" && (!b.html || !b.html.replace(/<br\s*\/?>/g, "").replace(/<[^>]+>/g, "").trim())) {
       // 没有输入任何内容的空块，失焦后自动收起（和 OneNote 一样不留空白框）。
       // 只摘掉这个块自己，不做整页重绘——否则会把刚点出来的新块焦点一起冲掉。
       const page = currentPage();
@@ -561,7 +567,7 @@ function renderSidebarTags() {
 
 function renderTodo(b) {
   b.items ||= [];
-  const inner = `<div class="b-todo">${b.items
+  const inner = `${renderTagBar(b)}<div class="b-todo">${b.items
     .map(
       (it, i) => `<div class="todo-item ${it.done ? "done" : ""}" data-i="${i}">
         <div class="todo-box">${icon("check")}</div>
@@ -572,6 +578,8 @@ function renderTodo(b) {
     .join("")}<div class="todo-add">+ 添加待办</div></div>`;
   const el = blockEl(b, inner);
   if (b.h) el.classList.add("sized-h");
+  if (b.tagDone && Array.isArray(b.tags) && b.tags.includes("待办")) el.classList.add("is-tagdone");
+  bindTagBar(el, b);
   el.querySelectorAll(".todo-item").forEach((row) => {
     const i = Number(row.dataset.i);
     row.querySelector(".todo-box").onclick = () => {
@@ -1726,8 +1734,13 @@ export function bindCanvas() {
   // 刚拖过/缩放过块时 700ms 内不新建；新建的空块失焦后会自动消失，不会留下空白框。
   $("#sheet").addEventListener("click", (e) => {
     if (Date.now() - lastMarqueeAt < 500) return; // 刚框选完不要顺手新建文字块
-    if (Date.now() - lastBlockActionAt < 700) return;
-    if (Date.now() - lastBlockPointerDownAt < 600) return;
+    // 手机端流式布局没有拖动/缩放手势，不做「刚点过块 600ms 内忽略」的防误触——
+    // 否则刚点过块或刚输完字马上点空白新建第二段会被吞掉，表现为时灵时不灵。
+    const compactFlow = window.matchMedia("(max-width: 640px)").matches;
+    if (!compactFlow) {
+      if (Date.now() - lastBlockActionAt < 700) return;
+      if (Date.now() - lastBlockPointerDownAt < 600) return;
+    }
     if (e.target.closest(".block")) return;
     if (e.target.closest(".sheet-head, #page-title")) return;
     if (menuJustClosed()) return;
@@ -1772,7 +1785,7 @@ export function bindCanvas() {
     if (e.button !== 0 || e.pointerType === "touch" || spaceDown) return;
     // 缩放手柄 / 列宽手柄 / 可点元素优先
     if (e.target.closest(".block-edge, .block-corner, .col-grip")) return;
-    if (e.target.closest("button, a, input, select, textarea, .icon-btn, .pg-link, .todo-box")) return;
+    if (e.target.closest("button, a, input, select, textarea, .icon-btn, .pg-link, .todo-box, .blk-tag, .blk-tag-add, .blk-tag-ghost, .blk-tags")) return;
     // 单元格拖选 / 手写画布：默认让位给内部交互；按住 Alt 则强制拖整块。
     if (e.target.closest("[data-r], canvas") && !e.altKey) return;
     const el = e.target.closest(".block");
@@ -2543,6 +2556,10 @@ export function blockMenu(id, x, y) {
         "-",
       );
     }
+  }
+  if (b.type === "text" || b.type === "todo") {
+    const tg = Array.isArray(b.tags) ? b.tags.filter(Boolean) : [];
+    items.push({ label: tg.length ? `标签（${tg.join("、")}）…` : "标签…", icon: "tag", run: () => openTagPicker(id) });
   }
   items.push(
     { label: "上移一层", icon: "chevron", run: () => reorder(b, 1) },

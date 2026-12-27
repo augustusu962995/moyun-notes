@@ -21,6 +21,7 @@ import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, upd
 import { openSettings } from "./settings.js";
 import { openAiMedia, openSystemOcr } from "./ai-media.js";
 import { openRecordModal, initMeeting } from "./meeting.js";
+import { openTagSummary } from "./tags.js";
 import { openWebClip, parseInkClipHtml, clipHtmlToPage } from "./clipper.js";
 import { oneDocToImport } from "./onenote.js";
 import { vaultMdToBlocks, vaultPageTitle, collectPageAssets, rewriteVaultAssetLinks } from "./importers.js";
@@ -311,6 +312,7 @@ function bindToolbar() {
         // 这里只放「高频快捷入口」；导入/导出/打印/云同步设置统一收在顶部「文件」菜单，避免两处重复
         showMenu(r.right - 210, r.bottom + 6, [
           { label: "模板库", icon: "template", run: openTemplates },
+          { label: "标签汇总", icon: "tag", run: () => openTagSummary() },
           { label: "最近删除", icon: "trash", run: openTrash },
           "-",
           { label: "系统 OCR（图片转文字）", icon: "image", run: openSystemOcr },
@@ -774,13 +776,22 @@ function runSearch(q) {
       const text = ui.pageText(p);
       const titleHit = (p.title || "").toLowerCase().includes(query.toLowerCase());
       const textHit = text.toLowerCase().includes(query.toLowerCase());
-      const tagHit = (p.tags || []).some((t) => t.toLowerCase().includes(query.toLowerCase()));
+      const blockTagHit = (p.blocks || []).some((b) => (b.tags || []).some((t) => String(t).toLowerCase().includes(query.toLowerCase())));
+      const tagHit = (p.tags || []).some((t) => t.toLowerCase().includes(query.toLowerCase())) || blockTagHit;
       const tableHit = (p.blocks || []).some((b) => b.type === "table" && b.sheets?.some((s) => s.rows.some((r) => r.some((c) => String(c).toLowerCase().includes(query.toLowerCase())))));
       const f = S.searchFilter;
       const pass = f === "all" ? titleHit || textHit || tagHit : f === "title" ? titleHit : f === "text" ? textHit : f === "table" ? tableHit : tagHit;
       if (!pass) continue;
       const idx = text.toLowerCase().indexOf(query.toLowerCase());
-      const snippet = idx >= 0 ? text.slice(Math.max(0, idx - 24), idx + 46) : text.slice(0, 70);
+      let snippet = idx >= 0 ? text.slice(Math.max(0, idx - 24), idx + 46) : text.slice(0, 70);
+      // 只命中行内标签时：用带这个标签的那一段文字做摘要，而不是页面开头
+      if (idx < 0 && blockTagHit) {
+        const hitB = (p.blocks || []).find((b) => (b.tags || []).some((t) => String(t).toLowerCase().includes(query.toLowerCase())));
+        if (hitB) {
+          const bt = hitB.type === "todo" ? (hitB.items || []).map((i) => i.text || "").filter(Boolean).join("；") : stripHtml(hitB.html || "");
+          snippet = `[${(hitB.tags || []).join(" / ")}] ${bt.replace(/\s+/g, " ").trim()}`.slice(0, 90);
+        }
+      }
       searchHits.push({ page: p, snippet, inTitle: titleHit, inTable: tableHit, inTag: tagHit });
     }
     searchHits.sort((a, b) => (b.inTitle - a.inTitle) || (b.page.updated - a.page.updated));

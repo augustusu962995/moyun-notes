@@ -46,7 +46,7 @@ AI API Key（`ai.apiKey` / `ai.audioApiKey`）、COS SecretKey（`sync.key`）�
 这是明确的产品与架构决策，避免“一边富文本、一边 Markdown”出现双真源冲突：
 
 - **安卓端没有独立的 Markdown 编辑器**。Android APK 与 Windows 桌面版打包的是同一份 `ui/`（Tauri Android 壳 + 同一套 HTML/CSS/JS）。原生 Android 层只负责分享入口（`ACTION_SEND` → `window.__inknoteShare`），不提供第二套编辑界面。
-- **页面唯一真源是 `pages[id].blocks`**：自由画布上的块数组。文字块（`type: "text"` / `"combo"`）的 `html` 字段保存受限内联 HTML（如 `<span style="font-size:16px;color:…">`、`<b>`、`<div>` 分行），编辑态是 `contenteditable` 富文本，由 `ui/js/richfmt.js` 的纯 DOM 格式引擎改样式，渲染/保存前经 `sanitizeHtml()` 清洗；在线表格（`type: "grid"`）是 `rows/cols/widths/heights` 结构化数据：普通单元格是字符串，含嵌套表格的单元格是 `{ "text": "上方文字", "table": { rows, cols, headerRow, widths, heights, pad } }`（子表结构与根表相同，最多 3 层，旧数据纯字符串完全兼容）；xlsx 导入表格保留保真 `table` 结构（只读平面表，Excel 格式本身不支持嵌套），待办/代码/图片/附件各有结构字段。**任何页面都不存在“Markdown 源文本”这种编辑态。**
+- **页面唯一真源是 `pages[id].blocks`**：自由画布上的块数组。文字块（`type: "text"` / `"combo"`）的 `html` 字段保存受限内联 HTML（如 `<span style="font-size:16px;color:…">`、`<b>`、`<div>` 分行），编辑态是 `contenteditable` 富文本，由 `ui/js/richfmt.js` 的纯 DOM 格式引擎改样式，渲染/保存前经 `sanitizeHtml()` 清洗；在线表格（`type: "grid"`）是 `rows/cols/widths/heights` 结构化数据：普通单元格是字符串，含嵌套表格的单元格是 `{ "text": "上方文字", "table": { rows, cols, headerRow, widths, heights, pad } }`（子表结构与根表相同，最多 3 层，旧数据纯字符串完全兼容）；xlsx 导入表格保留保真 `table` 结构（只读平面表，Excel 格式本身不支持嵌套），待办/代码/图片/附件各有结构字段。文字块（`type: "text"`）与待办块（`type: "todo"`）还支持行内标签字段：`tags: ["待办", "重要", "客户A"]`（字符串数组，预设 待办/重要/问题/想法/稍后 + 任意自定义），`tagDone: true` 表示该段的「待办」标签已勾选完成；无标签的块不写这两个字段（旧数据完全兼容）。**任何页面都不存在“Markdown 源文本”这种编辑态。**
 - **Markdown 只是边界格式，不参与编辑**：
   - 导入：`.md / .markdown / .txt`、Obsidian 仓库、Notion 导出 ZIP → 一次性解析成块（`ui/js/migrate`、`main.js`），之后就是普通富文本页面；
   - 导出：页面 → Markdown / 整本 → Obsidian 兼容仓库 `.zip`；
