@@ -207,6 +207,7 @@ export function openRecordModal() {
       let rotationUsed = false;
       let rotating = false;
       let lastRotateElapsed = 0;
+      let segTimelineMs = 0;   // 已入队各段累计时长 → 下一段在合并录音里的起始时间
       let rotatePromise = null;
       const sessionFiles = new Set(); // 临时录音文件（片段 + 合并文件），关闭/保存后清理
 
@@ -258,7 +259,7 @@ export function openRecordModal() {
         const busy = liveSegs.some((x) => x.status === "running" || x.status === "pending");
         const errs = liveSegs.filter((x) => x.status === "err").length;
         let html = parts.length
-          ? parts.map((x) => `<p>${escHtml(x.text).replace(/\n/g, "<br>")}</p>`).join("")
+          ? parts.map((x) => `<p><span class="rec-live-ts">[${fmtClock(x.t0 || 0)}]</span> ${escHtml(x.text).replace(/\n/g, "<br>")}</p>`).join("")
           : `<span class="rec-live-ph">${escHtml(livePlaceholder())}</span>`;
         if (busy && parts.length) html += `<p class="rec-live-typing">正在识别下一段…</p>`;
         if (errs) html += `<p class="rec-live-err">有 ${errs} 段没转写成功（结束后可整体重试）</p>`;
@@ -299,7 +300,10 @@ export function openRecordModal() {
         const size = Number(r?.size) || 0;
         const dur = Number(r?.durationMs) || 0;
         if (!r?.path || size < 300 || (dur > 0 && dur < 700)) return false;
-        liveSegs.push({ path: r.path, name: r.name || "", dur, text: "", status: "pending", err: "" });
+        // t0 = 这一段在最终合并音频里的起始偏移（按已入队片段时长累加；暂停不计时，和合并后的音频对齐）
+        const t0 = segTimelineMs;
+        if (dur > 0) segTimelineMs += dur;
+        liveSegs.push({ path: r.path, name: r.name || "", dur, t0, text: "", status: "pending", err: "" });
         renderLive();
         pumpLive();
         return true;
@@ -344,9 +348,12 @@ export function openRecordModal() {
       };
       const collectSegTranscripts = async () => {
         await pumpLive();
-        const texts = liveSegs.filter((x) => x.status === "ok" && x.text).map((x) => x.text);
+        const ok = liveSegs.filter((x) => x.status === "ok" && x.text);
         const errors = liveSegs.filter((x) => x.status === "err").length;
-        return { text: texts.join("\n").trim(), errors, total: liveSegs.length };
+        const segs = ok.map((x) => ({ t: Math.round((x.t0 || 0) / 1000), text: x.text }));
+        // 逐字稿每段行首带 [mm:ss] 时间戳；点它可跳到录音对应时间播放（弹窗内同样按段高亮）
+        const text = ok.map((x) => `[${fmtClock(x.t0 || 0)}] ${x.text}`).join("\n").trim();
+        return { text, segs, errors, total: liveSegs.length };
       };
 
       /* ---------- 计时 / 波形 ---------- */
@@ -390,6 +397,7 @@ export function openRecordModal() {
         rotationUsed = false;
         rotating = false;
         lastRotateElapsed = 0;
+        segTimelineMs = 0;
         liveActive = hasNativeRecorder() && hasAi();
         renderLive();
         timerEl.textContent = "00:00";
@@ -483,7 +491,7 @@ export function openRecordModal() {
 
       /* ---------- 核心：保存录音 → 转写 → 总结 ---------- */
       async function processTake(out) {
-        take = { take: out, meta: null, audioSrc: "", audioLoaded: false, transcript: "", summary: "", title: "", durationMs: out.durationMs || 0, err: "" };
+        take = { take: out, meta: null, audioSrc: "", audioLoaded: false, transcript: "", summary: "", title: "", durationMs: out.durationMs || 0, err: "", timeline: [] };
         resetSteps();
         setErr("");
         body.querySelector("#rec-title").value = "";
@@ -543,6 +551,7 @@ export function openRecordModal() {
             }
             const res = await collectSegTranscripts();
             transcript = res.text;
+            take.timeline = Array.isArray(res.segs) ? res.segs : [];
             if (!transcript) {
               transErr = res.errors ? "分段转写未成功，可点「重试转写」对整段录音重新转写" : "没有识别到说话内容（可能录音太短或环境太吵）";
               markStep("transcribe", "err");
@@ -689,6 +698,7 @@ export function openRecordModal() {
           if (out.mode === "native") transcript = await api.aiTranscribeFile(c, out.path, take.meta.name, "zh");
           else transcript = await api.aiTranscribe(c, take.audioSrc, take.meta.name, "zh");
           take.transcript = String(transcript || "").trim();
+          take.timeline = []; // 整段重转没有分段信息，逐字稿按纯文本保存（没有时间戳）
           if (!take.transcript) throw new Error("没有识别到说话内容");
           markStep("transcribe", "ok");
           body.querySelector("#rec-transcript").value = take.transcript;
@@ -745,9 +755,19 @@ export function openRecordModal() {
         const transcriptText = body.querySelector("#rec-transcript").value.trim();
         const title = body.querySelector("#rec-title").value.trim() || defaultTitleFrom(summaryText || transcriptText) || stampTitle();
         const blocks = [];
+        const timeline = (Array.isArray(take?.timeline) ? take.timeline : []).filter((x) => x && String(x.text || "").trim());
         if (summaryText) blocks.push({ type: "text", html: `<div><b>AI 纪要</b></div>${summaryToHtml(summaryText)}` });
-        if (take?.meta) blocks.push({ type: "file", asset: take.meta.asset, name: take.meta.name, size: take.meta.size, displaySize: fmtSize(take.meta.size) });
-        if (transcriptText) blocks.push({ type: "text", html: `<div><b>逐字稿</b></div>${summaryToHtml(transcriptText)}` });
+        let audioAsset = "";
+        if (take?.meta) {
+          const ab = { type: "file", asset: take.meta.asset, name: take.meta.name, size: take.meta.size, displaySize: fmtSize(take.meta.size) };
+          if (timeline.length) { ab.segments = timeline; audioAsset = take.meta.asset; }
+          blocks.push(ab);
+        }
+        if (transcriptText) {
+          const tb = { type: "text", html: `<div><b>逐字稿</b></div>${summaryToHtml(transcriptText)}` };
+          if (audioAsset) tb.audioAsset = audioAsset; // 逐字稿里的 [mm:ss] 可点击跳到对应录音位置
+          blocks.push(tb);
+        }
         return { title, blocks };
       };
 

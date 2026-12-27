@@ -61,7 +61,7 @@
 |---|---|---|---|
 | 快速笔记（徽章 / 速记窗） | ✅ 速记条 + 速记箱 + 时间线 | 缺系统级全局快捷键悬浮窗；安卓缺「分享到墨云」 | P1 |
 | 网页剪藏 | ✅ 内置网页剪藏 / 剪藏扩展页面 | 可打包浏览器扩展与 Android 分享接收 | P1 |
-| 录音 + 链接笔记（点击笔记跳到录音时间点） | 🟡 录音、实时转写、AI 纪要已有；**没有时间轴联动** | 逐字稿分段带时间戳，点击定位/播放高亮 | P0 |
+| 录音 + 链接笔记（点击笔记跳到录音时间点） | ✅ v1.3.75：逐字稿每段 `[mm:ss]` 可点击跳播；回放弹窗带逐字稿时间轴（点段切播、当前段高亮） | 分段实时转写才有时间戳；整段重转 / 桌面录音待补 | P0 ✅ |
 | 会议详情插入 | ❌ | 插入会议标题/时间/参会人模板 | P1 低优 |
 | 拍照 / 扫描（裁剪、透视校正） | 🟡 可插图 | 扫描文档、自动裁剪增强 | P2 |
 | 图片 OCR | ✅ AI 识别（截图/图片转文字） | 没有进全库搜索索引 | P1 |
@@ -126,7 +126,7 @@
 | v1.3.72 | **导入表格 → 在线表格**：Excel / CSV / OneNote 导入的只读表格块，工具条 / 菜单一键「转为在线表格」，公式求值后的显示值写入单元格，自动去掉尾部空行空列，多工作表各自成表纵向排列，超 300 行 × 40 列或空表会跳过并提示，可 Ctrl+Z 撤销；转换后可继续嵌套（最多 3 层） | ✅ 本版落地 |
 | v1.3.73 | **Word 预览里的表格转在线表格**（含单元格内嵌套表还原为子表）；**OneNote `.one` 嵌套表格** 解析成 `{text, table}` 而不是摊平 | ✅ 本版落地 |
 | v1.3.74 | **OneNote 式行内标签 + 标签汇总**：待办 / 重要 / 问题 / 想法 / 自定义；段落前显示标签；「标签汇总」面板跨页收拢，待办可勾选并回写原页；搜索支持按标签过滤 | ✅ 本版落地 |
-| v1.3.75 | **录音时间轴联动**：实时转写每段带时间戳；逐字稿点击段落跳到录音对应位置，播放时高亮当前段；页面音频卡片提供迷你播放条 | 待做 |
+| v1.3.75 | **录音时间轴联动**：实时转写每段带时间戳；逐字稿点击段落跳到录音对应位置，播放时高亮当前段；回放弹窗逐字稿时间轴 | ✅ 本版落地（页面内迷你播放条留待 P1） |
 | v1.3.76 | **在线表格样式**：单元格底色 / 加粗 / 对齐 / 整行整列选中；页面固定（置顶）与最近访问；批量复制/移动页面 | 待做 |
 
 ### P1（体验补齐）
@@ -181,3 +181,15 @@
 - 图标：`i-star / i-question / i-flag` 三个新符号；样式见 `app.css` 第 24 节（`.blk-tag*`、`.t-*`、`.tag-pick*`、`.tag-sum*`、`.tag-row*`、`.is-tagdone`、`.is-tag-focus`）。
 - 截图：`docs/tags_inline_v1374.png`（段落标签 + 待办勾选）、`docs/tags_summary_v1374.png`（标签汇总面板）。
 - `tests/ui_smoke.py` 第 39 项：标签条 / 幽灵按钮渲染、待办勾选划线、选择弹窗预设+自定义+取消、汇总统计/筛选/勾选/跳转。
+
+## 8. v1.3.75 落地说明（录音时间轴联动）
+
+- 分段计时：`meeting.js` 的 `enqueueSeg()` 每收一段按已入队片段 `durationMs` 累加得到 `t0`（合并音频是片段顺序无损拼接，累计时长即其起始位置；暂停不计时）。`liveSegs` 项新增 `t0`。
+- 逐字稿：`collectSegTranscripts()` 返回 `{ text, segs, errors, total }`，`text` 每段行首拼 `[mm:ss]`，`segs = [{ t: 秒, text }]`；录音中「文字记录」面板每段前也显示 `[mm:ss]`。
+- 保存：`meetingBlocks()` 把 `segments` 存在音频附件块上（供回放高亮）；逐字稿文字块带 `audioAsset`（对应录音资产）时才渲染时间戳链接；「重试转写」（整段重转）会清空 `take.timeline`，按纯文本保存。
+- 渲染：`blocks.js` 的 `decorateAudioTimestamps()` 只对 `b.audioAsset` 的文字块把 `[mm:ss]` / `[h:mm:ss]` 包成 `.audio-ts[data-ts]`；`normalizeHtml()` 失焦时还原为纯文本；`richfmt.js` 的 `isPreservedSpan` 纳入 `audio-ts`，格式操作不会拆掉它。
+- 跳播：点 `.audio-ts` → `openAudioAtTimestamp()` 找同页同 `asset` 的音频块 → `openAudioPreview(b, { startAt, autoPlay: true })`。
+- 回放弹窗：`openAudioPreview` 增加 `segments` 时间轴列表；`loadedmetadata` 后定位 `startAt` 并自动播放（自动播放被拦时提示点播放继续）；`timeupdate` 按当前时间找所在段切换 `.is-on`（已播段 `.is-past`）并滚动到可视；点任一段 `currentTime = t + 0.01` 并播放。
+- 样式：`app.css` 第 26 节（`.audio-ts`、`.audio-timeline`、`.audio-seg`、`.rec-live-ts`）。
+- 测试：`tests/ui_smoke.py` 第 41 项；截图 `docs/audio_timeline_v1375.png`。
+- 后续：桌面端 / 整段转写可走 Whisper `verbose_json` + `timestamp_granularities=segment` 返回片段级时间，接入同一套 `segments` 即可。

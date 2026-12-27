@@ -26,6 +26,9 @@ const BLOCK_DEFAULTS = {
 };
 
 const assetCache = new Map();
+/* 图片 / 附件插入后自动生成的「说明文字」空块：不单独占撤销帧，失焦自动收起时也不留撤销帧，
+   这样粘贴一张图后按一次 Ctrl+Z 就能直接撤回整张图（而不是只撤掉说明空块，看起来像没反应）。 */
+const companionIds = new Set();
 /* 最近一次块操作（拖动/点击块）的时间，用来抑制紧接着双击空白误建新块 */
 let lastBlockActionAt = 0;
 /* 最近一次“按下发生在某个块里面”的时间。
@@ -407,6 +410,32 @@ export function decorate(html) {
   return d.innerHTML;
 }
 
+const TS_MARK_RE = /\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g;
+function tsMarkToSec(ts) {
+  const parts = String(ts).split(":").map((n) => Number(n) || 0);
+  return parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+}
+/** 把逐字稿里行首/行中的 [mm:ss] 时间戳包成可点的 .audio-ts（仅带 audioAsset 的录音逐字稿块渲染） */
+function decorateAudioTimestamps(html) {
+  const d = document.createElement("div");
+  d.innerHTML = html || "";
+  const walk = (node) => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === 3) {
+        const text = child.nodeValue;
+        if (!/\[\d{1,2}:\d{2}/.test(text)) continue;
+        const frag = document.createElement("span");
+        frag.innerHTML = esc(text).replace(TS_MARK_RE, (_, ts) => `<span class="audio-ts" data-ts="${tsMarkToSec(ts)}" title="点击从 ${ts} 开始回听录音">[${ts}]</span>`);
+        child.replaceWith(...frag.childNodes);
+      } else if (child.nodeType === 1 && !/^(A|CODE|PRE)$/.test(child.tagName) && !child.classList?.contains("audio-ts")) {
+        walk(child);
+      }
+    }
+  };
+  walk(d);
+  return d.innerHTML;
+}
+
 function renderText(b) {
   const d = S.db?.prefs?.defaults || {};
   // 默认文字：14px、宋体（SimSun）；块里显式设置过字体/字号则按块的来
@@ -418,7 +447,9 @@ function renderText(b) {
     b.lineHeight ? `line-height:${Number(b.lineHeight) || 1.6}` : "",
     b.bold ? "font-weight:600" : "",
   ].filter(Boolean).join(";");
-  const el = blockEl(b, `${renderTagBar(b)}<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${decorate(b.html || "")}</div>`);
+  let bodyHtml = decorate(b.html || "");
+  if (b.audioAsset) bodyHtml = decorateAudioTimestamps(bodyHtml);
+  const el = blockEl(b, `${renderTagBar(b)}<div class="b-text" contenteditable="true" spellcheck="false" data-ph="点击输入文字…" style="${style}">${bodyHtml}</div>`);
   if (b.h) el.classList.add("sized-h");
   if (b.tagDone && Array.isArray(b.tags) && b.tags.includes("待办")) el.classList.add("is-tagdone");
   const ed = el.querySelector(".b-text");
@@ -462,7 +493,9 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
       // 只摘掉这个块自己，不做整页重绘——否则会把刚点出来的新块焦点一起冲掉。
       const page = currentPage();
       if (page && page.blocks.length > 1) {
-        pushUndo(page); // 先留一帧：撤销时能把刚收起的空块恢复回来
+        const companion = companionIds.has(b.id);
+        companionIds.delete(b.id);
+        if (!companion) pushUndo(page); // 普通空块先留一帧：撤销时能把刚收起的空块恢复回来；附带说明块不留帧
         page.blocks = page.blocks.filter((x) => x.id !== b.id);
         if (S.selBlock === b.id) S.selBlock = null;
         markDirty();
@@ -481,6 +514,9 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
     renderPageList();
   });
   ed.addEventListener("paste", (e) => {
+    // 粘贴（文字 / 图片 / 富文本）前先压一帧撤销快照：即使浏览器默认粘贴或挂图路径不触发 beforeinput，
+    // Ctrl+Z 也能一次撤回这次粘贴。
+    pushUndoGrouped(`paste:${b.id}:${Date.now()}`, 0);
     const cd = e.clipboardData || window.clipboardData;
     const types = Array.from(cd?.types || []);
     // 图片 / 文件 / 富文本（含表格）交给浏览器原样粘贴：文字、表格、图片可以混排
@@ -490,6 +526,12 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
     document.execCommand("insertText", false, cd?.getData("text/plain") || "");
   });
   ed.addEventListener("click", (e) => {
+    const ats = e.target.closest(".audio-ts");
+    if (ats) {
+      e.preventDefault();
+      openAudioAtTimestamp(b, Number(ats.dataset.ts) || 0);
+      return;
+    }
     const link = e.target.closest(".pg-link");
     if (link) {
       e.preventDefault();
@@ -543,6 +585,8 @@ function normalizeHtml(html) {
   // 链接 span 还原成 [[名称]]，标签 span 还原成 #标签
   d.querySelectorAll(".pg-link").forEach((s) => s.replaceWith(document.createTextNode(`[[${s.dataset.page}]]`)));
   d.querySelectorAll(".tag").forEach((s) => s.replaceWith(document.createTextNode(s.textContent)));
+  // 录音时间戳 [mm:ss] 的点击样式只是渲染层效果，保存/失焦时还原成纯文本
+  d.querySelectorAll(".audio-ts").forEach((s) => s.replaceWith(document.createTextNode(s.textContent)));
   return d.innerHTML;
 }
 
@@ -1093,26 +1137,94 @@ function isAudioBlock(b) {
   return AUDIO_EXT.includes(ext);
 }
 
-function openAudioPreview(b) {
+function fmtAudioClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  const p = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${p(m)}:${p(ss)}` : `${p(m)}:${p(ss)}`;
+}
+
+/** 逐字稿里点 [mm:ss]：打开对应录音的播放弹窗并跳到该时间点播放 */
+function openAudioAtTimestamp(transcriptBlock, startAt) {
+  const page = currentPage();
+  const asset = transcriptBlock?.audioAsset;
+  const target = (page?.blocks || []).find((x) => x.type === "file" && isAudioBlock(x) && (!asset || x.asset === asset));
+  if (!target) { toast("找不到对应的录音文件（可能已删除）", "err"); return; }
+  openAudioPreview(target, { startAt: Math.max(0, Number(startAt) || 0), autoPlay: true });
+}
+
+/** 音频回放弹窗：音频控件 + （有分段数据时）可点击的逐字稿时间轴；播放时高亮当前段 */
+function openAudioPreview(b, opts = {}) {
   const name = b.name || "录音";
+  const segs = (Array.isArray(b.segments) ? b.segments : [])
+    .map((x) => ({ t: Math.max(0, Number(x?.t) || 0), text: String(x?.text || "").trim() }))
+    .filter((x) => x.text);
+  const startAt = Number.isFinite(Number(opts.startAt)) && opts.startAt !== null && opts.startAt !== undefined ? Math.max(0, Number(opts.startAt)) : null;
+  const segHtml = segs.length
+    ? `<div class="audio-timeline" id="file-audio-timeline" aria-label="逐字稿时间轴">${segs.map((s, i) => `<button type="button" class="audio-seg" data-i="${i}" data-t="${s.t}" title="从 ${fmtAudioClock(s.t)} 开始播放"><span class="audio-seg-t">${fmtAudioClock(s.t)}</span><span class="audio-seg-tx">${esc(s.text).replace(/\n/g, "<br>")}</span></button>`).join("")}</div>`
+    : "";
   openModal({
     title: name,
-    body: `<div class="audio-preview">
+    wide: segs.length > 0,
+    body: `<div class="audio-preview" data-start="${startAt ?? ""}">
         <audio id="file-audio" controls preload="metadata" style="width:100%"></audio>
         <div class="audio-status" id="file-audio-status">正在载入录音…</div>
+        ${segHtml}
       </div>`,
     foot: `<button class="btn" data-k="close">关闭</button>`,
     onMount: (bd, ft) => {
       ft.querySelector('[data-k="close"]').onclick = () => closeModal();
       const audio = bd.querySelector("#file-audio");
       const st = bd.querySelector("#file-audio-status");
+      const rows = [...bd.querySelectorAll(".audio-seg")];
+      let lastActive = -1;
+      const idxAt = (t) => {
+        let idx = -1;
+        for (let i = 0; i < segs.length; i++) { if (segs[i].t <= t + 0.25) idx = i; else break; }
+        return idx;
+      };
+      const setActive = (idx, scroll = false) => {
+        rows.forEach((r, i) => { r.classList.toggle("is-on", i === idx); r.classList.toggle("is-past", idx >= 0 && i < idx); });
+        if (scroll && idx >= 0 && rows[idx]) { try { rows[idx].scrollIntoView({ block: "nearest" }); } catch {} }
+      };
+      if (startAt != null && segs.length) { lastActive = idxAt(startAt); setActive(lastActive, true); }
+      rows.forEach((row, i) => {
+        row.onclick = () => {
+          const t = Number(row.dataset.t) || 0;
+          try { audio.currentTime = t + 0.01; } catch {}
+          lastActive = i; setActive(i, true);
+          const p = audio.play?.();
+          if (p && p.catch) p.catch(() => {});
+        };
+      });
+      audio.addEventListener("timeupdate", () => {
+        if (!segs.length) return;
+        const idx = idxAt(Number(audio.currentTime) || 0);
+        if (idx !== lastActive) { lastActive = idx; setActive(idx, true); }
+      });
       (async () => {
         try {
           const url = await blobUrlForAsset(b.asset);
           if (!bd.isConnected) return;
           if (!url) throw new Error("找不到录音文件");
           audio.src = url;
-          st.textContent = b.size ? `录音大小 ${fmtBytes(b.size)}，点播放回听` : "点播放回听";
+          let readyDone = false;
+          const whenReady = () => {
+            if (readyDone) return;
+            readyDone = true;
+            if (startAt != null && startAt > 0) {
+              const max = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.max(0, audio.duration - 0.05) : startAt;
+              try { audio.currentTime = Math.min(startAt, max); } catch {}
+              lastActive = idxAt(startAt); setActive(lastActive, true);
+            }
+            if (opts.autoPlay) {
+              const p = audio.play?.();
+              if (p && p.catch) p.catch(() => { st.textContent = `已定位到 ${fmtAudioClock(startAt || 0)}，点播放继续`; });
+            }
+          };
+          audio.addEventListener("loadedmetadata", whenReady, { once: true });
+          if (audio.readyState >= 1) whenReady();
+          st.textContent = `${b.size ? `录音大小 ${fmtBytes(b.size)}` : "录音"}${segs.length ? " · 点下面任意一段从该时间开始播放" : "，点播放回听"}`;
         } catch (e) {
           st.textContent = `无法载入录音：${String(e?.message || e)}`;
         }
@@ -2296,7 +2408,8 @@ export function nextSpot(h = 120) {
 export function addBlock(type, opts = {}, extra = {}) {
   const page = currentPage();
   if (!page) return null;
-  pushUndo();
+  // opts.noUndo：作为复合操作的一部分（例如插入图片后自动附带的说明文字块）不再单独压撤销帧
+  if (!opts.noUndo) pushUndo();
   // 新建文字块时套用「默认文字格式」；已有的块不受影响
   if (type === "text") {
     const d = S.db?.prefs?.defaults || {};
@@ -2347,8 +2460,9 @@ export function addTextBelow(anchorId, opts = {}) {
     const gap = Number.isFinite(opts.gap) ? opts.gap : 8;
     pos = { x: Math.max(0, Math.round(b.x || 0)), y: Math.max(0, Math.round((b.y || 0) + h + gap)) };
   }
-  const tb = addBlock("text", pos, { html: "", focus: opts.focus !== false, fresh: true });
+  const tb = addBlock("text", { ...pos, noUndo: true }, { html: "", focus: opts.focus !== false, fresh: true });
   if (tb) {
+    companionIds.add(tb.id);
     const ed = document.querySelector(`.block[data-id="${tb.id}"] .b-text`);
     if (ed) ed.setAttribute("data-ph", opts.placeholder || "在下方写点说明…");
     try { document.querySelector(`.block[data-id="${tb.id}"]`)?.scrollIntoView({ block: "nearest" }); } catch {}
@@ -2431,16 +2545,18 @@ export function duplicateBlock(id) {
    只用 richfmt 的「文本偏移快照」套格式，绝不把脱离文档的旧 Range 塞回 selection ——
    那正是 Android WebView 上「右键编辑闪退 / 闪跳」的根因。 */
 let menuTextRange = null;
+let menuSelectedText = "";
 /** 右键菜单从弹出到点项可能停留较久，把 blur 保护窗口放宽，避免 decorate 重建 DOM。 */
 function markMenuBusy() { window.__fmtBusyUntil = Date.now() + 10000; }
 
 function captureTextSelection() {
   markMenuBusy();
   const sel = getSelection();
-  if (!sel.rangeCount || sel.isCollapsed) { menuTextRange = null; rf.clear(); return; }
+  if (!sel.rangeCount || sel.isCollapsed) { menuTextRange = null; menuSelectedText = ""; rf.clear(); return; }
   const node = sel.anchorNode;
   const el = (node.nodeType === 1 ? node : node.parentElement)?.closest?.(".b-text[contenteditable]");
   menuTextRange = el ? sel.getRangeAt(0).cloneRange() : null;
+  menuSelectedText = menuTextRange ? sel.toString() : "";
   // 偏移快照：即使 blur 后 decorate() 重建了 DOM，仍能按字符位置定位选区
   if (menuTextRange) rf.capture(menuTextRange);
   else rf.clear();
@@ -2516,6 +2632,74 @@ function pickColorDialog(kind, cb) {
   });
 }
 
+/* ---------- 右键菜单：剪切 / 复制 / 粘贴（最直白的文本操作放在最前面） ---------- */
+const blockPlainText = (b) => stripHtml(b?.html || "").replace(/\u200b/g, "").trim();
+
+async function clipWriteText(text) {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
+async function copyBlockText(b) {
+  const text = menuSelectedText || blockPlainText(b);
+  if (!text) { toast("没有可复制的文字", "err"); return; }
+  const ok = await clipWriteText(text);
+  toast(ok ? (menuSelectedText ? "已复制选中文字" : "已复制整段文字") : "复制失败：请按 Ctrl+C 复制", ok ? "ok" : "err");
+}
+
+async function cutBlockText(b) {
+  const text = menuSelectedText;
+  if (!text) { toast("先在块里选中要剪切的文字，再点剪切", "err"); return; }
+  const ok = await clipWriteText(text);
+  if (!ok) { toast("剪切失败：无法写入剪贴板", "err"); return; }
+  markMenuBusy();
+  fmtApply("insertText", ""); // 用纯 DOM 引擎删掉选区（保留撤销帧）
+  menuSelectedText = "";
+  toast("已剪切", "ok");
+}
+
+async function pasteIntoBlock(b) {
+  let text = "";
+  try {
+    if (!navigator.clipboard?.readText) throw new Error("no clipboard api");
+    text = await navigator.clipboard.readText();
+  } catch {
+    toast("无法读取剪贴板：请点进块里按 Ctrl+V 粘贴（手机长按输入框粘贴）", "err");
+    return;
+  }
+  if (!text) { toast("剪贴板是空的", "err"); return; }
+  markMenuBusy();
+  if (!rf.active()) {
+    // 没有选区时粘贴到本块末尾（光标放到块尾并建立格式引擎快照）
+    const ed = document.querySelector(`.block[data-id="${b.id}"] .b-text[contenteditable], .block[data-id="${b.id}"] .combo-text[contenteditable]`);
+    if (!ed) { toast("请先点进文字块再粘贴", "err"); return; }
+    try {
+      ed.focus();
+      const r = document.createRange();
+      r.selectNodeContents(ed);
+      r.collapse(false);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      rf.capture(r);
+    } catch {}
+  }
+  fmtApply("insertText", text);
+  toast("已粘贴", "ok");
+}
+
 export function blockMenu(id, x, y) {
   const b = findBlock(id);
   if (!b) return;
@@ -2528,6 +2712,13 @@ export function blockMenu(id, x, y) {
   }
   if (b.type === "text" || b.type === "combo") {
     captureTextSelection();
+    // 最常用的剪切 / 复制 / 粘贴放最上面；字号、标题、对齐、列表等交给顶部工具栏 / 手机格式面板，不再把右键菜单撑成一面墙
+    items.push(
+      { label: menuSelectedText ? "剪切" : "剪切（先选中文字）", run: () => cutBlockText(b) },
+      { label: menuSelectedText ? "复制" : "复制整段文字", run: () => copyBlockText(b) },
+      { label: "粘贴", run: () => pasteIntoBlock(b) },
+      "-"
+    );
     if (menuTextRange) {
       items.push(
         { label: "加粗", run: () => fmtApply("bold") },
@@ -2538,22 +2729,7 @@ export function blockMenu(id, x, y) {
         { label: "文字颜色…", run: () => pickColorDialog("ink", (c) => fmtApply("foreColor", c)) },
         { label: "高亮颜色…", run: () => pickColorDialog("hi", (c) => fmtApply("hiliteColor", c)) },
         { label: "清除格式", run: () => fmtCmd("removeFormat") },
-        "-",
-        ...[12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72].map((sz) => ({ label: `字号 ${sz}`, run: () => fmtWrap(`font-size:${sz}px`) })),
-        "-",
-        { label: "正文", run: () => fmtApply("formatBlock", "p") },
-        { label: "标题 1", run: () => fmtApply("formatBlock", "<h1>") },
-        { label: "标题 2", run: () => fmtApply("formatBlock", "<h2>") },
-        { label: "标题 3", run: () => fmtApply("formatBlock", "<h3>") },
-        "-",
-        { label: "上标 x²", run: () => fmtApply("superscript") },
-        { label: "下标 x₂", run: () => fmtApply("subscript") },
-        { label: "左对齐", run: () => fmtApply("justifyLeft") },
-        { label: "居中", run: () => fmtApply("justifyCenter") },
-        { label: "右对齐", run: () => fmtApply("justifyRight") },
-        { label: "项目符号", run: () => fmtApply("insertUnorderedList") },
-        { label: "编号列表", run: () => fmtApply("insertOrderedList") },
-        "-",
+        "-"
       );
     }
   }

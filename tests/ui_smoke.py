@@ -2020,6 +2020,207 @@ def main():
             and v74m.get("moreOpened2") is True and v74m.get("moreClosedOnView") is True and v74m.get("viewAfterNav") == "notebooks"
             and v74m.get("back2") is True and v74m.get("viewAfterBack2") == "notebooks", v74m))
 
+        # 41. v1.3.75 audio timeline: [mm:ss] markers in transcript are clickable, open audio modal at timestamp, segment list highlights + click-to-seek, plain transcript not decorated
+        v75 = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const o = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [
+            { id:'b_audio75', type:'file', x:20, y:20, w:150, h:128, asset:'assetTEST75', name:'面聊记录.m4a', size:12345, displaySize:'12.1 KB', segments:[{t:15,text:'大家好，今天聊三件事'},{t:65,text:'第二部分：排期'}] },
+            { id:'b_ts75', type:'text', x:20, y:170, w:600, html:'<div><b>逐字稿</b></div><div>[00:15] 大家好，今天聊三件事</div><div>[01:05] 第二部分：排期</div>', audioAsset:'assetTEST75' },
+            { id:'b_ts75_plain', type:'text', x:20, y:300, w:600, html:'<div>[00:15] 没有绑定录音的普通文本</div>' }
+          ];
+          B.renderCanvas();
+          await wait(180);
+          const tsBlock = document.querySelector('.block[data-id="b_ts75"]');
+          const spans = tsBlock.querySelectorAll('.audio-ts');
+          o.tsCount = spans.length;
+          o.tsTexts = Array.from(spans).map(s => s.textContent).join('|');
+          o.tsSecs = Array.from(spans).map(s => s.dataset.ts).join(',');
+          o.plainCount = document.querySelectorAll('.block[data-id="b_ts75_plain"] .audio-ts').length;
+          o.plainText = document.querySelector('.block[data-id="b_ts75_plain"] .b-text').textContent;
+          spans[1].click();
+          await wait(260);
+          o.modalOpen = !document.querySelector('#modal-overlay').hidden;
+          o.modalTitle = document.querySelector('#modal-title').textContent;
+          o.segCount = document.querySelectorAll('.audio-seg').length;
+          o.segLabels = Array.from(document.querySelectorAll('.audio-seg')).map(x => x.querySelector('.audio-seg-t').textContent + ':' + x.dataset.t).join('|');
+          o.startAttr = document.querySelector('.audio-preview').dataset.start;
+          o.startOn = Array.from(document.querySelectorAll('.audio-seg')).map(x => x.classList.contains('is-on') ? '1' : '0').join('');
+          o.startPast = Array.from(document.querySelectorAll('.audio-seg')).map(x => x.classList.contains('is-past') ? '1' : '0').join('');
+          document.querySelectorAll('.audio-seg')[0].click();
+          await wait(120);
+          o.afterClickSeg0 = Array.from(document.querySelectorAll('.audio-seg')).map(x => x.classList.contains('is-on') ? '1' : '0').join('');
+          document.querySelector('#modal-overlay [data-k="close"]').click();
+          await wait(180);
+          o.closed = document.querySelector('#modal-overlay').hidden;
+          const card = document.querySelector('.block[data-id="b_audio75"] .b-card') || document.querySelector('.block[data-id="b_audio75"]');
+          card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          await wait(240);
+          o.cardOpen = !document.querySelector('#modal-overlay').hidden;
+          o.cardSegs = document.querySelectorAll('.audio-seg').length;
+          o.cardStart = document.querySelector('.audio-preview')?.dataset.start;
+          o.cardNoOn = document.querySelectorAll('.audio-seg.is-on').length === 0;
+          document.querySelector('#modal-overlay [data-k="close"]').click();
+          await wait(150);
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.75 audio timeline: transcript [mm:ss] spans, click opens modal at 01:05 with highlighted segment, clicking segment seeks/highlights, plain text untouched, audio card dblclick lists segments",
+            v75.get("tsCount") == 2 and v75.get("tsTexts") == "[00:15]|[01:05]" and v75.get("tsSecs") == "15,65"
+            and v75.get("plainCount") == 0 and v75.get("plainText") == "[00:15] 没有绑定录音的普通文本"
+            and v75.get("modalOpen") is True and v75.get("modalTitle") == "面聊记录.m4a"
+            and v75.get("segCount") == 2 and v75.get("segLabels") == "00:15:15|01:05:65"
+            and v75.get("startAttr") == "65" and v75.get("startOn") == "01" and v75.get("startPast") == "10"
+            and v75.get("afterClickSeg0") == "10" and v75.get("closed") is True
+            and v75.get("cardOpen") is True and v75.get("cardSegs") == 2 and v75.get("cardStart") == "" and v75.get("cardNoOn") is True, v75))
+
+        # 42. v1.3.75 block right-click menu lean: cut / copy / paste first, no font-size/heading/alignment list;
+        #     selection copy, paste at selection, cut removes selection, no-selection copies whole block
+        v75ctx = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const o = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          try {
+            Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+              writeText: async (t) => { window.__clipTest = String(t); },
+              readText: async () => String(window.__clipTest || ''),
+            } });
+          } catch (e) { o.clipMockErr = String(e); }
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [{ id:'b_ctx75', type:'text', x:20, y:20, w:520, html:'<p>吃饭了今天吃面</p>' }];
+          B.renderCanvas();
+          await wait(160);
+          const selText = (text, sub, fromEnd) => {
+            const ed = document.querySelector('.block[data-id="b_ctx75"] .b-text');
+            const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+            let n, node = null;
+            while ((n = walker.nextNode())) { if ((n.nodeValue || '').includes(sub)) { node = n; break; } }
+            if (!node) return false;
+            const idx = fromEnd ? node.nodeValue.lastIndexOf(sub) : node.nodeValue.indexOf(sub);
+            const r = document.createRange();
+            r.setStart(node, idx); r.setEnd(node, idx + sub.length);
+            const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+            return true;
+          };
+          const menuLabels = () => Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim());
+          const clickMenu = (label) => {
+            const it = Array.from(document.querySelectorAll('#menu .ctx-item')).find(x => x.textContent.trim() === label);
+            if (it) { it.click(); return true; }
+            return false;
+          };
+          o.sel1 = selText('', '今天', false);
+          B.blockMenu('b_ctx75', 100, 100);
+          await wait(80);
+          const labels1 = menuLabels();
+          o.labels1 = labels1.join('|');
+          o.hasCutCopyPaste = labels1.includes('剪切') && labels1.includes('复制') && labels1.includes('粘贴');
+          o.noBloat = !labels1.some(x => /字号|标题 [123]|正文|左对齐|居中|右对齐|项目符号|编号列表|上标|下标/.test(x));
+          o.menuCount = labels1.length;
+          o.clickedCopy = clickMenu('复制');
+          await wait(90);
+          o.clipAfterCopy = window.__clipTest;
+          o.sel2 = selText('', '吃面', false);
+          window.__clipTest = '（加餐）';
+          B.blockMenu('b_ctx75', 100, 100);
+          await wait(70);
+          o.clickedPaste = clickMenu('粘贴');
+          await wait(140);
+          const ed2 = document.querySelector('.block[data-id="b_ctx75"] .b-text');
+          o.textAfterPaste = ed2.textContent;
+          o.sel3 = selText('', '吃饭了', false);
+          B.blockMenu('b_ctx75', 100, 100);
+          await wait(70);
+          o.clickedCut = clickMenu('剪切');
+          await wait(150);
+          const ed3 = document.querySelector('.block[data-id="b_ctx75"] .b-text');
+          o.clipAfterCut = window.__clipTest;
+          o.textAfterCut = ed3.textContent;
+          getSelection()?.removeAllRanges();
+          B.blockMenu('b_ctx75', 100, 100);
+          await wait(70);
+          const labels2 = menuLabels();
+          o.noSelLabels = labels2.join('|');
+          o.clickedCopyAll = clickMenu(labels2.find(x => x.startsWith('复制')) || '复制整段文字');
+          await wait(90);
+          o.clipWhole = window.__clipTest;
+          o.menuHidden = document.querySelector('#menu').hidden;
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          window.__fmtBusyUntil = 0;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.75 context menu: cut/copy/paste at top, no font-size/heading/alignment bloat; selection copy works, paste replaces selection, cut copies and removes, no-selection copies whole block",
+            v75ctx.get("sel1") is True and v75ctx.get("hasCutCopyPaste") is True and v75ctx.get("noBloat") is True and v75ctx.get("menuCount", 99) <= 16
+            and v75ctx.get("clickedCopy") is True and v75ctx.get("clipAfterCopy") == "今天"
+            and v75ctx.get("sel2") is True and v75ctx.get("clickedPaste") is True and "（加餐）" in (v75ctx.get("textAfterPaste") or "")
+            and "吃饭了今天" in (v75ctx.get("textAfterPaste") or "")
+            and v75ctx.get("sel3") is True and v75ctx.get("clickedCut") is True and v75ctx.get("clipAfterCut") == "吃饭了"
+            and "吃饭了" not in (v75ctx.get("textAfterCut") or "") and "（加餐）" in (v75ctx.get("textAfterCut") or "")
+            and "剪切（先选中文字）" in (v75ctx.get("noSelLabels") or "") and "复制整段文字" in (v75ctx.get("noSelLabels") or "")
+            and v75ctx.get("clickedCopyAll") is True and "（加餐）" in (v75ctx.get("clipWhole") or "")
+            and v75ctx.get("menuHidden") is True, v75ctx))
+
+        # 43. v1.3.75 undo for pasted image: image + auto caption share one undo frame; empty caption removal leaves no frame; one undo removes image; paste in text block pushes snapshot before paste
+        v75u = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [{ id:'b_u43', type:'text', x:20, y:20, w:520, html:'<p>底稿</p>' }];
+          B.renderCanvas();
+          await wait(160);
+          st.S.undo.length = 0; st.S.redo.length = 0;
+          const img = B.addBlock('image', {}, { dataUrl:'data:image/gif;base64,R0lGODlhAQABAAAAACw=', caption:'', w:200 });
+          const cap = B.addTextBelow(img.id, { placeholder:'在下方写点说明…' });
+          o.undoAfterInsert = st.S.undo.length;
+          const capEd = document.querySelector('.block[data-id="' + cap.id + '"] .b-text');
+          capEd.focus();
+          await wait(60);
+          o.undoBeforeBlur = st.S.undo.length;
+          capEd.blur();
+          await wait(180);
+          o.capRemoved = !st.currentPage().blocks.some(b => b.id === cap.id);
+          o.undoAfterBlur = st.S.undo.length;
+          o.imageKept = st.currentPage().blocks.some(b => b.id === img.id);
+          o.undoOnce = st.undo();
+          await wait(200);
+          const p2 = st.currentPage();
+          o.afterUndoTypes = p2.blocks.map(b => b.type).join(',');
+          o.afterUndoHasImage = p2.blocks.some(b => b.id === img.id);
+          const ed = document.querySelector('.block[data-id="b_u43"] .b-text');
+          ed.focus();
+          st.S.undo.length = 0; st.S.redo.length = 0;
+          const dt = new DataTransfer();
+          dt.setData('text/plain', '粘贴内容');
+          const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          o.pasteDispatched = ed.dispatchEvent(ev);
+          await wait(200);
+          o.undoAfterPaste = st.S.undo.length;
+          o.textAfterPaste = ed.textContent;
+          o.pasteUndo = st.undo();
+          await wait(200);
+          o.textAfterPasteUndo = document.querySelector('.block[data-id="b_u43"] .b-text').textContent;
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.75 undo pasted image: single undo frame for image+auto caption, empty caption blur adds no frame, one undo removes image, paste text pushes snapshot and undo restores",
+            v75u.get("undoAfterInsert") == 1 and v75u.get("undoBeforeBlur") == 1 and v75u.get("capRemoved") is True
+            and v75u.get("undoAfterBlur") == 1 and v75u.get("imageKept") is True and v75u.get("undoOnce") is True
+            and v75u.get("afterUndoTypes") == "text" and v75u.get("afterUndoHasImage") is False
+            and v75u.get("undoAfterPaste", 0) >= 1
+            and "粘贴内容" in (v75u.get("textAfterPaste") or "") and v75u.get("pasteUndo") is True
+            and v75u.get("textAfterPasteUndo") == "底稿", v75u))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

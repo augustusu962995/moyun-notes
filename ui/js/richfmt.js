@@ -24,7 +24,7 @@ const isBlockTag = (n) => n && n.nodeType === 1 && BLOCK_RE.test(n.tagName);
 const cssProp = (p) => (/[A-Z]/.test(String(p)) ? String(p).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase()) : String(p));
 const isPreservedSpan = (el) => {
   const cls = el.getAttribute("class") || "";
-  return /(^|\s)(pg-link|tag)(\s|$)/.test(cls) || el.hasAttribute("data-page");
+  return /(^|\s)(pg-link|tag|audio-ts)(\s|$)/.test(cls) || el.hasAttribute("data-page") || el.hasAttribute("data-ts");
 };
 
 function editorOf(node) {
