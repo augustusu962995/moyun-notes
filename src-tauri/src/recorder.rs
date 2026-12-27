@@ -55,6 +55,10 @@ impl<R: Runtime> Recorder<R> {
         }
     }
     pub fn pause(&self) -> Result<Value, String> { self.call("pause", serde_json::json!({})) }
+    pub fn rotate(&self) -> Result<Value, String> { self.call("rotate", serde_json::json!({})) }
+    pub fn cleanup(&self, paths: Vec<String>) -> Result<Value, String> {
+        self.call("cleanup", serde_json::json!({ "paths": paths }))
+    }
     pub fn resume(&self) -> Result<Value, String> { self.call("resume", serde_json::json!({})) }
     pub fn stop(&self) -> Result<Value, String> { self.call("stop", serde_json::json!({})) }
     pub fn cancel(&self) -> Result<Value, String> { self.call("cancel", serde_json::json!({})) }

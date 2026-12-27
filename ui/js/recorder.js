@@ -3,7 +3,7 @@
  * 两种模式对外统一成：start() / pause() / resume() / tick() / stop() / cancel()。
  *
  * stop() 返回：
- *   Android 原生：{ mode: "native", path, name, size, durationMs }
+ *   Android 原生：{ mode: "native", path, name, size, durationMs, merged, segmentCount, last }
  *   Web 浏览器： { mode: "web", blob, name, size, durationMs }
  */
 import * as api from "./api.js";
@@ -119,6 +119,13 @@ export class Recorder {
     this.paused = false;
   }
 
+  /** 分段录音（仅 Android 原生）：收尾当前片段并立刻开下一段，返回刚结束片段信息供实时转写 */
+  async rotate() {
+    if (!this.mode) return { skip: true };
+    if (this.mode !== "native") return { skip: true, elapsedMs: this.elapsedMs() };
+    return (await api.recRotate()) || { skip: true };
+  }
+
   /** 定时调用：返回 { level: 0..100, elapsedMs, paused } */
   async tick() {
     if (!this.mode) return { level: 0, elapsedMs: 0, paused: false };
@@ -160,6 +167,9 @@ export class Recorder {
         name: String(r?.name || "rec.m4a"),
         size: Number(r?.size) || 0,
         durationMs: Number(r?.durationMs) || 0,
+        merged: r?.merged !== false,
+        segmentCount: Number(r?.segmentCount) || 1,
+        last: r?.last || null,
       }));
     }
     const mr = this.mr;

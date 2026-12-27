@@ -187,6 +187,9 @@ export async function recPause() { return invoke("rec_pause"); }
 export async function recResume() { return invoke("rec_resume"); }
 export async function recStop() { return invoke("rec_stop"); }
 export async function recCancel() { return invoke("rec_cancel"); }
+/** 分段录音：收尾当前片段并立刻开下一段（返回刚完成片段路径，供实时转写） */
+export async function recRotate() { return invoke("rec_rotate"); }
+export async function recCleanup(paths) { return invoke("rec_cleanup", { paths: paths || [] }); }
 export async function recAmp() { return invoke("rec_amp"); }
 
 /** 把录好的音频入库为资产（不回传大 base64） */

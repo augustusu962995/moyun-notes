@@ -127,6 +127,10 @@ export function openRecordModal() {
           </div>
           <div class="rec-wave" id="rec-wave" aria-hidden="true">${Array.from({ length: 9 }, () => "<i></i>").join("")}</div>
           <p class="rec-live-tip" id="rec-live-tip">把手机放在桌上，离说话的人近一点，收音更清楚。</p>
+          <div class="rec-live-record">
+            <div class="rec-live-record-head"><span>文字记录</span><em id="rec-live-trans-state">实时转写</em></div>
+            <div class="rec-live-transcript" id="rec-live-transcript"></div>
+          </div>
           <div class="rec-live-actions">
             <button type="button" class="btn" id="rec-pause">暂停</button>
             <button type="button" class="btn primary rec-stop-btn" id="rec-stop">■ 结束并整理</button>
@@ -187,11 +191,24 @@ export function openRecordModal() {
       const pauseBtn = body.querySelector("#rec-pause");
       const statusEl = body.querySelector("#rec-proc-status");
 
+      const liveTextEl = body.querySelector("#rec-live-transcript");
+      const liveTextState = body.querySelector("#rec-live-trans-state");
+
       let rec = null;
       let tickTimer = null;
       let state = "idle";
       /** 本次录音的上下文：{ meta, take, audioSrc, audioLoaded, transcript, summary, title, durationMs } */
       let take = null;
+      /* ---- 实时文字记录（Android 分段录音 → 每段转写 → 边录边显示） ---- */
+      const ROTATE_MS = 15000; // 每 15 秒切一段送去转写
+      let liveSegs = [];       // [{ path, name, dur, text, status: pending|running|ok|err, err }]
+      let livePump = null;
+      let liveActive = false;  // 原生录音 + 已配置 AI 才启用分段实时转写
+      let rotationUsed = false;
+      let rotating = false;
+      let lastRotateElapsed = 0;
+      let rotatePromise = null;
+      const sessionFiles = new Set(); // 临时录音文件（片段 + 合并文件），关闭/保存后清理
 
       const setState = (st) => {
         state = st;
@@ -229,6 +246,109 @@ export function openRecordModal() {
       };
       refreshAiHint();
 
+      /* ---------- 实时文字记录 ---------- */
+      const livePlaceholder = () => {
+        if (!hasAi()) return "未配置 AI 接口：本次只录音，不显示实时文字；配置后可边录边出文字记录。";
+        if (!hasNativeRecorder()) return "实时文字在手机端录音时显示；本次结束后会在下方生成逐字稿。";
+        return "开始说话后每约 15 秒自动转写一段，文字会显示在这里…";
+      };
+      const renderLive = () => {
+        if (!liveTextEl) return;
+        const parts = liveSegs.filter((x) => x.text);
+        const busy = liveSegs.some((x) => x.status === "running" || x.status === "pending");
+        const errs = liveSegs.filter((x) => x.status === "err").length;
+        let html = parts.length
+          ? parts.map((x) => `<p>${escHtml(x.text).replace(/\n/g, "<br>")}</p>`).join("")
+          : `<span class="rec-live-ph">${escHtml(livePlaceholder())}</span>`;
+        if (busy && parts.length) html += `<p class="rec-live-typing">正在识别下一段…</p>`;
+        if (errs) html += `<p class="rec-live-err">有 ${errs} 段没转写成功（结束后可整体重试）</p>`;
+        liveTextEl.innerHTML = html;
+        if (liveTextState) {
+          liveTextState.textContent = !liveActive
+            ? (hasAi() ? "结束后转写" : "未配置 AI")
+            : busy ? "实时转写中…" : parts.length ? `已转写 ${parts.length} 段` : "实时转写";
+        }
+        liveTextEl.scrollTop = liveTextEl.scrollHeight;
+      };
+      const pumpLive = () => {
+        if (livePump) return livePump;
+        livePump = (async () => {
+          try {
+            for (;;) {
+              const seg = liveSegs.find((x) => x.status === "pending");
+              if (!seg) break;
+              seg.status = "running";
+              renderLive();
+              try {
+                const text = await api.aiTranscribeFile(aiCfg(), seg.path, seg.name || "seg.m4a", "zh");
+                seg.text = String(text || "").trim();
+                seg.status = "ok";
+              } catch (err) {
+                seg.status = "err";
+                seg.err = String(err?.message || err);
+              }
+              renderLive();
+            }
+          } finally {
+            livePump = null;
+          }
+        })();
+        return livePump;
+      };
+      const enqueueSeg = (r) => {
+        const size = Number(r?.size) || 0;
+        const dur = Number(r?.durationMs) || 0;
+        if (!r?.path || size < 300 || (dur > 0 && dur < 700)) return false;
+        liveSegs.push({ path: r.path, name: r.name || "", dur, text: "", status: "pending", err: "" });
+        renderLive();
+        pumpLive();
+        return true;
+      };
+      const rotateNow = async () => {
+        if (!rec || rotating || state !== "live" || !liveActive) return;
+        rotating = true;
+        try {
+          const r = await rec.rotate();
+          if (!r) return;
+          if (r.aborted) {
+            liveActive = false;
+            if (r.path) { sessionFiles.add(r.path); enqueueSeg(r); rotationUsed = true; }
+            renderLive();
+            toast(`分段录音中断：${r.error || "无法继续录音"}，已录内容请点「结束并整理」保存`, "err");
+            return;
+          }
+          if (r.skip) {
+            lastRotateElapsed = Number(r.elapsedMs) || lastRotateElapsed;
+            return;
+          }
+          rotationUsed = true;
+          lastRotateElapsed = Number(r.elapsedMs) || lastRotateElapsed;
+          if (r.path) {
+            sessionFiles.add(r.path);
+            enqueueSeg(r);
+          }
+        } catch (err) {
+          // 分段失败不打断录音：改回整段录，结束后一次性转写
+          liveActive = false;
+          renderLive();
+          toast(`实时转写暂不可用，结束后会生成完整逐字稿（${String(err?.message || err).slice(0, 40)}）`);
+        } finally {
+          rotating = false;
+        }
+      };
+      const cleanupSessionFiles = () => {
+        if (!hasNativeRecorder() || !sessionFiles.size) return;
+        const paths = Array.from(sessionFiles);
+        sessionFiles.clear();
+        try { api.recCleanup(paths).catch(() => {}); } catch {}
+      };
+      const collectSegTranscripts = async () => {
+        await pumpLive();
+        const texts = liveSegs.filter((x) => x.status === "ok" && x.text).map((x) => x.text);
+        const errors = liveSegs.filter((x) => x.status === "err").length;
+        return { text: texts.join("\n").trim(), errors, total: liveSegs.length };
+      };
+
       /* ---------- 计时 / 波形 ---------- */
       const stopTick = () => { if (tickTimer) { clearInterval(tickTimer); tickTimer = null; } };
       const paintWave = (level, t) => {
@@ -243,6 +363,10 @@ export function openRecordModal() {
         const s = await rec.tick();
         timerEl.textContent = fmtClock(s.elapsedMs);
         paintWave(s.level, Date.now());
+        if (liveActive && !s.paused && state === "live" && !rotating && s.elapsedMs - lastRotateElapsed >= ROTATE_MS) {
+          lastRotateElapsed = s.elapsedMs; // 先占位，避免请求在途时重复触发
+          rotatePromise = rotateNow();
+        }
         if (s.elapsedMs >= MAX_MS && state === "live") {
           toast("已到 60 分钟上限，自动结束录音", "ok");
           stopAndProcess();
@@ -261,6 +385,13 @@ export function openRecordModal() {
           return;
         }
         take = null;
+        liveSegs = [];
+        livePump = null;
+        rotationUsed = false;
+        rotating = false;
+        lastRotateElapsed = 0;
+        liveActive = hasNativeRecorder() && hasAi();
+        renderLive();
         timerEl.textContent = "00:00";
         liveLabel.textContent = label || "正在录音";
         pauseBtn.textContent = "暂停";
@@ -282,7 +413,10 @@ export function openRecordModal() {
 
       body.querySelector("#rec-cancel").onclick = async () => {
         stopTick();
+        while (rotating) await new Promise((r) => setTimeout(r, 40));
         if (rec) { try { await rec.cancel(); } catch {} rec = null; }
+        liveActive = false;
+        sessionFiles.clear(); // 原生 cancel 已删除当前会话全部片段
         take = null;
         setState("idle");
         toast("已取消本次录音", "ok");
@@ -302,15 +436,24 @@ export function openRecordModal() {
       async function stopAndProcess() {
         if (!rec) return;
         stopTick();
+        while (rotating) await new Promise((r) => setTimeout(r, 40));
         const r = rec;
         rec = null;
+        liveActive = false;
         let out;
         try {
           out = await r.stop();
         } catch (err) {
+          liveActive = false;
+          try { await r.cancel(); } catch {}
+          cleanupSessionFiles();
           setState("idle");
           toast(String(err?.message || err), "err");
           return;
+        }
+        if (out.mode === "native") {
+          if (out.path) sessionFiles.add(out.path);
+          if (out.last?.path) sessionFiles.add(out.last.path);
         }
         await processTake(out);
       }
@@ -392,7 +535,22 @@ export function openRecordModal() {
           markStep("transcribe", "run");
           setProc("正在把录音转成文字，请稍候…");
           const c = aiCfg();
-          if (out.mode === "native") {
+          if (out.mode === "native" && rotationUsed) {
+            // 分段实时转写：最后一段补进队列，等全部片段转写完按顺序拼接
+            if (out.last?.path) {
+              const tail = out.last;
+              if (enqueueSeg(tail)) sessionFiles.add(tail.path);
+            }
+            const res = await collectSegTranscripts();
+            transcript = res.text;
+            if (!transcript) {
+              transErr = res.errors ? "分段转写未成功，可点「重试转写」对整段录音重新转写" : "没有识别到说话内容（可能录音太短或环境太吵）";
+              markStep("transcribe", "err");
+            } else {
+              if (res.errors) toast(`有 ${res.errors} 段转写失败，已保留其余文字；可点「重试转写」整体重转`, "err");
+              markStep("transcribe", "ok");
+            }
+          } else if (out.mode === "native") {
             transcript = await api.aiTranscribeFile(c, out.path, take.meta.name || out.name || "rec.m4a", "zh");
           } else {
             if (!take.audioSrc) throw new Error("读取录音数据失败");
@@ -400,8 +558,8 @@ export function openRecordModal() {
           }
           take.transcript = String(transcript || "").trim();
           take.durationMs ||= 0;
-          if (!take.transcript) { transErr = "没有识别到说话内容（可能录音太短或环境太吵）"; markStep("transcribe", "err"); }
-          else markStep("transcribe", "ok");
+          if (!take.transcript) { if (!transErr) transErr = "没有识别到说话内容（可能录音太短或环境太吵）"; markStep("transcribe", "err"); }
+          else if (!transErr) markStep("transcribe", "ok");
         } catch (err) {
           transErr = String(err?.message || err);
           markStep("transcribe", "err");
@@ -617,6 +775,7 @@ export function openRecordModal() {
         appendBlocks(blocks);
         try { const ui = await import("./ui.js"); ui.renderAll?.(); } catch {}
         markDirty();
+        cleanupSessionFiles();
         closeModal();
         await revealEditor();
         toast(`已保存为新页面「${title}」`, "ok");
@@ -629,6 +788,7 @@ export function openRecordModal() {
         if (!blocks.length) { toast("没有可保存的内容", "err"); return; }
         appendBlocks(blocks);
         markDirty();
+        cleanupSessionFiles();
         closeModal();
         toast("已追加到当前页面末尾", "ok");
       };
@@ -667,6 +827,8 @@ export function openRecordModal() {
           clearInterval(watchdog);
           stopTick();
           if (rec) { try { rec.cancel(); } catch {} rec = null; }
+          liveActive = false;
+          cleanupSessionFiles();
         }
       }, 700);
 

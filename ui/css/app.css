@@ -3348,3 +3348,30 @@ html[data-theme="dark"] .rec-err { background: #410002; color: #ffb4ab; border-c
   #modal .rec-done textarea { min-height: 92px; }
   .rec-live-actions .btn { min-height: 48px; }
 }
+
+/* =====================================================================
+   22. v1.3.70 录音时实时文字记录 + 手机端页面列表只保留一个「+」
+   ===================================================================== */
+.rec-live-record {
+  display: flex; flex-direction: column; gap: 5px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant, #c4c9c5) 55%, transparent);
+  background: var(--md-surface-container-low, #f1f5f2);
+  border-radius: 12px; padding: 8px 10px;
+}
+.rec-live-record-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--md-on-surface, #1a1c1b); }
+.rec-live-record-head em { font-style: normal; font-weight: 400; font-size: 11.5px; color: var(--md-on-surface-variant, #6b716e); }
+.rec-live-transcript {
+  max-height: 132px; min-height: 48px; overflow-y: auto; font-size: 13px; line-height: 1.65;
+  color: var(--md-on-surface, #1a1c1b); word-break: break-word; white-space: normal;
+  padding-right: 2px;
+}
+.rec-live-transcript p { margin: 0 0 6px; }
+.rec-live-transcript p:last-child { margin-bottom: 0; }
+.rec-live-ph { color: var(--md-on-surface-variant, #6b716e); font-size: 12px; }
+.rec-live-typing { color: var(--md-primary, #1f7a6f) !important; font-size: 12px; }
+.rec-live-err { color: var(--md-error, #b3261e) !important; font-size: 12px; }
+
+/* 手机端页面列表：右上角与右下角不再同时出现两个新建「+」，统一用右下角 FAB（含新建/录音/插入菜单） */
+@media (max-width: 640px) {
+  body[data-view="pages"] #pagelist .pl-head #btn-new-page { display: none !important; }
+}

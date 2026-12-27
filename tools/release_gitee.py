@@ -206,7 +206,8 @@ def main():
             src = io.open(builtin, encoding="utf-8").read()
             src = re.sub(r'version:\s*"[^"]*"', f'version: "{a.version}"', src, count=1)
             notes_js = json.dumps(a.notes, ensure_ascii=False)
-            src = re.sub(r'notes:\s*"[^"]*"', f'notes: {notes_js}', src, count=1)
+            # 用 lambda 返回替换串：re.sub 的替换串会把 \n 等反斜杠转义解释成真实换行，导致 JS 字符串断行报语法错
+            src = re.sub(r'notes:\s*"(?:\\.|[^"\\])*"', lambda _m: f'notes: {notes_js}', src, count=1, flags=re.S)
             src = re.sub(r'(windows:\s*\{[^}]*?url:\s*)"[^"]*"', rf'\g<1>"{files["windows"]["url"]}"', src, count=1, flags=re.S)
             src = re.sub(r'(windows:\s*\{[^}]*?size:)\s*\d+', rf'\g<1> {size}', src, count=1, flags=re.S)
             src = re.sub(r'(windows:\s*\{[^}]*?sha256:)\s*"[^"]*"', rf'\g<1> "{digest}"', src, count=1, flags=re.S)

@@ -1516,6 +1516,42 @@ def main():
             and v69.get("belowText") is True and v69.get("belowY") is True and v69.get("belowPh") == "在下方写点说明…"
             and v69.get("belowFocus") is True, v69))
 
+        # 34. v1.3.70 mobile pages view has a single "+" (FAB only) + live transcript box in recording modal
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        v70 = json.loads(c.ev("""(async function(){
+          const o = {};
+          document.body.dataset.view = 'pages';
+          await new Promise(r => setTimeout(r, 250));
+          const vis = (sel) => { const el = document.querySelector(sel); if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+          o.fabVis = vis('#fab');
+          o.topPlusVis = vis('#btn-new-page');
+          o.quickVis = vis('#quick-insert');
+          document.body.dataset.view = 'editor';
+          window.__openRecordModal();
+          await new Promise(r => setTimeout(r, 250));
+          document.querySelector('#rec-start').click();
+          for (let i = 0; i < 60; i++) { if (!document.querySelector('[data-rec-sec="live"]').hidden) break; await new Promise(r => setTimeout(r, 150)); }
+          await new Promise(r => setTimeout(r, 600));
+          o.live = !document.querySelector('[data-rec-sec="live"]').hidden;
+          o.hasLiveBox = !!document.querySelector('#rec-live-record, .rec-live-record');
+          o.liveText = (document.querySelector('#rec-live-transcript') || {}).textContent || '';
+          o.liveState = (document.querySelector('#rec-live-trans-state') || {}).textContent || '';
+          o.homeLit = document.querySelector('#rec-live-record, .rec-live-record') ? getComputedStyle(document.querySelector('.rec-live-record')).display : 'none';
+          document.querySelector('#rec-stop').click();
+          for (let i = 0; i < 100; i++) { if (!document.querySelector('[data-rec-sec="done"]').hidden) break; await new Promise(r => setTimeout(r, 150)); }
+          o.done = !document.querySelector('[data-rec-sec="done"]').hidden;
+          document.querySelector('#rec-foot-close').click();
+          await new Promise(r => setTimeout(r, 400));
+          o.closed = document.querySelector('#modal-overlay').hidden;
+          return JSON.stringify(o);
+        })()""", True))
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        checks.append(("v1.3.70 mobile single + in pages view + live transcript box visible during recording",
+            v70.get("fabVis") is True and v70.get("topPlusVis") is False and v70.get("quickVis") is False
+            and v70.get("live") is True and v70.get("hasLiveBox") is True and v70.get("homeLit") == "flex"
+            and bool(v70.get("liveText", "").strip()) and bool(v70.get("liveState", "").strip())
+            and v70.get("done") is True and v70.get("closed") is True, v70))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

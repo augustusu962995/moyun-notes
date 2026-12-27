@@ -661,6 +661,14 @@ fn rec_cancel(app: AppHandle) -> Result<serde_json::Value, String> {
     app.recorder().cancel()
 }
 #[tauri::command]
+fn rec_rotate(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.recorder().rotate()
+}
+#[tauri::command]
+fn rec_cleanup(app: AppHandle, paths: Vec<String>) -> Result<serde_json::Value, String> {
+    app.recorder().cleanup(paths)
+}
+#[tauri::command]
 fn rec_amp(app: AppHandle) -> Result<serde_json::Value, String> {
     app.recorder().amplitude()
 }
@@ -976,6 +984,8 @@ pub fn run() {
             rec_resume,
             rec_stop,
             rec_cancel,
+            rec_rotate,
+            rec_cleanup,
             rec_amp,
             store_recording_asset,
             ai_transcribe_file,
