@@ -125,24 +125,72 @@ function collectSections() {
   return out;
 }
 
+/** 收集所有页面（含子页面），按「笔记本 / 分区 / 页面」分组，供启动页下拉选择 */
+function collectPageOptions() {
+  const out = [];
+  const walkPages = (ids, nbName, secName, depth) => {
+    for (const id of ids || []) {
+      const p = getPage(id);
+      if (!p) continue;
+      out.push({ id, label: `${nbName} / ${secName} / ${"　".repeat(depth)}${p.title || "无标题页面"}` });
+      if (p.children?.length) walkPages(p.children, nbName, secName, depth + 1);
+    }
+  };
+  const walkSecs = (list, nb, trail) => {
+    for (const sec of list || []) {
+      const sn = trail.length ? `${trail.join(" / ")} / ${sec.name}` : sec.name;
+      walkPages(sec.pages, nb.name, sn, 0);
+      if (sec.children?.length) walkSecs(sec.children, nb, [...trail, sec.name]);
+    }
+  };
+  for (const nb of S.db.notebooks || []) walkSecs(nb.sections, nb, []);
+  return out;
+}
+
 export function openLaunchModal() {
   const prefs = S.db.prefs || (S.db.prefs = {});
   const launch = prefs.mobileLaunch || "home";
   const defSec = prefs.defaultSectionId || "";
+  const target = prefs.launchTarget || { mode: "last", pageId: "", sectionId: "" };
+  const tMode = ["last", "page", "section"].includes(target.mode) ? target.mode : "last";
   const secOpts = ['<option value="">跟随当前分区（不指定）</option>']
     .concat(collectSections().map((s) => `<option value="${esc(s.id)}" ${defSec === s.id ? "selected" : ""}>${esc(s.name)}</option>`))
     .join("");
+  const pageOpts = collectPageOptions()
+    .map((o) => `<option value="${esc(o.id)}" ${target.pageId === o.id ? "selected" : ""}>${esc(o.label)}</option>`)
+    .join("");
+  const targetSecOpts = collectSections()
+    .map((s) => `<option value="${esc(s.id)}" ${target.sectionId === s.id ? "selected" : ""}>${esc(s.name)}</option>`)
+    .join("");
+  // 目标页/分区被删掉时给个提示，避免选了已不存在的页面却以为生效
+  const staleNote = (tMode === "page" && target.pageId && !getPage(target.pageId)) || (tMode === "section" && target.sectionId && !collectSections().some((s) => s.id === target.sectionId))
+    ? `<p class="sync-tip" style="color:var(--danger)">之前指定的启动页已不存在（可能已删除），请重新选择。</p>` : "";
   openModal({
     title: "启动页与默认位置",
     body: `<div class="fmt-defaults">
       <p class="sync-tip">只影响之后的启动与新建，已有内容不会被改动。</p>
+      <label>启动时打开
+        <select id="lg-target" class="btn">
+          <option value="last" ${tMode === "last" ? "selected" : ""}>上次停留的页面（默认）</option>
+          <option value="page" ${tMode === "page" ? "selected" : ""}>指定页面</option>
+          <option value="section" ${tMode === "section" ? "selected" : ""}>指定分区的第一页</option>
+        </select>
+      </label>
+      ${staleNote}
+      <label id="lg-page-row" ${tMode === "page" ? "" : "hidden"}>选择页面
+        <select id="lg-page" class="btn">${pageOpts}</select>
+      </label>
+      <label id="lg-sec2-row" ${tMode === "section" ? "" : "hidden"}>选择分区
+        <select id="lg-sec2" class="btn">${targetSecOpts}</select>
+      </label>
+      <p class="sync-tip">指定启动页后，每次打开软件都会直接进入这一页，不再跳回上次看过的其他笔记本；目标页面被删除时自动回到上次停留的页面。</p>
       <label>手机打开时先显示
         <select id="lg-launch" class="btn">
           <option value="home" ${launch === "home" ? "selected" : ""}>首页（推荐）</option>
           <option value="notebooks" ${launch === "notebooks" ? "selected" : ""}>笔记本列表</option>
         </select>
       </label>
-      <p class="sync-tip">选「首页」时，打开应用先显示首页，点「进入笔记本」后再开始使用。</p>
+      <p class="sync-tip">选「首页」时，手机打开应用先显示首页，点「进入笔记本」后再进入上面的启动页。</p>
       <label>无当前分区时的默认归属
         <select id="lg-sec" class="btn">${secOpts}</select>
       </label>
@@ -151,13 +199,24 @@ export function openLaunchModal() {
     foot: `<button class="btn" data-k="cancel">取消</button><button class="btn primary" data-k="ok">保存</button>`,
     onMount: (body, foot) => {
       const launchSel = body.querySelector("#lg-launch"), secSel = body.querySelector("#lg-sec");
+      const targetSel = body.querySelector("#lg-target"), pageSel = body.querySelector("#lg-page"), tsecSel = body.querySelector("#lg-sec2");
+      const syncRows = () => {
+        const m = targetSel.value;
+        body.querySelector("#lg-page-row").hidden = m !== "page";
+        body.querySelector("#lg-sec2-row").hidden = m !== "section";
+      };
+      targetSel.onchange = syncRows;
       foot.querySelector('[data-k="cancel"]').onclick = closeModal;
       foot.querySelector('[data-k="ok"]').onclick = () => {
+        const mode = targetSel.value;
+        if (mode === "page" && !pageSel.value) { toast("请选择要作为启动页的页面", "err"); return; }
+        if (mode === "section" && !tsecSel.value) { toast("请选择要作为启动位置的分区", "err"); return; }
         prefs.mobileLaunch = launchSel.value;
         prefs.defaultSectionId = secSel.value;
+        prefs.launchTarget = { mode, pageId: mode === "page" ? pageSel.value : "", sectionId: mode === "section" ? tsecSel.value : "" };
         markDirty();
         closeModal();
-        toast("已保存，下次启动与新建页面生效", "ok");
+        toast("已保存：下次启动会直接打开指定的启动页", "ok");
       };
     },
   });

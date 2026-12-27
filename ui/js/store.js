@@ -51,9 +51,9 @@ export async function init() {
   // 用户仍可在「设置 → 外观」手动重新打开（显式设为 true/false 后以用户选择为准）。
   if (S.db.prefs.glass === undefined && detectSoftwareGL()) S.db.prefs.glass = false;
   document.documentElement.dataset.glass = S.db.prefs.glass === false ? "off" : "on";
-  const keep = S.db.prefs.lastPage && getPage(S.db.prefs.lastPage);
-  const first = keep ? S.db.prefs.lastPage : S.db.notebooks[0].sections[0].pages[0];
-  selectPage(first);
+  // 启动落位：优先用「设置 → 启动页与默认位置」里指定的启动页 / 启动分区；没指定才回到上次停留的页面
+  const first = resolveBootPage(S.db.prefs);
+  if (first) selectPage(first);
   // 注意：这里不再 await saveNow()。
   // 启动时先等 4MB+ 数据写入 + 备份复制再渲染，会让窗口黑屏/空白明显更久；
   // 首次落盘改由 main.js 在首屏绘制并显示窗口之后异步补做（种子/迁移结果照样会保存）。
@@ -362,6 +362,26 @@ export function allPages() {
 export function findPageByTitle(title) {
   const t = title.trim().toLowerCase();
   return allPages().find((p) => (p.title || "").trim().toLowerCase() === t);
+}
+
+/** 解析「启动时打开」设置：返回要打开的 pageId；没指定或目标已删除返回 null（回退到上次停留页面） */
+export function resolveLaunchPage(prefs = S.db?.prefs || {}) {
+  const t = prefs.launchTarget || {};
+  if (t.mode === "page" && t.pageId && getPage(t.pageId)) return t.pageId;
+  if (t.mode === "section") {
+    const sec = t.sectionId ? getSection(t.sectionId) : null;
+    const pid = (sec?.pages || []).find((id) => getPage(id));
+    if (pid) return pid;
+  }
+  return null;
+}
+
+/** 启动时打开哪一页：显式启动页 → 上次停留的页面 → 第一个笔记本的第一个页面 */
+export function resolveBootPage(prefs = S.db?.prefs || {}) {
+  const t = resolveLaunchPage(prefs);
+  if (t) return t;
+  if (prefs.lastPage && getPage(prefs.lastPage)) return prefs.lastPage;
+  return S.db.notebooks[0]?.sections[0]?.pages[0] || null;
 }
 
 /* ---------------- 选择 ---------------- */

@@ -71,6 +71,76 @@ function cellCss(st, val) {
   return p.join(";");
 }
 
+/* ---------------- 导入表格 → 在线表格（OneNote 式可编辑 / 可嵌套） ---------------- */
+
+/** 把只读表格块（Excel / CSV / OneNote 导入）的每个工作表转成一个在线表格（grid）块。
+ *  纯函数：只读 b，不修改页面；返回 { grids, skipped: [{ name, reason }] }。
+ *  在线表格上限 300 行 × 40 列，超过的工作表跳过并说明原因，避免静默截断丢数据。 */
+export function tableToGrids(b, seed = Date.now()) {
+  const sheets = Array.isArray(b?.sheets) ? b.sheets : [];
+  const grids = [];
+  const skipped = [];
+  const x = Math.max(0, Math.round(Number(b?.x) || 0));
+  let y = Math.max(0, Math.round(Number(b?.y) || 0));
+  const w = Math.max(360, Math.min(980, Number(b?.w) || 720));
+  sheets.forEach((sheet, si) => {
+    const name = String(sheet?.name || `Sheet${si + 1}`);
+    const src = Array.isArray(sheet?.rows) ? sheet.rows : [];
+    const nCols = Math.max(Number(sheet?.cols) || 0, ...src.map((r) => (Array.isArray(r) ? r.length : 0)), 0);
+    if (!src.length || nCols < 1) { skipped.push({ name, reason: "空表" }); return; }
+    // 先在源表的行列范围上算出显示值（公式按单元格引用求值，裁剪尾部不影响）
+    let lastR = src.length - 1;
+    const cellRows = [];
+    for (let r = 0; r < src.length; r++) {
+      const row = [];
+      for (let c = 0; c < nCols; c++) row.push(cellDisplayOf(sheet, b, r, c) ?? "");
+      cellRows.push(row);
+    }
+    const rowEmpty = (row) => row.every((v) => !String(v ?? "").trim());
+    while (lastR > 0 && rowEmpty(cellRows[lastR])) lastR--;
+    let lastC = nCols - 1;
+    const colEmpty = (c) => cellRows.every((row) => !String(row[c] ?? "").trim());
+    while (lastC > 0 && colEmpty(lastC)) lastC--;
+    const rows = cellRows.slice(0, lastR + 1).map((row) => row.slice(0, lastC + 1));
+    const cols = lastC + 1;
+    if (rows.length > 300 || cols > 40) {
+      skipped.push({ name, reason: `${rows.length} 行 × ${cols} 列超出上限（300 行 × 40 列）` });
+      return;
+    }
+    if (rows.every(rowEmpty)) { skipped.push({ name, reason: "空表" }); return; }
+    grids.push({
+      id: `b_g${seed.toString(36)}${si.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      type: "grid", x, y, w,
+      rows, cols, headerRow: b.headerRow !== false,
+      widths: [], heights: [], pad: "m",
+    });
+    y += Math.max(120, rows.length * 36 + 66) + 12;
+  });
+  return { grids, skipped };
+}
+
+/** 把当前页面里这张只读表格块替换为在线表格（可编辑、可嵌套）；可 Ctrl+Z 撤销 */
+export function convertTableToOnline(b) {
+  const page = currentPage();
+  if (!page || !b) return null;
+  const { grids, skipped } = tableToGrids(b);
+  const skipNote = skipped.length ? `；${skipped.length} 个工作表未转换（${skipped.map((k) => `${k.name}：${k.reason}`).join("，")}）` : "";
+  if (!grids.length) {
+    toast(`这张表无法转为在线表格${skipNote}`, "err");
+    return null;
+  }
+  pushUndo(page, "表格转为在线表格");
+  const i = page.blocks.findIndex((x) => x.id === b.id);
+  if (i < 0) return null;
+  page.blocks.splice(i, 1, ...grids);
+  S.selBlock = grids[0].id;
+  markDirty();
+  renderCanvas();
+  try { document.querySelector(`.block[data-id="${grids[0].id}"]`)?.scrollIntoView({ block: "nearest" }); } catch {}
+  toast(`已转为在线表格${grids.length > 1 ? `（${grids.length} 个工作表）` : ""}，可直接编辑、嵌套${skipNote}${skipped.length ? "" : "；Ctrl+Z 可撤销"}`, skipped.length ? "err" : "ok");
+  return grids;
+}
+
 /* ---------------- 公式引擎 ---------------- */
 
 function cellRaw(sheet, formulas, r, c) {
@@ -348,9 +418,10 @@ export function renderTableBlock(b, host) {
   host.innerHTML = `
     <div class="tbl-head">
       <span class="tbl-name" title="${esc(b.name || "")}">${icon("table")}${esc(b.name || "表格")}</span>
-      <span class="tbl-badge-ro" title="预览只读；要点右上角文件图标用 Excel / WPS 打开才能编辑">只读</span>
+      <span class="tbl-badge-ro" title="预览只读；点「转为在线表格」可直接编辑，或点文件图标用 Excel / WPS 打开">只读</span>
       <span class="tbl-mode" title="${b.mode === "link" ? `关联源文件：${esc(b.source?.path || "")}` : "内容保存在笔记里，不改动源文件"}">${b.mode === "link" ? "关联源文件" : "嵌入副本"}</span>
       <div class="tbl-tools">
+        <button class="icon-btn" data-t="to-grid" title="把这张只读预览转成可编辑的在线表格（可嵌套、可增删行列；Ctrl+Z 可撤销）" style="width:auto;padding:0 8px;font-size:11.5px;font-weight:600;color:var(--accent)">转为在线表格</button>
         <button class="icon-btn" data-t="zoom" title="预览缩放：适应 / 100% / 75% / 50%" style="width:auto;padding:0 6px;font-size:11px;color:var(--muted)">${zoomLabel}</button>
         <button class="icon-btn" data-t="external" title="用 Excel / WPS 打开编辑（保存后自动同步回笔记）">${icon("file")}</button>
         <button class="icon-btn" data-t="chart" title="用选中区域生成图表">${icon("chart")}</button>
@@ -391,6 +462,7 @@ export function renderTableBlock(b, host) {
       e.stopPropagation();
       const act = btn.dataset.t;
       if (act === "external") openInOffice(b, host);
+      if (act === "to-grid") { convertTableToOnline(b); return; }
       if (act === "sheets") { b.sheetMode = showAll ? "single" : "all"; markDirty(); renderTableBlock(b, host); return; }
       if (act === "zoom") {
         const steps = [["fit"], ["zoom", 1], ["zoom", 0.75], ["zoom", 0.5]];
@@ -455,7 +527,7 @@ function bindCells(b, host, wrap, table) {
   // 只读：双击给出提示，不进入编辑
   table.addEventListener("dblclick", (e) => {
     if (e.target.closest(".col-grip")) return;
-    toast("预览是只读的；点右上角文件图标用 Excel / WPS 打开后可编辑");
+    toast("预览是只读的；点「转为在线表格」可直接编辑，或点文件图标用 Excel / WPS 打开");
   });
 
   table.addEventListener("contextmenu", (e) => {
@@ -469,6 +541,7 @@ function bindCells(b, host, wrap, table) {
       { label: `用 ${b.cells?.length ? 1 : 1} 选区生成图表`.replace("1 选区", "选中区域"), icon: "chart", run: () => chartFromSelection(b) },
       { label: "复制该单元格文本", icon: "text", run: () => navigator.clipboard?.writeText(td.innerText || "") },
       "-",
+      { label: "转为在线表格（可编辑、可嵌套）", icon: "table", run: () => convertTableToOnline(b) },
       { label: "用 Excel / WPS 打开", icon: "file", run: () => openInOffice(b, host) },
       { label: "导出为 CSV", icon: "download", run: () => exportTable(b, "csv") },
       { label: "导出为 Excel", icon: "download", run: () => exportTable(b, "xlsx") },
@@ -609,6 +682,7 @@ function tableMenu(b, host, x, y) {
     { label: b.density === "compact" ? "切换为舒适行高" : "切换为紧凑行高", icon: "text", run: () => { b.density = b.density === "compact" ? "comfortable" : "compact"; markDirty(); renderTableBlock(b, host); } },
     { label: "显示/隐藏行号", icon: "table", run: () => { b.showRowNo = !b.showRowNo; markDirty(); renderTableBlock(b, host); } },
     { label: "首行作为表头", icon: "table", run: () => { b.headerRow = !b.headerRow; markDirty(); renderTableBlock(b, host); } },
+    { label: "转为在线表格（可编辑、可嵌套）", icon: "table", run: () => convertTableToOnline(b) },
     "-",
     { label: "适应页面宽度", icon: "table", run: () => { b.w = Math.max(360, $("#sheet").offsetWidth - 96); markDirty(); renderTableBlock(b, host); } },
     { label: "整表生成图表", icon: "chart", run: () => chartFromSelection(b, true) },

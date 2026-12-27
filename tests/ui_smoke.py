@@ -1623,6 +1623,107 @@ def main():
             and v71.get("deepCell") is True and v71.get("deepPath") is True and v71.get("depthLimited") is True
             and v71.get("afterUnnest") == "外A" and v71.get("mdFlat") is True and v71.get("htmlNested") is True, v71))
 
+        # 36. v1.3.72 imported read-only table -> editable online grid (formula evaluated, trailing blanks trimmed, oversize/empty skipped, undo/redo, nested table on converted grid)
+        v72 = json.loads(c.ev("""(async function(){
+          const T = await import('./js/table.js');
+          const st = await import('./js/store.js');
+          const p = st.currentPage();
+          const o = {};
+          const emptyRes = T.tableToGrids({ sheets:[{ name:'空表', rows:[['',''],['','']], cols:2 }] });
+          o.emptySkipped = emptyRes.grids.length === 0 && emptyRes.skipped.length === 1 && emptyRes.skipped[0].reason === '空表';
+          const t0 = { id:'b_tbl_test72', type:'table', x:20, y:10, w:700, mode:'embed', name:'导入.xlsx',
+            sheets:[
+              { name:'销售', rows:[['月份','金额','备注'],['1月','',''],['2月','',''],['','','']], cols:3 },
+              { name:'太大', rows:Array.from({length:301},()=>['a']), cols:1 }
+            ], active:0, formulas:{'1:1':'=1+2'}, headerRow:true, source:{path:'',ext:'xlsx'} };
+          p.blocks.push(t0);
+          const grids = T.convertTableToOnline(t0);
+          o.count = (grids || []).length;
+          o.gridId = grids && grids[0].id;
+          const g = p.blocks.find(b => b.id === o.gridId);
+          o.type = g && g.type;
+          o.rows = g && JSON.stringify(g.rows);
+          o.cols = g && g.cols;
+          o.headerRow = g && g.headerRow;
+          o.toast = document.querySelector('#toasts').textContent;
+          o.dom = !!document.querySelector('.block[data-id="' + o.gridId + '"] table.b-grid');
+          o.domTd = document.querySelectorAll('.block[data-id="' + o.gridId + '"] table.b-grid td[data-r]').length;
+          st.undo();
+          await new Promise(r => setTimeout(r, 300));
+          const p2 = st.currentPage();
+          o.undoTable = p2.blocks.some(b => b.id === 'b_tbl_test72' && b.type === 'table');
+          o.undoGrid = p2.blocks.some(b => b.id === o.gridId);
+          st.redo();
+          await new Promise(r => setTimeout(r, 300));
+          const p3 = st.currentPage();
+          const g3 = p3.blocks.find(b => b.id === o.gridId);
+          o.redoGrid = !!g3;
+          const td = document.querySelector('.block[data-id="' + o.gridId + '"] td[data-r="0"][data-c="1"]');
+          if (td) { td.focus(); await new Promise(r => setTimeout(r, 80)); document.querySelector('.block[data-id="' + o.gridId + '"] [data-g="nest"]').click(); await new Promise(r => setTimeout(r, 160)); }
+          o.nested = !!(g3 && g3.rows[0][1] && typeof g3.rows[0][1] === 'object' && g3.rows[0][1].table);
+          p3.blocks = p3.blocks.filter(b => b.id !== 'b_tbl_test72' && b.id !== o.gridId);
+          const B = await import('./js/blocks.js');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.72 table block -> online table: formula evaluated, trailing blanks trimmed, empty/oversize sheets skipped, DOM renders, undo restores read-only table, redo + nested table works",
+            v72.get("emptySkipped") is True
+            and v72.get("count") == 1 and v72.get("type") == "grid"
+            and v72.get("rows") == json.dumps([["月份","金额","备注"],["1月","3",""],["2月","",""]], ensure_ascii=False, separators=(",", ":"))
+            and v72.get("cols") == 3 and v72.get("headerRow") is True
+            and "太大" in (v72.get("toast") or "")
+            and v72.get("dom") is True and v72.get("domTd") == 9
+            and v72.get("undoTable") is True and v72.get("undoGrid") is False
+            and v72.get("redoGrid") is True and v72.get("nested") is True, v72))
+
+        # 37. v1.3.72 launch page setting: pick a specific page / section, saved to prefs, boot resolves it ahead of lastPage
+        v72b = json.loads(c.ev("""(async function(){
+          const Ui = await import('./js/ui.js');
+          const st = await import('./js/store.js');
+          const o = {};
+          const prefs = st.S.db.prefs;
+          const oldTarget = prefs.launchTarget ? JSON.parse(JSON.stringify(prefs.launchTarget)) : null;
+          const oldLast = prefs.lastPage;
+          const ids = Object.keys(st.S.db.pages);
+          const targetId = ids.find(id => id !== st.S.pageId) || st.S.pageId;
+          const targetTitle = st.S.db.pages[targetId].title;
+          Ui.openLaunchModal();
+          await new Promise(r => setTimeout(r, 120));
+          const tsel = document.querySelector('#lg-target');
+          o.hasSel = !!tsel && !!document.querySelector('#lg-page') && !!document.querySelector('#lg-sec2');
+          o.pageRowHidden0 = document.querySelector('#lg-page-row').hidden;
+          tsel.value = 'page';
+          tsel.dispatchEvent(new Event('change'));
+          await new Promise(r => setTimeout(r, 60));
+          o.pageRowShown = !document.querySelector('#lg-page-row').hidden && document.querySelector('#lg-sec2-row').hidden;
+          o.optCount = document.querySelectorAll('#lg-page option').length;
+          o.hasTargetOpt = Array.from(document.querySelectorAll('#lg-page option')).some(x => x.value === targetId);
+          document.querySelector('#lg-page').value = targetId;
+          document.querySelector('[data-k="ok"]').click();
+          await new Promise(r => setTimeout(r, 120));
+          o.closed = document.querySelector('#modal-overlay').hidden;
+          o.savedMode = prefs.launchTarget && prefs.launchTarget.mode;
+          o.savedPage = prefs.launchTarget && prefs.launchTarget.pageId;
+          o.bootWithTarget = st.resolveBootPage({ launchTarget: prefs.launchTarget, lastPage: st.S.pageId });
+          o.bootLast = st.resolveBootPage({ launchTarget: { mode: 'last' }, lastPage: targetId });
+          o.bootNoLast = st.resolveBootPage({ launchTarget: null, lastPage: 'missing' });
+          const sec = st.S.db.notebooks[0].sections[0];
+          o.bootSec = st.resolveBootPage({ launchTarget: { mode: 'section', sectionId: sec.id }, lastPage: 'missing' });
+          o.secFirst = sec.pages[0];
+          o.bootDeleted = st.resolveBootPage({ launchTarget: { mode: 'page', pageId: 'nope' }, lastPage: targetId });
+          if (oldTarget) prefs.launchTarget = oldTarget; else delete prefs.launchTarget;
+          prefs.lastPage = oldLast;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.72 launch page setting: page/section pickers toggle, saves launchTarget, boot page prefers launch target over lastPage, falls back on lastPage/first page/deleted target",
+            v72b.get("hasSel") is True and v72b.get("pageRowHidden0") is True and v72b.get("pageRowShown") is True
+            and v72b.get("optCount", 0) >= 2 and v72b.get("hasTargetOpt") is True and v72b.get("closed") is True
+            and v72b.get("savedMode") == "page" and v72b.get("savedPage") == v72b.get("bootWithTarget")
+            and v72b.get("bootLast") == v72b.get("savedPage")
+            and v72b.get("bootSec") == v72b.get("secFirst")
+            and v72b.get("bootDeleted") == v72b.get("savedPage")
+            and bool(v72b.get("bootNoLast")), v72b))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

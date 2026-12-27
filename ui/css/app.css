@@ -3405,3 +3405,6 @@ html[data-theme="dark"] .rec-err { background: #410002; color: #ffb4ab; border-c
   .grid-bar .grid-tip { display: none; }
   .grid-bar { gap: 0 2px; }
 }
+
+/* v1.3.72 启动页设置：按模式切换显示的选项行 */
+.fmt-defaults label[hidden] { display: none !important; }
