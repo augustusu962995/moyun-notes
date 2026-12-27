@@ -107,7 +107,10 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
-    let mut html = String::new();
+    // 输出栈：栈底是整页 HTML；每进一个表格单元格（w:tc）就压一层缓冲，
+    // 单元格结束时包上 <td>…</td> 写回上层。这样 Word 表格里的嵌套表格、
+    // 单元格里的多段落与图片都会原样按树结构输出，不会互相覆盖。
+    let mut stack: Vec<String> = vec![String::new()];
     let mut para_open = false;
     let mut list_open = false;
     let mut in_run = false;
@@ -116,10 +119,14 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
     let mut heading = 0u8;
     let mut align = String::new();
     let mut numbered = false;
-    let mut cell_pending = String::new();
-    let mut in_cell = false;
     let mut image_rid = String::new();
     let mut list_level = 0usize;
+
+    macro_rules! out {
+        () => {
+            stack.last_mut().expect("docx output stack")
+        };
+    }
 
     loop {
         match reader.read_event() {
@@ -131,11 +138,7 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                         heading = 0;
                         align.clear();
                         numbered = false;
-                        if in_cell {
-                            cell_pending.push_str("<p>");
-                        } else {
-                            html.push_str("<p>");
-                        }
+                        out!().push_str("<p>");
                     }
                     "w:pStyle" => {
                         let v = value_of(&e);
@@ -165,17 +168,16 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                         }
                     }
                     "w:t" => in_text = true,
-                    "w:tab" => push_text(&mut html, &mut cell_pending, in_cell, "&nbsp;&nbsp;&nbsp;&nbsp;"),
-                    "w:br" => push_text(&mut html, &mut cell_pending, in_cell, "<br>"),
+                    "w:tab" => out!().push_str("&nbsp;&nbsp;&nbsp;&nbsp;"),
+                    "w:br" => out!().push_str("<br>"),
                     "w:tbl" => {
-                        close_para(&mut html, &mut cell_pending, &mut para_open, in_cell, heading, &align, &mut list_open);
-                        html.push_str("<table class=\"doc-tbl\">");
+                        close_para(&mut stack, &mut para_open, heading, &align, &mut list_open);
+                        out!().push_str("<table class=\"doc-tbl\">");
                     }
-                    "w:tr" => html.push_str("<tr>"),
+                    "w:tr" => out!().push_str("<tr>"),
                     "w:tc" => {
-                        in_cell = true;
-                        cell_pending.clear();
-                        cell_pending.push_str("<td>");
+                        close_para(&mut stack, &mut para_open, heading, &align, &mut list_open);
+                        stack.push(String::new());
                     }
                     "a:blip" => {
                         for a in e.attributes().flatten() {
@@ -200,8 +202,8 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                             run.color = format!("#{c}");
                         }
                     }
-                    "w:tab" => push_text(&mut html, &mut cell_pending, in_cell, "&nbsp;&nbsp;&nbsp;&nbsp;"),
-                    "w:br" => push_text(&mut html, &mut cell_pending, in_cell, "<br>"),
+                    "w:tab" => out!().push_str("&nbsp;&nbsp;&nbsp;&nbsp;"),
+                    "w:br" => out!().push_str("<br>"),
                     "w:pStyle" => {
                         let v = value_of(&e);
                         if let Some(n) = v.strip_prefix("Heading").or_else(|| v.strip_prefix("heading")) {
@@ -224,11 +226,11 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                 if name == "w:br" || name == "w:tab" {
                     continue;
                 }
-                // 图片：<a:blip/> 之后通常紧跟 </...>，这里直接输出
+                // 图片：<a:blip/> 之后通常紧跟 </...>，这里直接输出到当前单元格 / 正文
                 if name == "a:blip" && !image_rid.is_empty() {
                     if let Some(src) = media.get(&image_rid) {
                         let img = format!("<img class=\"doc-img\" src=\"{src}\">");
-                        push_text(&mut html, &mut cell_pending, in_cell, &img);
+                        out!().push_str(&img);
                     }
                     image_rid.clear();
                 }
@@ -238,7 +240,7 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                     let s = String::from_utf8_lossy(t.as_ref()).to_string();
                     let s = esc(&s);
                     if in_run {
-                        push_text(&mut html, &mut cell_pending, in_cell, &s);
+                        out!().push_str(&s);
                     }
                 }
             }
@@ -251,19 +253,20 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
                         image_rid.clear();
                     }
                     "w:p" => {
-                        close_para(&mut html, &mut cell_pending, &mut para_open, in_cell, heading, &align, &mut list_open);
+                        close_para(&mut stack, &mut para_open, heading, &align, &mut list_open);
                     }
                     "w:tc" => {
-                        let mut cell = std::mem::take(&mut cell_pending);
-                        if cell.ends_with("<p>") {
-                            cell.truncate(cell.len() - 3);
+                        close_para(&mut stack, &mut para_open, heading, &align, &mut list_open);
+                        if stack.len() > 1 {
+                            let cell = stack.pop().unwrap_or_default();
+                            let parent = stack.last_mut().expect("docx parent buffer");
+                            parent.push_str("<td>");
+                            parent.push_str(&cell);
+                            parent.push_str("</td>");
                         }
-                        html.push_str(&cell);
-                        html.push_str("</td>");
-                        in_cell = false;
                     }
-                    "w:tr" => html.push_str("</tr>"),
-                    "w:tbl" => html.push_str("</table>"),
+                    "w:tr" => out!().push_str("</tr>"),
+                    "w:tbl" => out!().push_str("</table>"),
                     _ => {}
                 }
             }
@@ -273,10 +276,11 @@ fn render(xml: &str, media: &HashMap<String, String>) -> String {
         }
     }
 
+    close_para(&mut stack, &mut para_open, heading, &align, &mut list_open);
     if list_open {
-        html.push_str("</ul>");
+        out!().push_str("</ul>");
     }
-    html
+    stack.into_iter().next().unwrap_or_default()
 }
 
 fn value_of(e: &quick_xml::events::BytesStart) -> String {
@@ -288,20 +292,9 @@ fn value_of(e: &quick_xml::events::BytesStart) -> String {
     String::new()
 }
 
-fn push_text(html: &mut String, cell: &mut String, in_cell: bool, s: &str) {
-    if in_cell {
-        cell.push_str(s);
-    } else {
-        html.push_str(s);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn close_para(
-    html: &mut String,
-    cell: &mut String,
+    stack: &mut Vec<String>,
     open: &mut bool,
-    in_cell: bool,
     heading: u8,
     align: &str,
     list_open: &mut bool,
@@ -311,27 +304,13 @@ fn close_para(
     }
     *open = false;
     let tag = if heading > 0 { format!("h{heading}") } else { "p".to_string() };
-    let style = if align == "center" {
-        " style=\"text-align:center\""
-    } else if align == "right" {
-        " style=\"text-align:right\""
-    } else {
-        ""
-    };
-    if in_cell {
+    let _ = (align, list_open);
+    if let Some(buf) = stack.last_mut() {
         if tag == "p" {
-            cell.push_str("</p>");
+            buf.push_str("</p>");
         } else {
-            cell.push_str(&format!("</{tag}>"));
+            buf.push_str(&format!("</{tag}>"));
         }
-        let _ = list_open;
-        return;
-    }
-    if tag == "p" {
-        html.push_str("</p>");
-    } else {
-        let _ = style;
-        html.push_str(&format!("</{tag}>"));
     }
 }
 
@@ -350,4 +329,59 @@ fn strip_tags(html: &str) -> String {
         }
     }
     out.replace("&nbsp;", " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_table_inside_cell_is_preserved() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+          <w:tbl>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>外层左</w:t></w:r></w:p></w:tc>
+              <w:tc>
+                <w:p><w:r><w:t>外层右-说明</w:t></w:r></w:p>
+                <w:tbl>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>内层A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>内层B</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>内层C</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>内层D</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                </w:tbl>
+              </w:tc>
+            </w:tr>
+          </w:tbl>
+        </w:body></w:document>"#;
+        let media = HashMap::new();
+        let html = render(xml, &media);
+        // 外层单元格里的嵌套表格必须完整保留在同一个 <td> 里，且外层文字不丢
+        assert!(html.contains("<table class=\"doc-tbl\"><tr><td><p>外层左</p></td><td><p>外层右-说明</p><table class=\"doc-tbl\">"), "{html}");
+        assert!(html.contains("<td><p>内层A</p></td><td><p>内层B</p></td>"), "{html}");
+        assert!(html.contains("<td><p>内层C</p></td><td><p>内层D</p></td>"), "{html}");
+        // 标签闭合：2 张表、4 行、6 个单元格
+        assert_eq!(html.matches("<table").count(), 2, "{html}");
+        assert_eq!(html.matches("</table>").count(), 2, "{html}");
+        assert_eq!(html.matches("<tr>").count(), 3, "{html}");
+        assert_eq!(html.matches("<td>").count(), 6, "{html}");
+        assert!(!html.contains("<td><td>"), "不应出现嵌套单元格外壳错位：{html}");
+    }
+
+    #[test]
+    fn image_inside_nested_cell_goes_to_that_cell() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+          <w:tbl><w:tr><w:tc><w:p><w:r><w:t>根格</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>内格</w:t></w:r><w:r><a:blip r:embed="rId9"/></w:r></w:p></w:tc></w:tr></w:tbl>
+          </w:tc></w:tr></w:tbl>
+        </w:body></w:document>"#;
+        let mut media = HashMap::new();
+        media.insert("rId9".to_string(), "data:image/png;base64,AAAA".to_string());
+        let html = render(xml, &media);
+        assert!(html.contains("<td><p>内格<img class=\"doc-img\" src=\"data:image/png;base64,AAAA\"></p></td>"), "{html}");
+        assert_eq!(html.matches("<table").count(), 2, "{html}");
+    }
 }

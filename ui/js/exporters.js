@@ -42,10 +42,21 @@ export function pageToMarkdown(page) {
         out.push("");
       }
     } else if (b.type === "grid") {
-      const rows = (b.rows || []).filter((r) => r.some((c) => String(c).trim()));
+      // 嵌套表格在 Markdown 里无法真正嵌套：外层单元格写成「文字 〔子表：…〕」，导出 HTML 会保留真嵌套
+      const mdText = (cell, depth = 0) => {
+        if (cell && typeof cell === "object") {
+          const own = String(cell.text ?? "");
+          const sub = cell.table?.rows?.length
+            ? cell.table.rows.map((r) => (r || []).map((x) => mdText(x, depth + 1)).filter(Boolean).join(" / ")).filter(Boolean).join("；")
+            : "";
+          return [own, sub && depth < 4 ? `〔子表：${sub}〕` : ""].filter(Boolean).join(" ");
+        }
+        return String(cell ?? "");
+      };
+      const rows = (b.rows || []).filter((r) => r.some((c) => mdText(c).trim()));
       if (rows.length) {
         const n = Math.max(...rows.map((r) => r.length), 1);
-        const cells = (r) => Array.from({ length: n }, (_, i) => esc(String(r[i] ?? "").replace(/\n/g, "<br>")));
+        const cells = (r) => Array.from({ length: n }, (_, i) => esc(mdText(r[i]).replace(/\|/g, "\\|").replace(/\n/g, "<br>")));
         out.push(`| ${cells(rows[0]).join(" | ")} |`);
         out.push(`| ${Array.from({ length: n }, () => "---").join(" | ")} |`);
         for (const r of rows.slice(1)) out.push(`| ${cells(r).join(" | ")} |`);
@@ -80,6 +91,25 @@ const TABLE_CSS = `
 .tbl-wrap .rowno{background:#f6f4ee;color:#8b948d;text-align:center}
 `;
 
+/** 在线表格（含嵌套表格）→ 独立 HTML：保留真正的嵌套 <table> */
+function gridExportTable(g) {
+  const rows = g.rows || [];
+  const n = Math.max(1, ...rows.map((r) => r.length));
+  const cellHtml = (cell, tag) => {
+    if (cell && typeof cell === "object") {
+      const own = String(cell.text ?? "").replace(/\n/g, "<br>");
+      const sub = cell.table ? gridExportTable(cell.table) : "";
+      return `<${tag}>${own ? `<div>${esc(own)}</div>` : ""}${sub}</${tag}>`;
+    }
+    return `<${tag}>${esc(String(cell ?? "")).replace(/\n/g, "<br>")}</${tag}>`;
+  };
+  const head = rows[0] || [];
+  return `<table>
+    <thead><tr>${Array.from({ length: n }, (_, i) => cellHtml(head[i] ?? "", "th")).join("")}</tr></thead>
+    <tbody>${rows.slice(1).map((r) => `<tr>${Array.from({ length: n }, (_, i) => cellHtml(r[i] ?? "", "td")).join("")}</tr>`).join("")}</tbody>
+  </table>`;
+}
+
 function blockHtml(b) {
   switch (b.type) {
     case "text": {
@@ -101,14 +131,7 @@ function blockHtml(b) {
       </table></div></div>`;
     }
     case "grid": {
-      const rows = b.rows || [];
-      const n = Math.max(...rows.map((r) => r.length), 1);
-      const head = rows[0] || [];
-      const pad = (r) => Array.from({ length: n }, (_, i) => `<td>${esc(String(r[i] ?? ""))}</td>`).join("");
-      return `<div class="blk"><div class="tbl-wrap"><table>
-        <thead><tr>${Array.from({ length: n }, (_, i) => `<th>${esc(String(head[i] ?? ""))}</th>`).join("")}</tr></thead>
-        <tbody>${rows.slice(1).map((r) => `<tr>${pad(r)}</tr>`).join("")}</tbody>
-      </table></div></div>`;
+      return `<div class="blk"><div class="tbl-wrap">${gridExportTable(b)}</div></div>`;
     }
     case "image":
       return `<div class="blk"><img class="pic" ${b.asset ? `data-asset="${esc(b.asset)}"` : `src="${b.dataUrl || ""}"`} alt="${esc(b.caption || "")}"/>${b.caption ? `<div class="cap">${esc(b.caption)}</div>` : ""}</div>`;

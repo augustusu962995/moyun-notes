@@ -1552,6 +1552,77 @@ def main():
             and bool(v70.get("liveText", "").strip()) and bool(v70.get("liveState", "").strip())
             and v70.get("done") is True and v70.get("closed") is True, v70))
 
+        # 35. v1.3.71 nested tables in editable grid (OneNote-style, 3 levels) + exports
+        v71 = json.loads(c.ev("""(async function(){
+          const G = await import('./js/grid.js');
+          const host = document.createElement('div'); host.style.cssText='position:fixed;left:10px;top:10px;width:640px;z-index:99999;background:#fff';
+          document.body.appendChild(host);
+          const b = {id:'gnest', type:'grid', rows:[['外A','外B'],['外C','外D']], cols:2, headerRow:false, widths:[], heights:[]};
+          G.renderGridBlock(b, host);
+          const root = host.querySelector('.grid-wrap > table.b-grid');
+          const rootTd = root.querySelector('td[data-r="0"][data-c="0"]');
+          rootTd.focus();
+          await new Promise(r=>setTimeout(r,60));
+          host.querySelector('[data-g="nest"]').click();
+          await new Promise(r=>setTimeout(r,140));
+          const o = {};
+          o.subKind = !!(b.rows[0][0] && typeof b.rows[0][0]==='object' && b.rows[0][0].table);
+          o.subText = b.rows[0][0] && b.rows[0][0].text;
+          o.subRows = b.rows[0][0]?.table?.rows?.length;
+          o.subCols = b.rows[0][0]?.table?.cols;
+          const nested = host.querySelector('table.b-grid[data-path="0:0"]');
+          o.nestedDom = !!nested;
+          o.nestedDepth = nested && nested.dataset.depth;
+          o.activeNested = !!(document.activeElement && document.activeElement.closest('table.b-grid') && document.activeElement.closest('table.b-grid').dataset.path === '0:0');
+          const ntd = nested.querySelector('td[data-r="0"][data-c="0"]');
+          ntd.focus(); ntd.textContent = '内1';
+          ntd.dispatchEvent(new InputEvent('beforeinput', {bubbles:true, inputType:'insertText', data:'内1'}));
+          ntd.dispatchEvent(new Event('input', {bubbles:true}));
+          await new Promise(r=>setTimeout(r,60));
+          o.nestedVal = b.rows[0][0]?.table?.rows?.[0]?.[0];
+          host.querySelector('[data-g="add-row"]').click();
+          await new Promise(r=>setTimeout(r,140));
+          o.nestedRowsAfterAdd = b.rows[0][0].table.rows.length;
+          o.rootRowsAfterNestedAdd = b.rows.length;
+          const ntd2 = host.querySelector('table.b-grid[data-path="0:0"] td[data-r="0"][data-c="0"]');
+          ntd2.focus();
+          await new Promise(r=>setTimeout(r,60));
+          host.querySelector('[data-g="nest"]').click();
+          await new Promise(r=>setTimeout(r,140));
+          o.deepCell = !!(b.rows[0][0]?.table?.rows?.[0]?.[0] && typeof b.rows[0][0].table.rows[0][0] === 'object' && b.rows[0][0].table.rows[0][0].table);
+          o.deepPath = !!host.querySelector('table.b-grid[data-path="0:0/0:0"]');
+          const deepTd = host.querySelector('table.b-grid[data-path="0:0/0:0"] td[data-r="0"][data-c="0"]');
+          deepTd.focus();
+          await new Promise(r=>setTimeout(r,60));
+          host.querySelector('[data-g="nest"]').click();
+          await new Promise(r=>setTimeout(r,120));
+          o.depthLimited = !!b.rows[0][0].table.rows[0][0].table && !host.querySelector('table.b-grid[data-path="0:0/0:0/0:0"]');
+          const gtext = host.querySelector('table.b-grid[data-path=""] td.g-td-sub > .g-text');
+          gtext.focus();
+          await new Promise(r=>setTimeout(r,60));
+          host.querySelector('[data-g="unnest"]').click();
+          await new Promise(r=>setTimeout(r,140));
+          o.afterUnnest = b.rows[0][0];
+          host.querySelector('[data-g="nest"]').click();
+          await new Promise(r=>setTimeout(r,140));
+          const E = await import('./js/exporters.js');
+          o.reNest = !!(b.rows[0][0] && typeof b.rows[0][0] === 'object' && b.rows[0][0].table);
+          b.rows[0][0].table.rows[0][0] = '孙表X';
+          const page = {title:'嵌套导出', blocks:[b]};
+          const md = E.pageToMarkdown(page);
+          const html = E.pageToHtml(page);
+          o.mdFlat = md.includes('〔子表：孙表X〕');
+          o.htmlNested = /<(?:td|th)>[\s\S]*?<table>[\s\S]*?<\/table>[\s\S]*?<\/(?:td|th)>/.test(html) && html.includes('孙表X');
+          host.remove();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.71 nested tables: insert child table in cell, edit/add-row in nested layer, 3-level limit, unnest keeps text, markdown flatten + HTML keep nesting",
+            v71.get("subKind") is True and v71.get("subText") == "外A" and v71.get("subRows") == 2 and v71.get("subCols") == 2
+            and v71.get("nestedDom") is True and v71.get("nestedDepth") == "1" and v71.get("activeNested") is True
+            and v71.get("nestedVal") == "内1" and v71.get("nestedRowsAfterAdd") == 3 and v71.get("rootRowsAfterNestedAdd") == 2
+            and v71.get("deepCell") is True and v71.get("deepPath") is True and v71.get("depthLimited") is True
+            and v71.get("afterUnnest") == "外A" and v71.get("mdFlat") is True and v71.get("htmlNested") is True, v71))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
