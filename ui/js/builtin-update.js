@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.74",
-  notes: "v1.3.74 更新：\n- 新增 OneNote 式行内标签：文字块与待办块可加多个标签（待办 / 重要 / 问题 / 想法 / 稍后 / 自定义），标签条可点改、无标签块悬停或选中出现标签按钮、右键菜单「标签…」；「待办」可勾选，完成后整段划线变灰。\n- 新增「标签汇总」（更多 → 标签汇总）：跨笔记本 / 分区 / 子页面汇总所有标签段落，支持按标签筛选、在汇总里直接勾选待办并回写原页面、点击条目跳回并闪烁定位；全库搜索也能搜到行内标签。\n- 手机端交互修整：去掉与底部「搜索」重复的顶栏搜索图标；去掉只在部分层级出现的顶栏返回箭头（返回用系统侧滑或底部标签）；笔记本卡片显示展开箭头、点标题只展开/收起分区，并去掉与底部重复的「新建分区」加号；打开格式面板后返回键先收起面板、不再直接退出页面；手机流式布局点空白可连续新建空白段落，输入文字后也能继续新增。",
+  version: "1.3.75",
+  notes: "v1.3.75 更新：\n- 录音时间轴联动：分段实时转写的逐字稿每段行首带 [mm:ss] 时间戳，点击即打开录音并定位到该时间播放；回放弹窗新增逐字稿时间轴（点任意段切播、当前段高亮并自动滚动、已播段变淡）；录音中的实时文字记录同步显示时间戳。\n- 块右键菜单精简：最上方新增剪切 / 复制 / 粘贴（选中文字时操作选区、未选中时复制整段；粘贴插入光标或替换选区）；移除字号 12–72 长列表、正文/标题、上下标、对齐、列表等冗项，保留常用格式。\n- 修复粘贴图片后 Ctrl+Z 无效：粘贴图片与自动说明空块合并为一次撤销，按一次 Ctrl+Z 即可撤回整张图片；文字块内粘贴文字 / 富文本也可一次撤回。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.74/inknote-1.3.74.exe",
-      size: 17287168,
-      sha256: "1493e5acf9be0dbe3eefbc6dfef8112ef8c57d3d5f27ad68135600fc51ec377a",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.75/inknote-1.3.75.exe",
+      size: 17291264,
+      sha256: "a2473e4c3b96ddf8f889358b0739178c79c075219871beaa62ade8945993fbec",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.74/inknote-1.3.74.apk",
-      size: 27505772,
-      sha256: "e630f086ca524e46bdc0d83d52b826faeb13317c6820807b6f0bc3d97e73c635",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.75/inknote-1.3.75.apk",
+      size: 27509356,
+      sha256: "37f949e44b041d682938d74bffdb5582e0d433b9827a67ea3a349aacc62f32a8",
     }
   },
 };
