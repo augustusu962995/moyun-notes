@@ -145,22 +145,26 @@ function openQuickInbox() {
   if (isCompact()) setView("editor", true);
 }
 
+/** 手机冷启动落位：默认隐私首页（不露出上次看的笔记），用户可在设置里改为笔记本列表。
+ *  必须在首次绘制 / 启动屏淡出**之前**调用：index.html 的 body 初值是 data-view="editor"，
+ *  等 initShell 再切视图的话，启动屏淡出的那 0.2s 会先露出编辑器的空白块（或上一页内容）。
+ *  同步拉取合并后的 reload 不是冷启动：恢复重载前所在视图，别把用户甩回欢迎页。 */
+export function applyInitialView() {
+  if (!isCompact()) return;
+  let launch = S.db?.prefs?.mobileLaunch === "notebooks" ? "notebooks" : "home";
+  try {
+    const rv = sessionStorage.getItem("inknote.resumeView");
+    if (rv) {
+      sessionStorage.removeItem("inknote.resumeView");
+      if (rv === "notebooks" || rv === "pages" || rv === "editor") launch = rv;
+    }
+  } catch {}
+  if (document.body.dataset.view !== launch) applyView(launch);
+}
+
 export function initShell() {
   window.addEventListener("inknote:goto-editor", () => { if (isCompact()) setView("editor", true); });
-  // 手机冷启动落位：默认隐私首页（不露出上次看的笔记），用户可在设置里改为笔记本列表。
-  // 桌面端 body[data-view] 的初值 editor 保持不变。
-  if (isCompact()) {
-    let launch = S.db.prefs?.mobileLaunch === "notebooks" ? "notebooks" : "home";
-    // 同步拉取合并后的 reload 不是冷启动：恢复重载前所在视图，别把用户甩回欢迎页
-    try {
-      const rv = sessionStorage.getItem("inknote.resumeView");
-      if (rv) {
-        sessionStorage.removeItem("inknote.resumeView");
-        if (rv === "notebooks" || rv === "pages" || rv === "editor") launch = rv;
-      }
-    } catch {}
-    if (document.body.dataset.view !== launch) applyView(launch);
-  }
+  // 冷启动视图已由 boot 在渲染前通过 applyInitialView() 落位，这里不再重复切换。
 
   // 首页只做一件事：点一次进入笔记本
   $("#m-enter")?.addEventListener("click", () => setView("notebooks", true));

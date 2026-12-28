@@ -12,7 +12,7 @@ import * as ui from "./ui.js";
 import * as B from "./blocks.js";
 import * as T from "./table.js";
 import { makeGrid } from "./grid.js";
-import { initShell, syncTitle } from "./shell.js";
+import { initShell, syncTitle, applyInitialView } from "./shell.js";
 import { initFormatBar } from "./format.js";
 import { initMirror } from "./mirror.js";
 import * as Ink from "./ink.js";
@@ -42,6 +42,9 @@ import {
 (async function boot() {
   initMirror(); // 先挂 saved 监听：首次保存也会生成 Markdown 可读镜像
   await init();
+  // 手机端：在首次绘制、启动屏淡出之前就落到启动视图（默认隐私首页），
+  // 否则启动屏淡出的瞬间会露出编辑器里的空白块 / 上一页内容
+  applyInitialView();
   if (S.db.prefs?.layout === "flow") document.body.dataset.layout = "flow";
   initLang();
   applyLangToDom();

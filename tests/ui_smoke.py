@@ -2221,6 +2221,81 @@ def main():
             and "粘贴内容" in (v75u.get("textAfterPaste") or "") and v75u.get("pasteUndo") is True
             and v75u.get("textAfterPasteUndo") == "底稿", v75u))
 
+        # 44. v1.3.76 mobile cold start: never expose the editor (blank block / last page) while the boot splash fades out
+        c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const p = st.currentPage();
+          p.blocks = [{ id:'b_blank44', type:'text', x:40, y:40, w:520, html:'' }];
+          B.renderCanvas();
+          await st.saveNow();
+          return 1;
+        })()""", True)
+        c.call("Page.enable")
+        c.call("Page.addScriptToEvaluateOnNewDocument", {"source": r"""
+window.__inkFrames = [];
+(function(){
+  var rec = function(){
+    var b = document.body;
+    if (!b) { requestAnimationFrame(rec); return; }
+    var sp = document.getElementById('boot-splash');
+    var op = sp ? parseFloat(getComputedStyle(sp).opacity) || 0 : 0;
+    var ed = document.querySelector('#app > #editor');
+    window.__inkFrames.push({ sp: !!sp, op: op, view: b.dataset.view || '', edVis: !!(ed && getComputedStyle(ed).display !== 'none') });
+    if (window.__inkFrames.length < 500) requestAnimationFrame(rec);
+  };
+  requestAnimationFrame(rec);
+})();
+"""})
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        c.call("Page.reload", {"ignoreCache": True})
+        v76 = None
+        for _ in range(80):
+            time.sleep(0.25)
+            try:
+                v76 = json.loads(c.ev("""JSON.stringify((function(){
+                  var fr = window.__inkFrames || [];
+                  if (!fr.length || document.readyState !== 'complete') return null;
+                  var sp = document.getElementById('boot-splash');
+                  if (sp) return null;
+                  var ed = document.querySelector('#app > #editor');
+                  var home = document.getElementById('m-home');
+                  var bad = fr.filter(function(f){ return f.edVis || f.view === 'editor'; });
+                  var revealed = fr.filter(function(f){ return !f.sp || f.op < 0.95; });
+                  var revealedBad = bad.filter(function(f){ return !f.sp || f.op < 0.95; });
+                  return {
+                    revealed: revealed.length,
+                    frames: fr.length,
+                    view: document.body.dataset.view,
+                    homeVis: !!(home && getComputedStyle(home).display !== 'none'),
+                    edHidden: !(ed && getComputedStyle(ed).display !== 'none'),
+                    editorFrames: bad.length,
+                    revealedEditorFrames: revealedBad.length,
+                    firstBad: revealedBad.slice(0, 3),
+                    sample: fr.slice(0, 4)
+                  };
+                })())""") or "null")
+            except Exception:
+                v76 = None
+            if v76 and v76.get("view"):
+                break
+        time.sleep(0.4)
+        if v76:
+            v76b = json.loads(c.ev("""JSON.stringify((function(){
+              var fr = window.__inkFrames || [];
+              var bad = fr.filter(function(f){ return f.edVis || f.view === 'editor'; });
+              var revealed = fr.filter(function(f){ return !f.sp || f.op < 0.95; });
+              var revealedBad = bad.filter(function(f){ return !f.sp || f.op < 0.95; });
+              return { frames: fr.length, revealed: revealed.length, revealedEditorFrames: revealedBad.length, firstBad: revealedBad.slice(0, 3) };
+            })())"""))
+            v76["revealedEditorFrames"] = v76b.get("revealedEditorFrames")
+            v76["revealed"] = v76b.get("revealed")
+            v76["frames"] = v76b.get("frames")
+            v76["firstBad"] = v76b.get("firstBad")
+        checks.append(("v1.3.76 mobile cold start: launch view (home) applied before boot splash fades out, editor never visible (no blank block / last page flash)",
+            bool(v76) and v76.get("view") == "home" and v76.get("homeVis") is True and v76.get("edHidden") is True
+            and v76.get("revealedEditorFrames") == 0 and v76.get("revealed", 0) >= 1 and v76.get("frames", 0) >= 3, v76))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
