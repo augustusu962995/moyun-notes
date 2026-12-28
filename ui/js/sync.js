@@ -548,6 +548,16 @@ export function openSyncModal() {
             <div class="sync-row"><button class="btn" data-k="pair-import">导入并连接</button></div>
           </div>
         </details>
+        <details class="sync-help">
+          <summary>📖 云同步说明书：坚果云 / 腾讯云桶怎么开通、大概花多少钱</summary>
+          <p class="sync-tip">笔记默认只存在你的设备上，不开同步就不会上传任何笔记。云端只占一个 <code>inknote/</code> 目录；两端用内容指纹核对，不会用旧数据盖掉新数据。</p>
+          <ol class="sync-steps">
+            <li><b>坚果云（推荐，轻量使用免费）</b>：网页版 → 账号 → 安全选项 → 第三方应用管理 → 添加应用，生成<b>应用密码</b>（不是登录密码）；回到本弹窗选「坚果云 WebDAV」，填邮箱 + 应用密码 → 测试连接 → 勾选自动同步。免费版每月上传 1 GB、下载 3 GB；专业版约 199.90 元/年（30 GB、流量不限，以官网为准）。</li>
+            <li><b>腾讯云 COS（附件多、按量付费）</b>：控制台建<b>私有读写</b>标准存储桶 → 访问管理建仅「编程访问」的子用户，只授予 <code>inknote/*</code> 的 <code>GetObject</code>/<code>PutObject</code> 权限（勿用主账号密钥、勿开公有读）→ 本弹窗选「腾讯云 COS」，填 Bucket、地域、SecretId、SecretKey。标准存储 0.118 元/GB/月、外网下行 0.5 元/GB、读写请求各 0.01 元/万次；个人新用户送 50 GB 标准存储 6 个月（仅抵存储，流量与请求另计），普通轻量使用通常 1 元/月以内，以官网实时价格为准。</li>
+          </ol>
+          <p class="sync-tip">建议开启「端到端加密」并单独记牢同步密码（忘记无法恢复云端）；换设备用配对码，密钥不随笔记上云。完整步骤、费用估算与排错见说明书。</p>
+          <div class="sync-row"><button class="btn" data-k="help">打开完整云同步说明书</button></div>
+        </details>
       </div>`,
     foot: `<button class="btn" data-k="cancel">关闭</button>`,
     onMount: (body, foot) => {
@@ -755,6 +765,9 @@ export function openSyncModal() {
       }
       refreshCompare();
 
+      body.querySelector('[data-k="help"]').onclick = () => {
+        api.openExternal("https://github.com/augustusu962995/moyun-notes/blob/main/docs/" + encodeURIComponent("云同步说明书.md")).catch((e) => toast(String(e), "err"));
+      };
       body.querySelector('[data-k="checkupd"]').onclick = () => {
         closeModal();
         checkForUpdate(true); // 未配置更新源时会弹出设置

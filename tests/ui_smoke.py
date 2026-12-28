@@ -2394,6 +2394,44 @@ window.__inkFrames = [];
             and v77.get("fileFoot") == "true,true,true"
             and v77.get("fileFootText") == "关闭|另存为…|复制附件|用系统程序打开", v77))
 
+        # 46. v1.3.78 cloud sync guide: in-app summary & link in sync settings modal
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        c.ev("document.body.dataset.view = 'editor'")
+        time.sleep(0.2)
+        v78 = json.loads(c.ev("""(async function(){
+          const SY = await import('./js/sync.js');
+          const o = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          SY.openSyncModal();
+          await wait(240);
+          const det = document.querySelector('#modal-overlay details.sync-help');
+          o.hasHelp = !!det;
+          o.title = document.querySelector('#modal-title')?.textContent || '';
+          if (det) det.open = true;
+          await wait(80);
+          const txt = det ? det.textContent.replace(/[ \t\r\n]+/g, ' ') : '';
+          o.hasJianguoyun = txt.includes('坚果云');
+          o.hasAppPassword = txt.includes('应用密码') && txt.includes('不是登录密码');
+          o.hasDavFree = txt.includes('1 GB') && txt.includes('3 GB') && txt.includes('199.90');
+          o.hasCos = txt.includes('腾讯云 COS') && txt.includes('私有读写');
+          o.hasCosPrice = txt.includes('0.118') && txt.includes('0.5 元/GB') && txt.includes('50 GB');
+          o.hasMinPerm = txt.includes('GetObject') && txt.includes('PutObject') && txt.includes('inknote/*');
+          const btn = document.querySelector('#modal-overlay [data-k="help"]');
+          o.hasBtn = !!btn;
+          if (btn) btn.click();
+          await wait(160);
+          o.modalStillOpen = !document.querySelector('#modal-overlay').hidden;
+          document.querySelector('#modal-overlay [data-k="cancel"]')?.click();
+          await wait(120);
+          o.closed = document.querySelector('#modal-overlay').hidden;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.78 cloud sync guide: in-app summary covers Jianguoyun WebDAV & COS pricing/permissions with full-guide button",
+            v78.get("hasHelp") is True and v78.get("title") == "云同步设置"
+            and v78.get("hasJianguoyun") is True and v78.get("hasAppPassword") is True and v78.get("hasDavFree") is True
+            and v78.get("hasCos") is True and v78.get("hasCosPrice") is True and v78.get("hasMinPerm") is True
+            and v78.get("hasBtn") is True and v78.get("modalStillOpen") is True and v78.get("closed") is True, v78))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])
