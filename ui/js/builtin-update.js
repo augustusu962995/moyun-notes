@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.76",
-  notes: "v1.3.76 更新：\n- 修复手机端启动时闪现空白块：启动视图（默认隐私首页）在启动屏淡出前完成切换，启动瞬间不再露出编辑器里的空白块或上次停留的页面。\n- 手机端冷启动（含同步合并后恢复原视图）在首屏绘制前完成视图切换，顶栏标题与底部导航高亮从第一帧起正确。",
+  version: "1.3.77",
+  notes: "v1.3.77 更新：\n- 附件支持另存为 / 复制 / 用系统程序打开：图文块附件项悬停「⋯」或右键、预览弹窗底部均可另存为（默认原文件名）、复制附件（Windows 下可直接粘贴成文件到文件夹或聊天窗口）、用系统程序打开；独立附件卡片的右键菜单与双击弹窗同样支持。\n- 图片项支持图片另存为与复制附件；录音回放弹窗、Word 预览弹窗也可另存为 / 复制原件。\n- 手机端不提供复制附件文件，可用另存为或用系统程序打开。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.76/inknote-1.3.76.exe",
-      size: 17290752,
-      sha256: "686ca7364ff300a7ce292e597a1ffb89ff3ce2832174357f5c692f170f27d2a7",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.77/inknote-1.3.77.exe",
+      size: 17298432,
+      sha256: "fdd5ce4c8d6ae147ff8623c470552a1f1af502ba311326a93c2ba714c9c50e2a",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.76/inknote-1.3.76.apk",
-      size: 27510000,
-      sha256: "d54671f64a999f6cca9216d05166e871e3fddce62ed241dc8a50ca16a656100a",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.77/inknote-1.3.77.apk",
+      size: 27513452,
+      sha256: "8a55c74950c512fab7c925c08cfc3369c28c7870482317dad7634df7516f4792",
     }
   },
 };
