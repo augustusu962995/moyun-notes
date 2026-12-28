@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.77",
-  notes: "v1.3.77 更新：\n- 附件支持另存为 / 复制 / 用系统程序打开：图文块附件项悬停「⋯」或右键、预览弹窗底部均可另存为（默认原文件名）、复制附件（Windows 下可直接粘贴成文件到文件夹或聊天窗口）、用系统程序打开；独立附件卡片的右键菜单与双击弹窗同样支持。\n- 图片项支持图片另存为与复制附件；录音回放弹窗、Word 预览弹窗也可另存为 / 复制原件。\n- 手机端不提供复制附件文件，可用另存为或用系统程序打开。",
+  version: "1.3.78",
+  notes: "v1.3.78 更新：\n- 新增《云同步说明书》：说明数据默认只存在用户本地、不开同步不上传笔记，以及云端目录结构、内容指纹合并、端到端加密与配对码机制。\n- 坚果云 WebDAV：应用密码获取与配置步骤、免费版与付费版流量/空间/价格参考、墨云笔记实际流量估算。\n- 腾讯云 COS 私有桶：私有读写桶与最小权限子用户策略、标准存储/下行流量/请求按量价格、新用户免费额度与月费估算。\n- 应用内「云同步设置」新增加简明说明与完整说明书入口。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.77/inknote-1.3.77.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.78/inknote-1.3.78.exe",
       size: 17298432,
-      sha256: "fdd5ce4c8d6ae147ff8623c470552a1f1af502ba311326a93c2ba714c9c50e2a",
+      sha256: "b5a95c7383410120bc68de4c5d3398e152254443df9fa4372cf20095722e1cad",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.77/inknote-1.3.77.apk",
-      size: 27513452,
-      sha256: "8a55c74950c512fab7c925c08cfc3369c28c7870482317dad7634df7516f4792",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.78/inknote-1.3.78.apk",
+      size: 27514224,
+      sha256: "a93c2b0c5e091799b276a0405cc4d92ad4eb570ab6354bf37f09f445315fb3fb",
     }
   },
 };
