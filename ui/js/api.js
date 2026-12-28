@@ -116,6 +116,12 @@ export async function copyAssetOut(asset, dest) {
   return invoke("copy_asset_out", { asset, dest });
 }
 
+/** 把内嵌附件文件放进系统剪贴板（Windows：资源管理器/聊天窗口可 Ctrl+V 粘贴该文件，文件名保持原名） */
+export async function copyAssetToClipboard(asset, name) {
+  if (!isTauri) throw new Error("浏览器预览模式不支持复制附件");
+  return invoke("copy_asset_to_clipboard", { asset, name: String(name || "附件") });
+}
+
 /* ---------- 版本 ---------- */
 export async function saveVersion(pageId, json) {
   if (isTauri) return invoke("save_version", { pageId, json });

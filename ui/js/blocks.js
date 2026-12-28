@@ -870,16 +870,17 @@ function comboItemHtml(it, i) {
   const name = esc(it.name || (it.kind === "image" ? "图片" : "附件"));
   if (it.kind === "image") {
     const src = esc(it.dataUrl || "");
-    return `<div class="combo-item combo-img" data-i="${i}" title="双击查看大图">
+    return `<div class="combo-item combo-img" data-i="${i}" title="双击查看大图；右键 / ⋯ 可另存为、复制">
       <img src="${src}" data-asset="${esc(it.asset || "")}" alt="${name}" draggable="false" />
       <span class="combo-item-name">${name}</span>
+      <button class="combo-item-more" title="更多：另存为 / 复制附件 / 移除">${icon("more")}</button>
       <button class="combo-item-del" title="从本块移除">${icon("close")}</button>
     </div>`;
   }
   const badge = it.kind === "table"
     ? { letter: "X", color: "#217346", label: "表格" }
     : fileBadge(it.name || "", it.kind);
-  return `<div class="combo-item" data-i="${i}" title="双击预览 / 打开">
+  return `<div class="combo-item" data-i="${i}" title="双击预览 / 打开；右键 / ⋯ 可另存为、复制">
     <svg class="combo-item-ico" viewBox="0 0 40 48" aria-hidden="true">
       <path d="M5 4a3 3 0 0 1 3-3h17l10 10v33a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z" fill="#fff" stroke="#c8cdd4"/>
       <path d="M25 1l10 10h-8a2 2 0 0 1-2-2z" fill="#dfe3e8"/>
@@ -887,8 +888,107 @@ function comboItemHtml(it, i) {
       <text x="14.5" y="37" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${badge.letter}</text>
     </svg>
     <span class="combo-item-name">${name}</span>
+    <button class="combo-item-more" title="更多：另存为 / 复制附件 / 移除">${icon("more")}</button>
     <button class="combo-item-del" title="从本块移除">${icon("close")}</button>
   </div>`;
+}
+
+/* ---------------- 附件另存为 / 复制 / 用系统程序打开 ----------------
+   图文块里的附件项、附件卡片（file 块）、Word 预览（doc）共用。 */
+
+const isAndroidPlatform = () => document.documentElement.dataset.platform === "android";
+
+function safeFileName(name, fallback = "附件") {
+  const s = String(name || "").replace(/[\\/:*?"<>|\r\n]/g, "_").trim();
+  return s || fallback;
+}
+
+/** 另存为：桌面走原生保存框（内嵌原件原样复制）；浏览器调试环境退化为下载 */
+export async function saveAssetAs(asset, name, dataUrl = "") {
+  const base = safeFileName(name, "附件");
+  try {
+    if (api.isTauri && typeof api.pickSave === "function") {
+      const path = await api.pickSave({ defaultPath: base });
+      if (!path) return false;
+      if (asset) await api.copyAssetOut(asset, path);
+      else if (dataUrl) throw new Error("这个旧附件没有独立文件，暂无法另存");
+      else throw new Error("找不到附件文件");
+      toast(`已另存为「${String(path).split(/[\\/]/).pop()}」`, "ok");
+      return true;
+    }
+    const url = asset ? await assetUrl(asset) : dataUrl;
+    if (!url) throw new Error("找不到附件内容");
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = base;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`已开始下载「${base}」`, "ok");
+    return true;
+  } catch (e) {
+    toast(`另存为失败：${String(e?.message || e)}`, "err");
+    return false;
+  }
+}
+
+/** 复制附件：Windows 下把内嵌原件放进系统剪贴板（CF_HDROP），可在资源管理器 / 聊天窗口直接粘贴 */
+export async function copyAssetClipboard(asset, name) {
+  if (isAndroidPlatform()) {
+    toast("手机端暂不支持复制附件文件，请用「另存为」或「用系统程序打开」", "err");
+    return false;
+  }
+  if (!asset) { toast("找不到附件文件", "err"); return false; }
+  if (!api.isTauri) { toast("浏览器预览模式不支持复制附件", "err"); return false; }
+  try {
+    await api.copyAssetToClipboard(asset, name);
+    toast(`已复制「${name || "附件"}」，可直接粘贴到文件夹或聊天窗口`, "ok");
+    return true;
+  } catch (e) {
+    toast(`复制附件失败：${String(e?.message || e)}`, "err");
+    return false;
+  }
+}
+
+async function openAssetWithSystem(asset) {
+  try {
+    if (!asset) throw new Error("找不到附件文件");
+    const path = await api.assetPath(asset);
+    if (!path) throw new Error("找不到附件文件");
+    await api.openExternal(path);
+  } catch (e) {
+    toast(String(e?.message || e), "err");
+  }
+}
+
+function removeComboItem(b, i) {
+  if (!b?.items?.[i]) return;
+  pushUndo();
+  b.items.splice(i, 1);
+  markDirty();
+  renderCanvas();
+  growSheet();
+}
+
+/** 图文块里单个附件的右键 / ⋯ 菜单 */
+function comboItemMenu(b, i, x, y) {
+  const it = b?.items?.[i];
+  if (!it) return;
+  const nm = it.name || (it.kind === "image" ? "图片" : "附件");
+  const items = [];
+  if (it.asset || it.dataUrl) {
+    items.push({ label: it.kind === "image" ? "图片另存为…" : "另存为…", icon: "download", run: () => saveAssetAs(it.asset, nm, it.dataUrl) });
+  }
+  if (it.asset && !isAndroidPlatform()) {
+    items.push({ label: "复制附件", icon: "copy", run: () => copyAssetClipboard(it.asset, nm) });
+  }
+  if (it.kind === "file" && it.asset) {
+    items.push({ label: "用系统程序打开", icon: "file", run: () => openAssetWithSystem(it.asset) });
+  }
+  if (items.length) items.push("-");
+  items.push({ label: "从本块移除", icon: "trash", danger: true, run: () => removeComboItem(b, i) });
+  showMenu(x, y, items);
 }
 
 function renderCombo(b) {
@@ -927,14 +1027,22 @@ function renderCombo(b) {
     if (!it) return;
     card.querySelector(".combo-item-del").addEventListener("click", (e) => {
       e.stopPropagation();
-      pushUndo();
-      b.items.splice(i, 1);
-      markDirty();
-      renderCanvas();
-      growSheet();
+      removeComboItem(b, i);
+    });
+    card.querySelector(".combo-item-more")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      comboItemMenu(b, i, r.left, r.bottom + 4);
+    });
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      comboItemMenu(b, i, e.clientX, e.clientY);
     });
     card.addEventListener("dblclick", (e) => {
       e.stopPropagation();
+      if (e.target.closest(".combo-item-more, .combo-item-del")) return;
       openComboItem(b, it);
     });
     const img = card.querySelector("img[data-asset]");
@@ -945,29 +1053,43 @@ function renderCombo(b) {
 }
 
 async function openComboItem(b, it) {
+  const nm = it.name || (it.kind === "image" ? "图片" : "附件");
+  const canSave = !!(it.asset || it.dataUrl);
+  const canCopy = !!(it.asset && !isAndroidPlatform());
+  const extraButtons =
+    (canSave ? `<button class="btn" data-k="saveas">另存为…</button>` : "") +
+    (canCopy ? `<button class="btn" data-k="copy">复制附件</button>` : "");
+  const bindExtra = (foot) => {
+    foot.querySelector('[data-k="saveas"]')?.addEventListener("click", () => saveAssetAs(it.asset, nm, it.dataUrl));
+    foot.querySelector('[data-k="copy"]')?.addEventListener("click", () => copyAssetClipboard(it.asset, nm));
+  };
   if (it.kind === "image") {
     let url = it.dataUrl && String(it.dataUrl).startsWith("data:") ? it.dataUrl : "";
     if (!url && it.asset) url = await assetUrl(it.asset);
     openModal({
-      title: it.name || "图片",
+      title: nm,
       wide: true,
       body: url
         ? `<div style="text-align:center"><img src="${esc(url)}" style="max-width:100%;max-height:70vh;object-fit:contain"/></div>`
         : `<div class="doc-empty">图片正在加载，稍后再双击查看。</div>`,
-      foot: `<button class="btn" data-k="close">关闭</button>`,
-      onMount: (body, foot) => { foot.querySelector('[data-k="close"]').onclick = () => closeModal(); },
+      foot: `<button class="btn" data-k="close">关闭</button>${extraButtons}`,
+      onMount: (body, foot) => {
+        foot.querySelector('[data-k="close"]').onclick = () => closeModal();
+        bindExtra(foot);
+      },
     });
     return;
   }
   if (it.kind === "table" && (it.sheets || []).length) {
     openModal({
-      title: it.name || "表格",
+      title: nm,
       wide: true,
       body: `<div class="combo-table-preview"></div>`,
-      foot: `<button class="btn" data-k="close">关闭</button>`,
+      foot: `<button class="btn" data-k="close">关闭</button>${extraButtons}`,
       onMount: (body, foot) => {
         renderTableBlock({ ...it }, body.querySelector(".combo-table-preview"));
         foot.querySelector('[data-k="close"]').onclick = () => closeModal();
+        bindExtra(foot);
       },
     });
     return;
@@ -975,21 +1097,16 @@ async function openComboItem(b, it) {
   const badge = fileBadge(it.name || "", it.kind);
   const body = it.html
     ? `<div class="doc-body doc-preview-modal">${it.html}</div>`
-    : `<div class="doc-empty">${esc(it.name || badge.label)}${it.size ? ` · ${fmtBytes(it.size)}` : ""}<br>这个文件没有可预览的内容，可点下方用系统程序打开。</div>`;
+    : `<div class="doc-empty">${esc(nm || badge.label)}${it.size ? ` · ${fmtBytes(it.size)}` : ""}<br>这个文件没有可预览的内容，可在下方另存为、复制附件，或用系统程序打开。</div>`;
   openModal({
-    title: it.name || badge.label,
+    title: nm || badge.label,
     wide: true,
     body,
-    foot: `<button class="btn" data-k="close">关闭</button><button class="btn primary" data-k="open">用系统程序打开</button>`,
+    foot: `<button class="btn" data-k="close">关闭</button>${extraButtons}${it.asset ? `<button class="btn primary" data-k="open">用系统程序打开</button>` : ""}`,
     onMount: (bd, ft) => {
       ft.querySelector('[data-k="close"]').onclick = () => closeModal();
-      ft.querySelector('[data-k="open"]').onclick = async () => {
-        try {
-          const path = await api.assetPath(it.asset);
-          if (!path) throw new Error("找不到附件文件");
-          await api.openExternal(path);
-        } catch (e) { toast(String(e), "err"); }
-      };
+      bindExtra(ft);
+      ft.querySelector('[data-k="open"]')?.addEventListener("click", () => openAssetWithSystem(it.asset));
     },
   });
 }
@@ -1171,9 +1288,13 @@ function openAudioPreview(b, opts = {}) {
         <div class="audio-status" id="file-audio-status">正在载入录音…</div>
         ${segHtml}
       </div>`,
-    foot: `<button class="btn" data-k="close">关闭</button>`,
+    foot: `<button class="btn" data-k="close">关闭</button>
+           ${b.asset ? `<button class="btn" data-k="saveas">另存为…</button>` : ""}
+           ${b.asset && !isAndroidPlatform() ? `<button class="btn" data-k="copy">复制附件</button>` : ""}`,
     onMount: (bd, ft) => {
       ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      ft.querySelector('[data-k="saveas"]')?.addEventListener("click", () => saveAssetAs(b.asset, name));
+      ft.querySelector('[data-k="copy"]')?.addEventListener("click", () => copyAssetClipboard(b.asset, name));
       const audio = bd.querySelector("#file-audio");
       const st = bd.querySelector("#file-audio-status");
       const rows = [...bd.querySelectorAll(".audio-seg")];
@@ -1237,19 +1358,43 @@ function openAudioPreview(b, opts = {}) {
 function openFilePreview(b) {
   if (isAudioBlock(b)) { openAudioPreview(b); return; }
   const badge = fileBadge(b.name || "", b.type);
+  const nm = b.name || badge.label;
+  if (b.type === "file") {
+    // 普通附件（任意扩展名）：没有内容预览，提供另存为 / 复制附件 / 用系统程序打开
+    openModal({
+      title: nm,
+      body: `<div class="doc-empty">${esc(nm)}${b.size ? ` · ${fmtBytes(b.size)}` : ""}<br>附件保存在笔记内部，可另存到电脑任意位置、复制文件到剪贴板，或用系统程序打开。</div>`,
+      foot: `<button class="btn" data-k="close">关闭</button>
+             ${b.asset ? `<button class="btn" data-k="saveas">另存为…</button>` : ""}
+             ${b.asset && !isAndroidPlatform() ? `<button class="btn" data-k="copy">复制附件</button>` : ""}
+             ${b.asset ? `<button class="btn primary" data-k="open">用系统程序打开</button>` : ""}`,
+      onMount: (bd, ft) => {
+        ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+        ft.querySelector('[data-k="saveas"]')?.addEventListener("click", () => saveAssetAs(b.asset, nm));
+        ft.querySelector('[data-k="copy"]')?.addEventListener("click", () => copyAssetClipboard(b.asset, nm));
+        ft.querySelector('[data-k="open"]')?.addEventListener("click", () => openAssetWithSystem(b.asset));
+      },
+    });
+    return;
+  }
   const body = b.html
     ? `<div class="doc-body doc-preview-modal">${b.html}</div>`
     : `<div class="doc-empty">这个文件还没有可预览的内容。<br>点下方「用 Word / WPS 打开」查看。</div>`;
   const hasPreviewTables = b.type === "doc" && /<table[\s>]/i.test(b.html || "");
+  const docAsset = b.source?.asset || b.asset || "";
   openModal({
-    title: b.name || badge.label,
+    title: nm,
     wide: true,
     body,
     foot: `<button class="btn" data-k="close">关闭</button>
+           ${docAsset ? `<button class="btn" data-k="saveas">另存为…</button>` : ""}
+           ${docAsset && !isAndroidPlatform() ? `<button class="btn" data-k="copy">复制附件</button>` : ""}
            ${hasPreviewTables ? `<button class="btn" data-k="togrid">表格转为在线表格</button>` : ""}
            <button class="btn primary" data-k="open">用 Word / WPS 打开</button>`,
     onMount: (bd, ft) => {
       ft.querySelector('[data-k="close"]').onclick = () => closeModal();
+      ft.querySelector('[data-k="saveas"]')?.addEventListener("click", () => saveAssetAs(docAsset, nm));
+      ft.querySelector('[data-k="copy"]')?.addEventListener("click", () => copyAssetClipboard(docAsset, nm));
       ft.querySelector('[data-k="togrid"]')?.addEventListener("click", () => {
         const res = convertDocTablesFlow(b);
         if (res?.grids?.length) closeModal();
@@ -2757,11 +2902,26 @@ export function blockMenu(id, x, y) {
       });
     }
   }
-  if (b.type === "file" || b.type === "doc") {
+  if (b.type === "file") {
+    const nm = b.name || "附件";
     items.push(
       "-",
+      { label: "另存为…", icon: "download", run: () => saveAssetAs(b.asset, nm) },
+      ...(!isAndroidPlatform() ? [{ label: "复制附件", icon: "copy", run: () => copyAssetClipboard(b.asset, nm) }] : []),
+      { label: "用系统程序打开", icon: "file", run: () => openAssetWithSystem(b.asset) },
       { label: "整理文件为网格", icon: "grid", run: () => arrangeFilesGrid() }
     );
+  }
+  if (b.type === "doc") {
+    const src = b.source?.asset || b.asset || "";
+    items.push("-");
+    if (src) {
+      items.push(
+        { label: "另存为…", icon: "download", run: () => saveAssetAs(src, b.name || "文档.docx") },
+        ...(!isAndroidPlatform() ? [{ label: "复制附件", icon: "copy", run: () => copyAssetClipboard(src, b.name || "文档.docx") }] : []),
+      );
+    }
+    items.push({ label: "整理文件为网格", icon: "grid", run: () => arrangeFilesGrid() });
   }
   if (b.type === "table" || b.type === "doc") {
     const on = previewEnabled(b);

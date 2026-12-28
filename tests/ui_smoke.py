@@ -2296,6 +2296,104 @@ window.__inkFrames = [];
             bool(v76) and v76.get("view") == "home" and v76.get("homeVis") is True and v76.get("edHidden") is True
             and v76.get("revealedEditorFrames") == 0 and v76.get("revealed", 0) >= 1 and v76.get("frames", 0) >= 3, v76))
 
+        # 45. v1.3.77 attachments: combo items & file cards support save-as / copy / open-with-system (context menu, ... button, preview modal)
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        c.ev("document.body.dataset.view = 'editor'")
+        time.sleep(0.25)
+        v77 = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const o = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [
+            { id:'b_combo77', type:'combo', x:20, y:20, w:460, html:'<div>铜锁</div>', items:[
+              { kind:'file', asset:'assetKEY77', name:'铜锁密钥.key', size:1234 },
+              { kind:'image', asset:'', name:'截图.png', dataUrl:'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }
+            ] },
+            { id:'b_file77', type:'file', x:20, y:280, w:150, h:128, asset:'assetATT77', name:'附件.pdf', size:2048 }
+          ];
+          B.renderCanvas();
+          await wait(240);
+          const menuLabels = () => Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim());
+          const closeMenu = () => { const m = document.querySelector('#menu'); if (m) m.hidden = true; };
+          const lastToast = () => { const t = document.querySelectorAll('#toasts .toast'); return t.length ? t[t.length - 1].textContent : ''; };
+          // 图文块附件项：⋯ 按钮 + 右键菜单
+          const moreBtn = document.querySelector('.block[data-id="b_combo77"] .combo-item[data-i="0"] .combo-item-more');
+          o.hasMoreBtn = !!moreBtn;
+          moreBtn.click();
+          await wait(90);
+          const labels1 = menuLabels();
+          o.moreLabels = labels1.join('|');
+          closeMenu();
+          document.querySelector('.block[data-id="b_combo77"] .combo-item[data-i="0"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
+          await wait(90);
+          const labels2 = menuLabels();
+          o.ctxLabels = labels2.join('|');
+          o.ctxHasSave = labels2.includes('另存为…');
+          o.ctxHasCopy = labels2.includes('复制附件');
+          o.ctxHasOpen = labels2.includes('用系统程序打开');
+          o.ctxHasRemove = labels2.includes('从本块移除');
+          o.blockMenuNotOpened = !labels2.includes('创建副本');
+          closeMenu();
+          // 双击附件项 → 预览弹窗带 另存为 / 复制附件 / 用系统程序打开
+          document.querySelector('.block[data-id="b_combo77"] .combo-item[data-i="0"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          await wait(240);
+          o.comboModalTitle = document.querySelector('#modal-title')?.textContent || '';
+          o.comboFoot = ['saveas','copy','open'].map(k => !!document.querySelector('#modal-overlay [data-k="' + k + '"]')).join(',');
+          document.querySelector('#modal-overlay [data-k="saveas"]')?.click();
+          await wait(180);
+          o.comboSaveToast = lastToast();
+          document.querySelector('#modal-overlay [data-k="close"]')?.click();
+          await wait(160);
+          o.modalClosed1 = document.querySelector('#modal-overlay').hidden;
+          // 仅 dataUrl 的图片项：浏览器调试环境走 <a download> 下载
+          document.querySelector('.block[data-id="b_combo77"] .combo-item[data-i="1"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          await wait(240);
+          o.imgFoot = ['saveas','copy','open'].map(k => !!document.querySelector('#modal-overlay [data-k="' + k + '"]')).join(',');
+          document.querySelector('#modal-overlay [data-k="saveas"]')?.click();
+          await wait(180);
+          o.imgSaveToast = lastToast();
+          document.querySelector('#modal-overlay [data-k="close"]')?.click();
+          await wait(140);
+          // 单文件块右键菜单 + 双击预览
+          B.blockMenu('b_file77', 100, 100);
+          await wait(90);
+          const labels3 = menuLabels();
+          o.fileMenuLabels = labels3.join('|');
+          o.fileMenuHasSave = labels3.includes('另存为…');
+          o.fileMenuHasCopy = labels3.includes('复制附件');
+          o.fileMenuHasOpen = labels3.includes('用系统程序打开');
+          o.fileMenuHasGrid = labels3.includes('整理文件为网格');
+          closeMenu();
+          document.querySelector('.block[data-id="b_file77"] .b-card').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          await wait(240);
+          o.fileModalTitle = document.querySelector('#modal-title')?.textContent || '';
+          o.fileBodyText = document.querySelector('#modal-overlay .doc-empty')?.textContent || '';
+          o.fileFoot = ['saveas','copy','open'].map(k => !!document.querySelector('#modal-overlay [data-k="' + k + '"]')).join(',');
+          o.fileFootText = Array.from(document.querySelectorAll('#modal-foot .btn')).map(b => b.textContent.trim()).join('|');
+          document.querySelector('#modal-overlay [data-k="close"]')?.click();
+          await wait(140);
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.77 attachments: combo item ... button & right-click offer save-as/copy/open/remove, preview modal saves (browser download toast) and image dataUrl downloads, file block menu + preview offer save-as/copy/open",
+            v77.get("hasMoreBtn") is True
+            and "另存为…" in (v77.get("moreLabels") or "") and "复制附件" in (v77.get("moreLabels") or "") and "从本块移除" in (v77.get("moreLabels") or "")
+            and v77.get("ctxHasSave") is True and v77.get("ctxHasCopy") is True and v77.get("ctxHasOpen") is True
+            and v77.get("ctxHasRemove") is True and v77.get("blockMenuNotOpened") is True
+            and v77.get("comboModalTitle") == "铜锁密钥.key" and v77.get("comboFoot") == "true,true,true"
+            and "另存为失败" in (v77.get("comboSaveToast") or "")
+            and v77.get("modalClosed1") is True
+            and v77.get("imgFoot") == "true,false,false" and "已开始下载「截图.png」" in (v77.get("imgSaveToast") or "")
+            and v77.get("fileMenuHasSave") is True and v77.get("fileMenuHasCopy") is True
+            and v77.get("fileMenuHasOpen") is True and v77.get("fileMenuHasGrid") is True
+            and v77.get("fileModalTitle") == "附件.pdf" and "另存" in (v77.get("fileBodyText") or "")
+            and v77.get("fileFoot") == "true,true,true"
+            and v77.get("fileFootText") == "关闭|另存为…|复制附件|用系统程序打开", v77))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

@@ -903,6 +903,181 @@ fn copy_asset_out(app: AppHandle, asset: String, dest: String) -> Result<(), Str
     Ok(())
 }
 
+/// 把内嵌附件复制到系统剪贴板（Windows：CF_HDROP 文件列表 + 路径文本），
+/// 之后可在资源管理器 / 微信 / 邮件里直接 Ctrl+V 粘贴这个文件。
+/// 内嵌原件是按内容哈希命名的（如 `0595d615ec541bd0b101.docx`），先复制一份到
+/// `clipboard/<原文件名>` 再放进剪贴板，粘贴出来的文件名才是用户原本看到的名称。
+#[tauri::command]
+fn copy_asset_to_clipboard(app: AppHandle, asset: String, name: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let src = asset_path(app.clone(), asset)?;
+    let safe = sanitize_file_name(&name);
+    let fname = if safe.is_empty() || safe == "." || safe == ".." {
+        Path::new(&src)
+            .file_name()
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_else(|| "附件".into())
+    } else {
+        safe
+    };
+    let stage = dir.join("clipboard");
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| format!("创建剪贴板暂存目录失败: {e}"))?;
+    let dest = stage.join(&fname);
+    std::fs::copy(&src, &dest).map_err(|e| format!("准备剪贴板文件失败: {e}"))?;
+    copy_file_to_clipboard(&dest)
+}
+
+/// DROPFILES 头（20 字节）+ UTF-16 路径 + 结尾双 0（CF_HDROP 负载）
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dropfiles_payload(path: &Path) -> Vec<u8> {
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStrExt;
+    #[cfg(not(windows))]
+    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    #[cfg(windows)]
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    #[repr(C)]
+    struct DropFiles {
+        p_files: u32,
+        pt_x: i32,
+        pt_y: i32,
+        f_nc: i32,
+        f_wide: i32,
+    }
+    let head_size = std::mem::size_of::<DropFiles>();
+    let head = DropFiles { p_files: head_size as u32, pt_x: 0, pt_y: 0, f_nc: 0, f_wide: 1 };
+    let mut out = vec![0u8; head_size + (wide.len() + 2) * 2];
+    unsafe {
+        std::ptr::copy_nonoverlapping(&head as *const DropFiles as *const u8, out.as_mut_ptr(), head_size);
+    }
+    for (i, u) in wide.iter().enumerate() {
+        let b = u.to_le_bytes();
+        out[head_size + i * 2] = b[0];
+        out[head_size + i * 2 + 1] = b[1];
+    }
+    out
+}
+
+/// CF_UNICODETEXT 负载：UTF-16 路径 + 结尾 0
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unicode_text_payload(path: &Path) -> Vec<u8> {
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStrExt;
+    #[cfg(not(windows))]
+    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    #[cfg(windows)]
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut out = vec![0u8; wide.len() * 2];
+    for (i, u) in wide.iter().enumerate() {
+        let b = u.to_le_bytes();
+        out[i * 2] = b[0];
+        out[i * 2 + 1] = b[1];
+    }
+    out
+}
+
+#[cfg(windows)]
+fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
+    // GMEM_MOVEABLE | GMEM_ZEROINIT
+    const GMEM_FLAGS: u32 = 0x0002 | 0x0040;
+
+    let drop = dropfiles_payload(path);
+    let text = unicode_text_payload(path);
+
+    unsafe {
+        let alloc_copy = |bytes: &[u8]| -> Result<HANDLE, String> {
+            let h = GlobalAlloc(GMEM_FLAGS, bytes.len());
+            if h.is_null() {
+                return Err("内存不足，无法复制附件".into());
+            }
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                GlobalFree(h);
+                return Err("无法锁定剪贴板内存".into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            GlobalUnlock(h);
+            Ok(h as HANDLE)
+        };
+        let hdrop = alloc_copy(&drop)?;
+        let htext = alloc_copy(&text).ok();
+
+        let mut opened = false;
+        for _ in 0..12 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if !opened {
+            GlobalFree(hdrop);
+            if let Some(h) = htext {
+                GlobalFree(h);
+            }
+            return Err("剪贴板正被其他程序占用，请稍后重试".into());
+        }
+        EmptyClipboard();
+        // SetClipboardData 成功后内存归系统所有，不能再释放
+        let ok = !SetClipboardData(CF_HDROP, hdrop).is_null();
+        if !ok {
+            GlobalFree(hdrop);
+        }
+        if let Some(h) = htext {
+            if SetClipboardData(CF_UNICODETEXT, h).is_null() {
+                GlobalFree(h);
+            }
+        }
+        CloseClipboard();
+        if !ok {
+            return Err("写入剪贴板失败".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_file_to_clipboard(_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持复制附件到剪贴板".into())
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn dropfiles_payload_has_header_and_wide_path() {
+        let payload = dropfiles_payload(Path::new("C:////tmp////密钥.key"));
+        assert_eq!(payload.len() % 2, 0);
+        assert_eq!(u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]), 20);
+        let ptx = i32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+        let pty = i32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
+        let fwide = i32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]);
+        assert_eq!((ptx, pty, fwide), (0, 0, 1));
+        let tail = &payload[20..];
+        let units: Vec<u16> = tail.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(String::from_utf16_lossy(&units[..units.len() - 2]), "C:////tmp////密钥.key");
+        assert_eq!(&units[units.len() - 2..], &[0, 0]);
+    }
+
+    #[test]
+    fn unicode_text_payload_null_terminated() {
+        let payload = unicode_text_payload(Path::new("C:////tmp////a.txt"));
+        let units: Vec<u16> = payload.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(units.last(), Some(&0));
+        assert_eq!(String::from_utf16_lossy(&units[..units.len() - 1]), "C:////tmp////a.txt");
+    }
+}
+
 #[tauri::command]
 fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
@@ -1017,6 +1192,7 @@ pub fn run() {
             export_vault_zip,
             import_asset_b64,
             copy_asset_out,
+            copy_asset_to_clipboard,
             reveal_path
         ])
         .build(ctx)

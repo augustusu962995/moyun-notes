@@ -723,8 +723,17 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
 }
 .combo-item-del svg { width: 11px; height: 11px; }
 .combo-item:hover .combo-item-del { opacity: 1; }
+/* 附件项「更多」按钮（另存为 / 复制附件 / 用系统程序打开 / 移除）：左上角，和右上角移除按钮对称 */
+.combo-item-more {
+  position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+  display: grid; place-items: center; padding: 0; border: none; border-radius: 50%;
+  background: color-mix(in srgb, var(--md-surface) 82%, transparent);
+  color: var(--md-on-surface-variant); opacity: 0; cursor: pointer;
+}
+.combo-item-more svg { width: 12px; height: 12px; fill: currentColor; }
+.combo-item:hover .combo-item-more { opacity: 1; }
 .combo-table-preview { max-height: 60vh; overflow: auto; }
-@media (hover: none) { .combo-item-del { opacity: .85; } }
+@media (hover: none) { .combo-item-del, .combo-item-more { opacity: .85; } }
 
 /* 手写 */
 .b-ink { background: transparent; }
