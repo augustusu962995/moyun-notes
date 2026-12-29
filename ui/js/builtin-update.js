@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.80",
-  notes: "v1.3.80 更新：\n- 首屏做减法：顶部 7 个菜单合并成一个「菜单」；工具栏只保留文本 / 待办 / 表格 / 插入 / 撤销 / 搜索，图片、附件、录音、手写、代码收进「插入」，重做、缩放、视图切换、主题、面板等收进「更多」；手机底部导航减为笔记本 / 页面 / 搜索，模板进「更多」。\n- 首次运行引导条：打开即见「把 Word / Excel / OneNote 拖进来，直接变成能改的笔记」与 导入文件 / 新建空白页 / 看看示例 三个动作；手机首页同步显示这句价值说明。\n- 云同步弹窗改为两个大按钮「和另一台设备配对」「连接云端」，云端参数、测试连接、立即上传/下载、同步体检、端到端加密与说明书收进「高级设置」折叠。\n- 配对升级：旧设备生成一段配对文本（含配对码与加密配置），新设备粘贴一次即导入并连接；旧的两段方式仍兼容。\n- 新增「产品原则」弹窗与 README 章节（不做的事与默认值态度）。",
+  version: "1.3.81",
+  notes: "v1.3.81 更新：\n- 删除「产品原则」弹窗与 README 里的产品原则章节。\n- 界面说明文字改得更直接：首次运行提示、快速上手、云同步弹窗、关于窗口、手机首页和首次运行的欢迎页。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.80/inknote-1.3.80.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.81/inknote-1.3.81.exe",
       size: 17331200,
-      sha256: "16cef4292694212cbacc2ac8d21411632635cb551f9044a235ad5dedff9b0314",
+      sha256: "edbdb91df3b1ad096392716d724614cd8b27c6b008e86cc1c0e193f0234aec64",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.80/inknote-1.3.80.apk",
-      size: 27577232,
-      sha256: "b050d8b00c8fea1b3140322da5ceda1643d5dd21564b8dc85094d102fbc33357",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.81/inknote-1.3.81.apk",
+      size: 27576588,
+      sha256: "56db2db86c8f0ec2f6e0e63f7c27f0b6535c96b460f243e0ca6233c4f0428224",
     }
   },
 };
