@@ -18,6 +18,7 @@ import { initMirror } from "./mirror.js";
 import * as Ink from "./ink.js";
 import { initSync, openSyncModal, pushNow } from "./sync.js";
 import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
+import { CHANGELOG } from "./changelog.js";
 import { openSettings } from "./settings.js";
 import { openAiMedia, openSystemOcr } from "./ai-media.js";
 import { openRecordModal, initMeeting } from "./meeting.js";
@@ -90,6 +91,7 @@ import {
   } finally {
     S.migrating = false;
   }
+  $("#mbar-ver")?.addEventListener("click", showChangelog);
   $("#btn-theme").onclick = toggleTheme;
   $("#btn-ws").onclick = () => {
     api.revealPath(S.ws.dir);
@@ -418,6 +420,7 @@ function bindMenuBar() {
         { label: "默认文字格式…", icon: "text", run: openFormatModal },
         { label: "软件更新设置…", icon: "refresh", run: () => openUpdateSourceModal() },
         { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
+        { label: "更新内容", icon: "history", run: showChangelog },
         "-",
         { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
         { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
@@ -478,12 +481,31 @@ function bindMenuBar() {
       help: [
         { label: "快速上手", icon: "star", run: showQuickStart },
         { label: "快捷键", icon: "text", run: showShortcuts },
+        { label: "更新内容", icon: "history", run: showChangelog },
         { label: "关于墨云笔记", icon: "page", run: showAbout },
       ],
     };
     showMenu(r.left, r.bottom + 2, menus[btn.dataset.menu] || []);
   });
 }
+
+/** 更新内容：点右上角版本号（或菜单）打开，按版本从新到旧列出内置变更记录 */
+function showChangelog() {
+  const list = (Array.isArray(CHANGELOG) ? CHANGELOG : []).filter((e) => e && e.version && e.notes);
+  const body = list.length
+    ? `<div class="changelog-list">${list.map((e) =>
+        `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}</h4><div class="upd-ver-body">${esc(e.notes).replace(/\n/g, "<br>")}</div></section>`
+      ).join("")}</div>`
+    : `<div class="doc-empty">暂无更新记录</div>`;
+  openModal({
+    title: "更新内容",
+    wide: true,
+    body: `<p class="changelog-tip">按版本从新到旧排列。更早的记录见项目根目录 CHANGELOG.md。</p>${body}`,
+    foot: `<button class="btn primary" data-k="ok">关闭</button>`,
+    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+  });
+}
+window.__inkChangelog = showChangelog;
 
 function showQuickStart() {  // 也供手机「更多」菜单调用（shell.js）
   openModal({

@@ -199,6 +199,7 @@ export function initShell() {
       { label: "模板库", icon: "template", run: () => $('[data-rail="templates"]')?.click() },
       { label: "快速上手", icon: "star", run: () => window.__inkQuickStart?.() },
       { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
+      { label: "更新内容", icon: "history", run: () => window.__inkChangelog?.() },
       { label: "软件更新设置", icon: "cloud", run: () => openUpdateSourceModal() },
       { label: "启动页与默认位置", icon: "grid", run: () => openLaunchModal() },
       "-",

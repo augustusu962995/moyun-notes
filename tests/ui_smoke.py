@@ -2687,6 +2687,7 @@ window.__inkFrames = [];
           o.moreHasTpl = more.includes('模板库');
           o.moreHasSync = more.some(x => x.includes('云同步与配对'));
           o.moreHasQuick = more.includes('快速上手');
+          o.moreHasChangelog = more.includes('更新内容');
           document.querySelector('#menu').hidden = true;
           o.homeSub = document.querySelector('#m-home .home-sub')?.textContent || '';
           o.homeSub2 = document.querySelector('#m-home .home-sub2')?.textContent || '';
@@ -2694,7 +2695,7 @@ window.__inkFrames = [];
         })()""", True))
         checks.append(("v1.3.80 mobile first screen: bottom nav reduced to 笔记本/页面/搜索 (模板 moved into 更多), home headline says Word/Excel/OneNote value prop",
             v80m.get("navVisible") == "notes,pages,search" and v80m.get("tplExistsHidden") is True and v80m.get("navCount") == 4
-            and v80m.get("moreHasTpl") is True and v80m.get("moreHasSync") is True and v80m.get("moreHasQuick") is True
+            and v80m.get("moreHasTpl") is True and v80m.get("moreHasSync") is True and v80m.get("moreHasQuick") is True and v80m.get("moreHasChangelog") is True
             and "Word / Excel / OneNote" in (v80m.get("homeSub") or "") and "本地笔记" in (v80m.get("homeSub") or ""), v80m))
 
         # 52. v1.3.80 sync quick entry: hero + 2 big buttons, advanced collapsed, one-paste pairing (INKPAIR2) with legacy compat
@@ -2748,6 +2749,45 @@ window.__inkFrames = [];
             and v80s.get("firstTab") == "webdav" and v80s.get("steps", 0) >= 3
             and v80s.get("advOpened") is True and v80s.get("pairStillHidden") is True
             and v80s.get("pairShown") is True and v80s.get("pairHasTextarea") is True, v80s))
+
+        # 53. v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists all versions newest first, menu entries
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        v82 = json.loads(c.ev(r"""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const el = document.querySelector('#mbar-ver');
+          o.tag = el?.tagName || '';
+          o.title = el?.getAttribute('title') || '';
+          o.clickable = !!el && el.tagName === 'BUTTON';
+          el?.click();
+          await wait(180);
+          o.modalTitle = document.querySelector('#modal-title')?.textContent || '';
+          const list = Array.from(document.querySelectorAll('#modal-overlay .changelog-list .upd-ver'));
+          o.count = list.length;
+          o.first = list[0]?.querySelector('.upd-ver-title')?.textContent || '';
+          o.hasRecent = list.some(x => x.textContent.includes('v1.3.81')) && list.some(x => x.textContent.includes('v1.3.80'));
+          o.hasTitles = list.length > 0 && list.every(x => /^v\d+\.\d+\.\d+$/.test(x.querySelector('.upd-ver-title')?.textContent || ''));
+          o.scrollable = (document.querySelector('#modal-overlay .changelog-list')?.scrollHeight || 0) > 300;
+          o.hasNotes = list.every(x => (x.querySelector('.upd-ver-body')?.textContent || '').length > 10);
+          document.querySelector('#modal-foot [data-k="ok"]')?.click();
+          await wait(100);
+          o.closed = document.querySelector('#modal-overlay').hidden === true;
+          document.querySelector('#mbar [data-menu="all"]').click();
+          await wait(80);
+          o.allHas = Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim()).includes('更新内容');
+          document.querySelector('#menu').hidden = true;
+          document.querySelector('#mbar [data-menu="help"]').click();
+          await wait(80);
+          o.helpHas = Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim()).includes('更新内容');
+          document.querySelector('#menu').hidden = true;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
+            v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容" and v82.get("clickable") is True
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.82"
+            and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
+            and v82.get("closed") is True and v82.get("allHas") is True and v82.get("helpHas") is True, v82))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

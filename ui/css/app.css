@@ -458,10 +458,12 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
   border-bottom: 1px solid var(--md-outline-variant);
 }
 .mbar-ver {
-  font-size: 11px; color: var(--md-on-surface-variant); opacity: .75;
+  font-family: inherit; font-size: 11px; color: var(--md-on-surface-variant); opacity: .75;
   margin-left: 8px; font-variant-numeric: tabular-nums; flex: 0 0 auto;
-  padding: 1px 6px; border-radius: 999px; background: var(--md-surface-container-high);
+  padding: 2px 7px; border: 0; border-radius: 999px; background: var(--md-surface-container-high);
+  cursor: pointer; line-height: 1.4;
 }
+.mbar-ver:hover { opacity: 1; color: var(--md-primary); }
 .mbar-item {
   height: 28px; padding: 0 10px; border: 0; border-radius: 6px;
   background: transparent; color: inherit; font-size: 12.5px; cursor: pointer;
@@ -3780,3 +3782,7 @@ html[data-platform="desktop"] .sync-provider-pick .spp-label { font-size: 12px; 
 html[data-platform="desktop"] .sync-provider-pick .spp-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--md-surface-container-high); }
 html[data-platform="desktop"] .sync-provider-pick .spp-tab { flex: 1; padding: 7px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--md-on-surface-variant); font-size: 13px; font-weight: 500; cursor: pointer; }
 html[data-platform="desktop"] .sync-provider-pick .spp-tab.is-on { background: var(--md-surface); color: var(--md-primary); box-shadow: 0 1px 4px rgba(0,0,0,.12); font-weight: 600; }
+
+/* v1.3.82：点右上角版本号查看更新内容 */
+.changelog-list { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.changelog-tip { margin: 0 0 8px; font-size: 12px; color: var(--md-on-surface-variant); }
