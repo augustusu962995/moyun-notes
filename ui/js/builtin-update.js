@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.79",
-  notes: "v1.3.79 更新：\n- 跨多个版本更新时，更新弹窗按版本从新到旧列全沿途所有版本的更新说明，并提示跨越了多少个版本，不再只显示最新一版。\n- 文字块里的网址自动识别为可点击链接；粘贴纯网址直接生成链接；单击链接即用系统浏览器打开（编辑态同样有效，拖选文字不误触）；右键链接可打开或复制链接地址。\n- 文字 + 附件块新增布局按钮：文字可在上 / 下 / 左 / 右，附件可在对应反方向，并可选附件网格 / 横排一行 / 竖排一列；切换即时生效、可撤销、随笔记保存同步。",
+  version: "1.3.80",
+  notes: "v1.3.80 更新：\n- 首屏做减法：顶部 7 个菜单合并成一个「菜单」；工具栏只保留文本 / 待办 / 表格 / 插入 / 撤销 / 搜索，图片、附件、录音、手写、代码收进「插入」，重做、缩放、视图切换、主题、面板等收进「更多」；手机底部导航减为笔记本 / 页面 / 搜索，模板进「更多」。\n- 首次运行引导条：打开即见「把 Word / Excel / OneNote 拖进来，直接变成能改的笔记」与 导入文件 / 新建空白页 / 看看示例 三个动作；手机首页同步显示这句价值说明。\n- 云同步弹窗改为两个大按钮「和另一台设备配对」「连接云端」，云端参数、测试连接、立即上传/下载、同步体检、端到端加密与说明书收进「高级设置」折叠。\n- 配对升级：旧设备生成一段配对文本（含配对码与加密配置），新设备粘贴一次即导入并连接；旧的两段方式仍兼容。\n- 新增「产品原则」弹窗与 README 章节（不做的事与默认值态度）。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.79/inknote-1.3.79.exe",
-      size: 17327104,
-      sha256: "6efc89a17da2230ebc2cc2a1b216786e038b786fefc9d70dedfd01297e4086fe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.80/inknote-1.3.80.exe",
+      size: 17331200,
+      sha256: "16cef4292694212cbacc2ac8d21411632635cb551f9044a235ad5dedff9b0314",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.79/inknote-1.3.79.apk",
-      size: 27572240,
-      sha256: "65d310ae93625e0ebeb0f587d13a5e9a0e5f2a3939e0bd2f60babbc77d8152db",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.80/inknote-1.3.80.apk",
+      size: 27577232,
+      sha256: "b050d8b00c8fea1b3140322da5ceda1643d5dd21564b8dc85094d102fbc33357",
     }
   },
 };
