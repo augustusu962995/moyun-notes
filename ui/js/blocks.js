@@ -388,19 +388,58 @@ function renderBlock(b) {
 
 /* ---------------- 文本 ---------------- */
 
+/* 文本里的 http(s) 网址自动变成可点击链接（不在 <a>/<code>/<pre> 内匹配） */
+const URL_TEXT_RE = /https?:\/\/[^\s<>"'，。；：！？、（）【】《》「」“”‘’]+/g;
+function trimUrlTail(u) {
+  let s = u;
+  while (/[.,;:!?)\]}'"”’]$/.test(s)) s = s.slice(0, -1);
+  return s;
+}
+function makeExtLink(url) {
+  const a = document.createElement("a");
+  a.className = "ext-link";
+  a.setAttribute("href", url);
+  a.setAttribute("target", "_blank");
+  a.setAttribute("rel", "noopener noreferrer");
+  a.setAttribute("title", `点击打开：${url}`);
+  a.textContent = url;
+  return a;
+}
+
 export function decorate(html) {
   const d = document.createElement("div");
   d.innerHTML = rf.sanitizeHtml(html || "");
+  const pushPlain = (frag, text) => {
+    if (!text) return;
+    if (!/\[\[|#[\w\u4e00-\u9fa5]/.test(text)) { frag.appendChild(document.createTextNode(text)); return; }
+    const tmp = document.createElement("span");
+    tmp.innerHTML = esc(text)
+      .replace(/\[\[([^\]\n]{1,40})\]\]/g, (_, name) => `<span class="pg-link" data-page="${esc(name)}">${esc(name)}</span>`)
+      .replace(/(^|[\s(（])#([\w\u4e00-\u9fa5-]{1,20})/g, (_, pre, tag) => `${pre}<span class="tag">#${esc(tag)}</span>`);
+    while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+  };
+  const buildFrag = (text) => {
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    URL_TEXT_RE.lastIndex = 0;
+    let m;
+    while ((m = URL_TEXT_RE.exec(text))) {
+      const url = trimUrlTail(m[0]);
+      if (!url) continue;
+      pushPlain(frag, text.slice(last, m.index));
+      frag.appendChild(makeExtLink(url));
+      last = m.index + url.length;
+      URL_TEXT_RE.lastIndex = last;
+    }
+    pushPlain(frag, text.slice(last));
+    return frag;
+  };
   const walk = (node) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
         const text = child.nodeValue;
-        if (!/\[\[|#[\w\u4e00-\u9fa5]/.test(text)) continue;
-        const frag = document.createElement("span");
-        frag.innerHTML = esc(text)
-          .replace(/\[\[([^\]\n]{1,40})\]\]/g, (_, name) => `<span class="pg-link" data-page="${esc(name)}">${esc(name)}</span>`)
-          .replace(/(^|[\s(（])#([\w\u4e00-\u9fa5-]{1,20})/g, (_, pre, tag) => `${pre}<span class="tag">#${esc(tag)}</span>`);
-        child.replaceWith(...frag.childNodes);
+        if (!/\[\[|#[\w\u4e00-\u9fa5]|https?:\/\//.test(text)) continue;
+        child.replaceWith(buildFrag(text));
       } else if (child.nodeType === 1 && !/^(A|CODE|PRE)$/.test(child.tagName)) {
         walk(child);
       }
@@ -523,7 +562,17 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
     if (types.some((t) => t === "Files" || t.startsWith("image/"))) return;
     if (cd?.getData("text/html")) return;
     e.preventDefault();
-    document.execCommand("insertText", false, cd?.getData("text/plain") || "");
+    const plain = cd?.getData("text/plain") || "";
+    // 只粘贴了网址（一行一个或多个）：直接生成可点击链接，而不是死文本
+    const lines = plain.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const pureUrl = (u) => /^https?:\/\/[^\s]+$/i.test(u);
+    if (lines.length && lines.every(pureUrl)) {
+      const html = lines.map((u) => `<a class="ext-link" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="点击打开：${esc(u)}">${esc(u)}</a>`).join("<br>");
+      let ok = false;
+      try { ok = document.execCommand("insertHTML", false, html); } catch {}
+      if (ok) return;
+    }
+    document.execCommand("insertText", false, plain);
   });
   ed.addEventListener("click", (e) => {
     const ats = e.target.closest(".audio-ts");
@@ -991,6 +1040,44 @@ function comboItemMenu(b, i, x, y) {
   showMenu(x, y, items);
 }
 
+/* ---------------- 文字 + 附件块：布局（文字上/下/左/右 × 附件网格/横排/竖排） ---------------- */
+export const COMBO_POS = [
+  ["top", "文字在上，附件在下"],
+  ["bottom", "文字在下，附件在上"],
+  ["left", "文字在左，附件在右"],
+  ["right", "文字在右，附件在左"],
+];
+export const COMBO_FLOWS = [
+  ["grid", "附件网格排列"],
+  ["row", "附件横排一行"],
+  ["col", "附件竖排一列"],
+];
+const comboPos = (b) => (COMBO_POS.some(([v]) => v === b?.layout) ? b.layout : "top");
+const comboFlow = (b) => (COMBO_FLOWS.some(([v]) => v === b?.itemsFlow) ? b.itemsFlow : "grid");
+
+function setComboLayout(b, el, pos, flow) {
+  b.layout = pos;
+  b.itemsFlow = flow;
+  if (el) {
+    el.dataset.pos = pos;
+    el.dataset.flow = flow;
+  }
+  markDirty();
+  growSheet();
+}
+
+function comboLayoutMenu(b, el, x, y) {
+  const pos = comboPos(b), flow = comboFlow(b);
+  const items = COMBO_POS.map(([v, label]) => ({
+    label, dot: pos === v, run: () => { pushUndo(); setComboLayout(b, el, v, flow); },
+  }));
+  items.push("-");
+  COMBO_FLOWS.forEach(([v, label]) => items.push({
+    label, dot: flow === v, run: () => { pushUndo(); setComboLayout(b, el, pos, v); },
+  }));
+  showMenu(x, y, items);
+}
+
 function renderCombo(b) {
   b.items ||= [];
   const safeFont = String(b.fontFamily || "").replace(/["'<>;]/g, "");
@@ -1003,13 +1090,18 @@ function renderCombo(b) {
   ].filter(Boolean).join(";");
   const el = blockEl(
     b,
-    `<div class="combo-host">
+    `<div class="combo-host${b.items.length ? "" : " no-items"}" data-pos="${comboPos(b)}" data-flow="${comboFlow(b)}">
       <div class="combo-top">
         <span class="combo-tag">文字 + 附件</span>
-        <button class="icon-btn combo-add" title="添加文件 / 图片（可多选）">${icon("plus")}</button>
+        <span class="combo-tools">
+          <button class="icon-btn combo-layout" title="布局：文字与附件的位置（上 / 下 / 左 / 右）、附件排列（网格 / 横排 / 竖排）">${icon("layout")}</button>
+          <button class="icon-btn combo-add" title="添加文件 / 图片（可多选）">${icon("plus")}</button>
+        </span>
       </div>
-      <div class="b-text combo-text" contenteditable="true" spellcheck="false" data-ph="写点文字…然后直接 Ctrl+V 粘贴文件，或拖进来" style="${style}">${decorate(b.html || "")}</div>
-      <div class="combo-items">${b.items.map(comboItemHtml).join("")}</div>
+      <div class="combo-body">
+        <div class="b-text combo-text" contenteditable="true" spellcheck="false" data-ph="写点文字…然后直接 Ctrl+V 粘贴文件，或拖进来" style="${style}">${decorate(b.html || "")}</div>
+        <div class="combo-items">${b.items.map(comboItemHtml).join("")}</div>
+      </div>
       <div class="combo-empty">在这里 Ctrl+V 粘贴或拖入图片、文件、表格，它们会和文字一起移动</div>
     </div>`
   );
@@ -1017,6 +1109,12 @@ function renderCombo(b) {
   if (b.h) el.classList.add("sized-h");
   bindTextEditor(el.querySelector(".combo-text"), b, el, true);
   hydrateInlineAssets(el.querySelector(".combo-text"));
+  el.querySelector(".combo-layout").addEventListener("click", (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const r = e.currentTarget.getBoundingClientRect();
+    comboLayoutMenu(b, el.querySelector(".combo-host"), r.left, r.bottom + 4);
+  });
   el.querySelector(".combo-add").addEventListener("click", (e) => {
     e.stopPropagation();
     pickComboItems(b.id).catch((err) => toast(String(err), "err"));
@@ -2433,10 +2531,13 @@ export function bindCanvas() {
   document.addEventListener("click", async (e) => {
     const anchor = e.target.closest(".b-text a[href]");
     if (anchor) {
-      e.preventDefault();
-      if (document.activeElement?.isContentEditable) return; // 编辑态不跳转，避免打断输入
+      // 文字块本身始终是编辑态：单击链接就直接打开（拖选文字时不跳转，避免误触）
+      const sel = getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
       const href = (anchor.getAttribute("href") || "").trim();
       if (/^(https?:|mailto:)/i.test(href)) {
+        e.preventDefault();
+        e.stopPropagation();
         try { await api.openUrl(href); } catch (err) { toast(`打开链接失败：${String(err?.message || err)}`, "err"); }
       }
       return;
@@ -2845,10 +2946,22 @@ async function pasteIntoBlock(b) {
   toast("已粘贴", "ok");
 }
 
-export function blockMenu(id, x, y) {
+export function blockMenu(id, x, y, target) {
   const b = findBlock(id);
   if (!b) return;
   const items = [];
+  // 右键点在文字链接上：把「打开链接 / 复制链接地址」放到最前面
+  const linkEl = target?.closest?.("a[href]");
+  if ((b.type === "text" || b.type === "combo") && linkEl) {
+    const href = (linkEl.getAttribute("href") || "").trim();
+    if (/^(https?:|mailto:)/i.test(href)) {
+      items.push(
+        { label: "打开链接", icon: "link", run: () => { api.openUrl(href).catch((err) => toast(`打开链接失败：${String(err?.message || err)}`, "err")); } },
+        { label: "复制链接地址", icon: "copy", run: async () => { const ok = await clipWriteText(href); toast(ok ? "已复制链接地址" : "复制失败", ok ? "ok" : "err"); } },
+        "-"
+      );
+    }
+  }
   if (b.type === "combo") {
     items.push(
       { label: "添加文件 / 图片到本块…", icon: "plus", run: () => pickComboItems(id) },

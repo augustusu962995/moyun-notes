@@ -1550,7 +1550,7 @@ function bindKeys() {
     if (!el) return;
     e.preventDefault();
     B.selectBlock(el.dataset.id);
-    B.blockMenu(el.dataset.id, e.clientX, e.clientY);
+    B.blockMenu(el.dataset.id, e.clientX, e.clientY, e.target);
   });
 }
 

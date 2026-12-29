@@ -3,6 +3,7 @@ import { $, esc, toast, openModal, closeModal } from "./util.js";
 import { S } from "./store.js";
 import * as api from "./api.js";
 import { BUILTIN_MANIFEST } from "./builtin-update.js";
+import { CHANGELOG } from "./changelog.js";
 
 const URL_KEY = "inknote.updateUrl";
 
@@ -160,6 +161,40 @@ function versionNewer(a, b) {
   return false;
 }
 
+/** 汇总「从 current 到 latest 之间」所有版本的更新说明（跨多个版本时逐版本列全）。
+ *  - 版本来自内置变更记录 CHANGELOG（由 tools/gen_changelog.py 从 CHANGELOG.md 生成）；
+ *  - latest 本身不在记录里时（例如清单刚发、内置记录尚未跟上），把清单的 notes 补在最新一条；
+ *  - 当前版本未知或记录缺失时，退回只显示 latest 的 notes。 */
+export function collectUpdateNotes(current, latest, fallbackNotes = "") {
+  const cur = String(current || "").trim();
+  const top = String(latest || "").trim();
+  const all = Array.isArray(CHANGELOG) ? CHANGELOG : [];
+  // 当前版本未知时只显示最新版这一条，别把内置的全部历史版本一次性铺出来
+  let list = cur
+    ? all.filter((e) => e && e.version && e.notes
+        && versionNewer(e.version, cur)
+        && (!top || !versionNewer(e.version, top)))
+    : all.filter((e) => e && e.version === top);
+  if (top && !list.some((e) => e.version === top)) {
+    list = [{ version: top, notes: fallbackNotes || "常规更新与问题修复" }, ...list];
+  }
+  if (!list.length) list = [{ version: top || cur || "", notes: fallbackNotes || "常规更新与问题修复" }];
+  list = list.slice().sort((a, b) => (versionNewer(a.version, b.version) ? -1 : versionNewer(b.version, a.version) ? 1 : 0));
+  return { versions: list, span: list.length };
+}
+
+/** 更新说明 HTML：单个版本直接一段；跨多个版本时逐版本分段并标出版本号。 */
+export function updateNotesHtml(versions) {
+  const list = Array.isArray(versions) ? versions : [];
+  if (list.length <= 1) {
+    return `<div class="upd-notes">${esc(list[0]?.notes || "常规更新与问题修复").replace(/\n/g, "<br>")}</div>`;
+  }
+  const secs = list.map((e) =>
+    `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}</h4><div class="upd-ver-body">${esc(e.notes).replace(/\n/g, "<br>")}</div></section>`
+  ).join("");
+  return `<div class="upd-notes upd-notes-multi">${secs}</div>`;
+}
+
 /** 用内置清单兜底：所有在线源都失败时，仍能发现新版本 */
 function fromBuiltin() {
   const m = BUILTIN_MANIFEST;
@@ -210,13 +245,18 @@ export async function checkForUpdate(manual = false) {
 
 function showUpdateModal(info) {
   const sizeMB = (info.file.size / 1024 / 1024).toFixed(1);
+  const pack = collectUpdateNotes(info.current, info.version, info.notes);
+  const spanTip = pack.span > 1
+    ? `<p class="upd-meta upd-span-tip">本次跨 ${pack.span} 个版本（v${esc(pack.versions[pack.versions.length - 1].version)} → v${esc(info.version)}），以下列出沿途每个版本的全部更新说明：</p>`
+    : "";
   openModal({
     title: `发现新版本 v${esc(info.version)}`,
     wide: true,
     body: `
       <div class="upd-body">
         <p class="upd-meta">当前版本 v${esc(info.current)} → 新版本 <b>v${esc(info.version)}</b> · 更新包 ${sizeMB} MB</p>
-        <div class="upd-notes">${esc(info.notes || "常规更新与问题修复").replace(/\n/g, "<br>")}</div>
+        ${spanTip}
+        ${updateNotesHtml(pack.versions)}
         <div class="upd-progress" id="upd-progress" hidden>
           <div class="upd-bar"><div class="upd-fill" id="upd-fill"></div></div>
           <div class="upd-label" id="upd-label">准备下载…</div>

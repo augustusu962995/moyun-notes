@@ -250,6 +250,14 @@ def main():
     except Exception as e:
         print("⚠ 内置清单回写失败：", str(e)[:160])
 
+    # 从 CHANGELOG.md 重新生成内置版本记录（跨多版本更新时逐版本展示更新说明）
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import gen_changelog
+        gen_changelog.generate()
+    except Exception as e:
+        print("⚠ 内置版本记录生成失败：", str(e)[:160])
+
     # 校验：匿名读清单 + 匿名下载附件头
     time.sleep(2)
     chk = api(f"/repos/{OWNER}/{REPO}/contents/update/latest.json?ref=master".replace("&ref", "?ref"), "")

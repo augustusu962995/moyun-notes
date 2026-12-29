@@ -598,6 +598,13 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
   color: var(--md-on-surface); outline: none; min-height: 28px;
   white-space: pre-wrap; word-break: break-word; user-select: text; width: 100%;
 }
+/* 文本里的链接：清晰地显示为可点击，单击即用系统浏览器打开 */
+.b-text a[href], .b-text a.ext-link {
+  color: var(--md-primary); text-decoration: underline; text-underline-offset: 2px;
+  cursor: pointer; word-break: break-all;
+  border-radius: 3px; padding: 0 1px;
+}
+.b-text a[href]:hover { background: color-mix(in srgb, var(--md-primary) 12%, transparent); }
 .block.b-text { min-width: 96px; }
 /* 文字块拖动点：首行按下即选字，要移动整块可拖左侧 ⠿（或 Alt+拖） */
 .block.b-text::before, .block.b-combo::before {
@@ -680,18 +687,40 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
   font-size: var(--md-label-s); color: var(--md-on-surface-variant);
   letter-spacing: .3px; opacity: .85; user-select: none;
 }
-.combo-add { width: 28px; height: 28px; opacity: .75; }
-.combo-add:hover { opacity: 1; background: var(--md-surface-container-highest); }
-.combo-add svg { width: 16px; height: 16px; }
+.combo-tools { display: inline-flex; align-items: center; gap: 2px; }
+.combo-add, .combo-layout { width: 28px; height: 28px; opacity: .75; }
+.combo-add:hover, .combo-layout:hover { opacity: 1; background: var(--md-surface-container-highest); }
+.combo-add svg, .combo-layout svg { width: 16px; height: 16px; }
+/* 文字与附件的相对方位由 data-pos 决定：top=文字在上（默认）、bottom=文字在下、left=文字在左、right=文字在右 */
+.combo-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .b-combo .combo-text {
-  padding: 2px 2px 8px; min-height: 34px;
+  padding: 2px 2px 8px; min-height: 34px; flex: 1 1 auto; min-width: 0;
   border-bottom: 1px dashed var(--md-outline-variant);
 }
+.combo-host[data-pos="bottom"] .combo-body { flex-direction: column-reverse; }
+.combo-host[data-pos="left"] .combo-body { flex-direction: row; align-items: flex-start; gap: 10px; }
+.combo-host[data-pos="right"] .combo-body { flex-direction: row-reverse; align-items: flex-start; gap: 10px; }
+.combo-host[data-pos="left"] .combo-body > .combo-text,
+.combo-host[data-pos="right"] .combo-body > .combo-text { flex: 1 1 0; border-bottom: none; }
+.combo-host[data-pos="left"] .combo-body > .combo-text { padding: 2px 10px 6px 2px; border-right: 1px dashed var(--md-outline-variant); }
+.combo-host[data-pos="right"] .combo-body > .combo-text { padding: 2px 2px 6px 10px; border-left: 1px dashed var(--md-outline-variant); }
 .combo-items {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 8px; padding-top: 6px;
+  gap: 8px; padding-top: 6px; min-width: 0;
 }
-.combo-items:empty + .combo-empty { display: block; }
+/* 左右并排时附件区占一半宽，卡片不拉满整半幅，按固定上限排布 */
+.combo-host[data-pos="left"] .combo-items,
+.combo-host[data-pos="right"] .combo-items {
+  flex: 1 1 0; padding-top: 0; align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 112px)); justify-content: start;
+}
+/* 附件排列方式：data-flow=grid 网格（默认）/ row 横排一行可左右滑 / col 竖排一列 */
+.combo-host[data-flow="row"] .combo-items { display: flex; overflow-x: auto; padding-bottom: 4px; }
+.combo-host[data-flow="row"] .combo-item { flex: 0 0 112px; }
+.combo-host[data-flow="col"] .combo-items { grid-template-columns: 1fr; }
+.combo-host[data-flow="col"] .combo-item { min-height: 64px; }
+.combo-host[data-flow="col"] .combo-item.combo-img img { height: 96px; }
+.combo-host.no-items .combo-empty { display: block; }
 .combo-empty {
   display: none; font-size: var(--md-label-s); line-height: 1.6;
   color: var(--md-on-surface-variant); opacity: .7; padding: 4px 2px 2px;
@@ -1480,6 +1509,18 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
   background: var(--md-surface-container); color: var(--md-on-surface);
   font-size: var(--md-body-m); line-height: 1.8; max-height: 180px; overflow: auto;
 }
+/* 跨多个版本更新：逐版本分段列全，滚动查看 */
+.upd-notes-multi { max-height: 46vh; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.upd-ver {
+  padding: 8px 10px 10px; border-radius: var(--md-shape-s, 8px);
+  background: var(--md-surface-container-lowest, var(--md-surface)); border: 1px solid var(--md-outline-variant);
+}
+.upd-ver-title {
+  margin: 0 0 4px; font-size: var(--md-label-l, 12px); font-weight: 700; letter-spacing: .3px;
+  color: var(--md-primary);
+}
+.upd-ver-body { font-size: var(--md-body-m); line-height: 1.75; }
+.upd-span-tip { color: var(--md-primary); }
 .upd-progress { display: flex; flex-direction: column; gap: 6px; }
 .upd-bar {
   height: 10px; border-radius: 6px; overflow: hidden;

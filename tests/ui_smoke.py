@@ -2409,7 +2409,7 @@ window.__inkFrames = [];
           o.title = document.querySelector('#modal-title')?.textContent || '';
           if (det) det.open = true;
           await wait(80);
-          const txt = det ? det.textContent.replace(/[ \t\r\n]+/g, ' ') : '';
+          const txt = det ? det.textContent.replace(/\s+/g, ' ') : '';
           o.hasJianguoyun = txt.includes('坚果云');
           o.hasAppPassword = txt.includes('应用密码') && txt.includes('不是登录密码');
           o.hasDavFree = txt.includes('1 GB') && txt.includes('3 GB') && txt.includes('199.90');
@@ -2431,6 +2431,166 @@ window.__inkFrames = [];
             and v78.get("hasJianguoyun") is True and v78.get("hasAppPassword") is True and v78.get("hasDavFree") is True
             and v78.get("hasCos") is True and v78.get("hasCosPrice") is True and v78.get("hasMinPerm") is True
             and v78.get("hasBtn") is True and v78.get("modalStillOpen") is True and v78.get("closed") is True, v78))
+
+        # 47. v1.3.79 links: pasted URLs become clickable anchors, single click opens (even while editing), right-click offers open/copy
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        c.ev("document.body.dataset.view = 'editor'")
+        time.sleep(0.2)
+        v79 = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          window.__opened = [];
+          const oldOpen = window.open;
+          window.open = (u) => { window.__opened.push(String(u)); return null; };
+          p.blocks = [
+            { id:'b_link79', type:'text', x:20, y:20, w:640, html:'官网 https://example.com/a?b=1&c=2 和 https://example.com/x。后面没有链接' }
+          ];
+          B.renderCanvas();
+          await wait(240);
+          const root = document.querySelector('.block[data-id="b_link79"]');
+          const links = () => Array.from(root.querySelectorAll('.b-text a[href]'));
+          o.linkCount = links().length;
+          o.href0 = links()[0]?.getAttribute('href') || '';
+          o.href1 = links()[1]?.getAttribute('href') || '';
+          o.text1 = links()[1]?.textContent || '';
+          o.rel = links()[0]?.getAttribute('rel') || '';
+          o.cursor = links()[0] ? getComputedStyle(links()[0]).cursor : '';
+          const ed = root.querySelector('.b-text');
+          ed.focus();
+          links()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          await wait(80);
+          o.opened1 = window.__opened.slice();
+          // 拖选文字时单击不跳转
+          const r = document.createRange(); r.selectNodeContents(links()[1]);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          links()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          await wait(80);
+          o.openedAfterSel = window.__opened.length;
+          sel.removeAllRanges();
+          // 右键链接菜单
+          B.blockMenu('b_link79', 100, 100, links()[0]);
+          await wait(100);
+          o.menu = Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim()).join('|');
+          document.querySelector('#menu').hidden = true;
+          // 粘贴纯网址 → 直接成为可点击链接
+          ed.focus();
+          const range = document.createRange(); range.selectNodeContents(ed); range.collapse(false);
+          const s2 = getSelection(); s2.removeAllRanges(); s2.addRange(range);
+          const dt = new DataTransfer();
+          dt.setData('text/plain', 'https://example.org/paste-test');
+          ed.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+          await wait(160);
+          const pastedA = Array.from(ed.querySelectorAll('a[href]')).filter(a => a.getAttribute('href') === 'https://example.org/paste-test');
+          o.pastedLink = pastedA.length === 1;
+          o.pastedText = pastedA[0]?.textContent || '';
+          // 纯函数校验：& 保留、中文句号不进链接
+          const dec = B.decorate('见 https://a.example/x?y=1&z=2，完');
+          o.bareAmp = dec.includes('href="https://a.example/x?y=1&amp;z=2"');
+          o.bareTrim = !dec.includes('z=2，');
+          window.open = oldOpen;
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.79 links: URL auto-linkified, click opens even in edit mode (no jump while selecting text), context menu has open/copy link, pasting a bare URL creates an anchor",
+            v79.get("linkCount") == 2 and v79.get("href0") == "https://example.com/a?b=1&c=2"
+            and v79.get("href1") == "https://example.com/x" and v79.get("text1") == "https://example.com/x"
+            and "noopener" in (v79.get("rel") or "") and v79.get("cursor") == "pointer"
+            and v79.get("opened1") == ["https://example.com/a?b=1&c=2"] and v79.get("openedAfterSel") == 1
+            and "打开链接" in (v79.get("menu") or "") and "复制链接地址" in (v79.get("menu") or "")
+            and v79.get("pastedLink") is True and v79.get("pastedText") == "https://example.org/paste-test"
+            and v79.get("bareAmp") is True and v79.get("bareTrim") is True, v79))
+
+        # 48. v1.3.79 combo layout: text top/bottom/left/right × items grid/row/col via layout menu
+        v79b = json.loads(c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [{
+            id:'b_combo79', type:'combo', x:20, y:20, w:560, html:'<div>布局测试文字</div>',
+            items:[
+              { kind:'file', asset:'a79.pdf', name:'报告.pdf', size:100 },
+              { kind:'file', asset:'b79.pdf', name:'合同.pdf', size:100 },
+              { kind:'image', asset:'c79.png', name:'截图.png', dataUrl:'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }
+            ]
+          }];
+          B.renderCanvas();
+          await wait(240);
+          const block = () => document.querySelector('.block[data-id="b_combo79"]');
+          const host = () => block()?.querySelector('.combo-host');
+          o.structure = !!host()?.querySelector('.combo-body > .combo-text') && !!host()?.querySelector('.combo-body > .combo-items');
+          o.defPos = host()?.dataset.pos; o.defFlow = host()?.dataset.flow;
+          const flexOf = () => getComputedStyle(host().querySelector('.combo-body')).flexDirection;
+          const dispOfItems = () => getComputedStyle(host().querySelector('.combo-items')).display;
+          o.defFlex = flexOf();
+          const clickLayout = async () => { host().querySelector('.combo-layout').click(); await wait(90); return Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim()); };
+          const pick = async (sub) => { const items = Array.from(document.querySelectorAll('#menu .ctx-item')); const el = items.find(x => x.textContent.includes(sub)); if (!el) return false; el.click(); await wait(90); return true; };
+          const menu = await clickLayout();
+          o.menu = menu.join('|');
+          o.pickLeft = await pick('文字在左，附件在右');
+          o.posLeft = host().dataset.pos; o.flexLeft = flexOf();
+          await clickLayout(); o.pickBottom = await pick('文字在下，附件在上'); o.posBottom = host().dataset.pos; o.flexBottom = flexOf();
+          await clickLayout(); o.pickRight = await pick('文字在右，附件在左'); o.posRight = host().dataset.pos; o.flexRight = flexOf();
+          await clickLayout(); o.pickRow = await pick('附件横排一行'); o.flowRow = host().dataset.flow; o.dispRow = dispOfItems();
+          await clickLayout(); o.pickCol = await pick('附件竖排一列'); o.flowCol = host().dataset.flow;
+          await clickLayout(); o.pickTop = await pick('文字在上，附件在下'); o.posBackTop = host().dataset.pos; o.flexBackTop = flexOf();
+          await clickLayout(); o.pickGrid = await pick('附件网格排列'); o.flowBackGrid = host().dataset.flow;
+          o.bLayout = p.blocks[0].layout; o.bFlow = p.blocks[0].itemsFlow;
+          o.itemsCount = block().querySelectorAll('.combo-item').length;
+          o.text = block().querySelector('.combo-text')?.textContent.trim();
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.79 combo layout: text can sit top/bottom/left/right of attachments, attachments can flow grid/row/col, persisted on block without losing items or text",
+            v79b.get("structure") is True and v79b.get("defPos") == "top" and v79b.get("defFlow") == "grid" and v79b.get("defFlex") == "column"
+            and "文字在左，附件在右" in (v79b.get("menu") or "") and "文字在下，附件在上" in (v79b.get("menu") or "")
+            and "文字在右，附件在左" in (v79b.get("menu") or "") and "文字在上，附件在下" in (v79b.get("menu") or "")
+            and "附件横排一行" in (v79b.get("menu") or "") and "附件竖排一列" in (v79b.get("menu") or "") and "附件网格排列" in (v79b.get("menu") or "")
+            and v79b.get("pickLeft") is True and v79b.get("posLeft") == "left" and v79b.get("flexLeft") == "row"
+            and v79b.get("pickBottom") is True and v79b.get("posBottom") == "bottom" and v79b.get("flexBottom") == "column-reverse"
+            and v79b.get("pickRight") is True and v79b.get("posRight") == "right" and v79b.get("flexRight") == "row-reverse"
+            and v79b.get("pickRow") is True and v79b.get("flowRow") == "row" and v79b.get("dispRow") == "flex"
+            and v79b.get("pickCol") is True and v79b.get("flowCol") == "col"
+            and v79b.get("pickTop") is True and v79b.get("posBackTop") == "top" and v79b.get("flexBackTop") == "column"
+            and v79b.get("pickGrid") is True and v79b.get("flowBackGrid") == "grid"
+            and v79b.get("bLayout") == "top" and v79b.get("bFlow") == "grid"
+            and v79b.get("itemsCount") == 3 and v79b.get("text") == "布局测试文字", v79b))
+
+        # 49. v1.3.79 update notes across versions: upgrading from an older version lists every intermediate version's notes
+        v79c = json.loads(c.ev("""(async function(){
+          const up = await import('./js/update.js');
+          const o = {};
+          const pack = up.collectUpdateNotes('1.3.70', '1.3.78');
+          o.span = pack.span;
+          o.versions = pack.versions.map(v => v.version).join(',');
+          const html = up.updateNotesHtml(pack.versions);
+          o.sections = (html.match(/class="upd-ver"/g) || []).length;
+          o.has78 = html.includes('v1.3.78') && html.includes('v1.3.71') && html.includes('v1.3.73');
+          o.allNotes = pack.versions.every(v => (v.notes || '').length > 10);
+          const one = up.collectUpdateNotes('1.3.77', '1.3.78');
+          o.oneSpan = one.span;
+          o.oneHtmlHasSection = up.updateNotesHtml(one.versions).includes('upd-ver');
+          const unknown = up.collectUpdateNotes('', '1.3.78', '兜底');
+          o.unknownSpan = unknown.span;
+          const fallback = up.collectUpdateNotes('1.3.77', '1.3.99', '仅最新一版的说明');
+          o.fbSpan = fallback.span; o.fbFirst = fallback.versions[0].version; o.fbNotes = fallback.versions[0].notes;
+          o.fbHtml = up.updateNotesHtml(fallback.versions).includes('仅最新一版的说明');
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.79 update notes span versions: from 1.3.70 to 1.3.78 lists all 8 intermediate versions with notes, single-step stays one block, missing/fallback handled",
+            v79c.get("span") == 8 and v79c.get("versions") == "1.3.78,1.3.77,1.3.76,1.3.75,1.3.74,1.3.73,1.3.72,1.3.71"
+            and v79c.get("sections") == 8 and v79c.get("has78") is True and v79c.get("allNotes") is True
+            and v79c.get("oneSpan") == 1 and v79c.get("oneHtmlHasSection") is False
+            and v79c.get("unknownSpan") == 1
+            and v79c.get("fbSpan", 0) >= 2 and v79c.get("fbFirst") == "1.3.99" and v79c.get("fbNotes") == "仅最新一版的说明" and v79c.get("fbHtml") is True, v79c))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
