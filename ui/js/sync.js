@@ -486,7 +486,7 @@ export function openSyncModal() {
         <div class="sync-hero">
           <div class="sync-hero-main">
             <div class="sync-hero-title">多设备同步</div>
-            <p class="sync-tip">笔记默认只存在你的设备上，不开同步不会上传任何笔记。开启后保存约 3 秒自动上传，另一端每分钟自动拉取并逐页合并，不会互相覆盖。SecretKey / 应用密码保存在系统凭据库，不写进笔记文件、不上传云端。</p>
+            <p class="sync-tip">笔记默认只存在本机，不开同步不会上传。开启后保存约 3 秒自动上传，其他设备每分钟拉取一次；两边都改过会逐页合并，不会整份覆盖。SecretKey / 应用密码保存在系统凭据库，不写进笔记文件，也不会上传。</p>
           </div>
           <div class="sync-hero-state" id="sync-hero-state"></div>
         </div>
@@ -494,17 +494,17 @@ export function openSyncModal() {
         <div class="sync-quick">
           <button type="button" class="sync-big" data-k="quick-pair">
             <span class="sync-big-no">1</span>
-            <span class="sync-big-main"><b>和另一台设备配对</b><small>一台设备已经能同步时：这里生成一段配对文本，另一台设备粘贴导入就完成配置。</small></span>
+            <span class="sync-big-main"><b>和另一台设备配对</b><small>一台设备已配置好同步时：生成一段配对文本，另一台设备粘贴导入即可。</small></span>
           </button>
           <button type="button" class="sync-big" data-k="quick-cloud">
             <span class="sync-big-no">2</span>
-            <span class="sync-big-main"><b>连接云端</b><small>第一次使用：坚果云 WebDAV（推荐，3 步）或腾讯云 COS 私有桶。参数在「高级设置」里。</small></span>
+            <span class="sync-big-main"><b>连接云端</b><small>第一次使用：坚果云 WebDAV（推荐）或腾讯云 COS，参数在「高级设置」里填写。</small></span>
           </button>
         </div>
 
         <section id="sync-pair-box" class="sync-pair-box" hidden>
           <div class="sync-sec-title">和另一台设备配对</div>
-          <p class="sync-tip">配对文本里已包含配对码和用配对码加密后的云端配置，新设备粘贴一整段即可。仍建议配对码与配对文本分开发送；导入不会覆盖已有笔记，而是与云端逐页合并。</p>
+          <p class="sync-tip">配对文本包含配对码和加密后的云端配置，在新设备粘贴一次即可导入；导入后会与云端逐页合并，不会覆盖已有笔记。配对码也可以单独告诉对方。</p>
           <div class="sync-pair-grid">
             <div class="sync-pair-col">
               <div class="sync-sub">旧设备（已配置同步）：生成</div>
@@ -646,7 +646,7 @@ export function openSyncModal() {
       body.querySelector('[data-k="quick-pair"]').onclick = () => {
         pairBox.hidden = false;
         pairBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        if (!apiCfg()) setStatus("配对前先在「高级设置」里填好云端参数并测试连接，再回来生成配对文本", true);
+        if (!apiCfg()) setStatus("先在「高级设置」里填好云端参数并测试连接，再生成配对文本", true);
       };
       body.querySelector('[data-k="quick-cloud"]').onclick = () => {
         advBox.open = true;
@@ -730,7 +730,7 @@ export function openSyncModal() {
           body.querySelector("#pair-blob-out").value = pair.blob;
           body.querySelector("#pair-all-out").value = packed;
           body.querySelector('[data-k="pair-copy"]').disabled = false;
-          setStatus("配对文本已生成：复制后发到新设备粘贴导入（配对码可单独告诉对方）");
+          setStatus("配对文本已生成：复制发到新设备，粘贴导入");
         } catch (e) { setStatus(`生成配对码失败：${e?.message || e}`, true); }
       };
       body.querySelector('[data-k="pair-copy"]').onclick = async () => {

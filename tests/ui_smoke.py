@@ -2645,10 +2645,12 @@ window.__inkFrames = [];
           const help = labels();
           o.helpMenu = help.join('|');
           document.querySelector('#menu').hidden = true;
-          window.__inkPrinciples();
-          await wait(150);
-          const ptxt = (document.querySelector('#modal-overlay .principles')?.textContent || '').replace(/\s+/g, ' ');
-          o.principles = ptxt.includes('不做实时协作与评论') && ptxt.includes('不做官方云存储和账号体系') && ptxt.includes('不卖会员') && ptxt.includes('默认值就是态度');
+          window.__inkQuickStart();
+          await wait(160);
+          o.quickTitle = document.querySelector('#modal-title')?.textContent || '';
+          const qtxt = (document.querySelector('#modal-overlay .quickstart')?.textContent || '').replace(/\s+/g, ' ');
+          o.quickOk = qtxt.includes('导入文件') && qtxt.includes('编辑页面') && qtxt.includes('多设备同步（可选）');
+          o.quickPlain = !/最擅长|3 秒|态度/.test(qtxt);
           document.querySelector('#modal-foot [data-k="ok"]')?.click();
           await wait(100);
           // 还原
@@ -2656,18 +2658,18 @@ window.__inkFrames = [];
           if (fr) fr.hidden = false;
           return JSON.stringify(o);
         })()""", True))
-        checks.append(("v1.3.80 first screen: single Menu entry with consolidated menu, <=9 visible toolbar controls + insert/more menus, first-run strip (value prop + import/new/demo + dismiss), principles modal",
+        checks.append(("v1.3.80/81 first screen: single Menu entry with consolidated menu, <=10 visible toolbar controls + insert/more menus, plain first-run strip, quick-start modal (no principles/plain copy)",
             v80.get("mbarVisible") == "all" and v80.get("legacyMenus") is True
             and v80.get("tbVisCount", 99) <= 10 and "insert-menu" in (v80.get("tbVisKeys") or "") and v80.get("tbNoOld") is True and v80.get("hiddenAnchors") is True
-            and "新建页面" in (v80.get("allMenu") or "") and "导入…" in (v80.get("allMenu") or "") and "云同步与配对…" in (v80.get("allMenu") or "") and "产品原则" in (v80.get("allMenu") or "")
+            and "新建页面" in (v80.get("allMenu") or "") and "导入…" in (v80.get("allMenu") or "") and "云同步与配对…" in (v80.get("allMenu") or "") and "产品原则" not in (v80.get("allMenu") or "")
             and "图片" in (v80.get("insertMenu") or "") and "附件" in (v80.get("insertMenu") or "") and "录音" in (v80.get("insertMenu") or "") and "代码块" in (v80.get("insertMenu") or "")
             and "流式视图（线性整理）" in (v80.get("moreMenu") or "") and "切换主题" in (v80.get("moreMenu") or "") and "打开工作区目录" in (v80.get("moreMenu") or "")
             and v80.get("frExists") is True and v80.get("frVisible") is True
-            and "Word / Excel / OneNote" in (v80.get("frText") or "") and "导入文件" in (v80.get("frText") or "") and "新建空白页" in (v80.get("frText") or "") and "看看示例" in (v80.get("frText") or "")
-            and v80.get("importModalTitle") == "导入" and "OneNote" in (v80.get("importModalText") or "") and "本地表格" in (v80.get("importModalText") or "")
+            and "Word、Excel、OneNote" in (v80.get("frText") or "") and "导入文件" in (v80.get("frText") or "") and "新建页面" in (v80.get("frText") or "") and "查看示例" in (v80.get("frText") or "")
+            and v80.get("importModalTitle") == "导入" and "OneNote" in (v80.get("importModalText") or "")
             and v80.get("frHiddenAfterClose") is True and v80.get("onboarded") is True
-            and "快速上手" in (v80.get("helpMenu") or "") and "产品原则" in (v80.get("helpMenu") or "")
-            and v80.get("principles") is True, v80))
+            and "快速上手" in (v80.get("helpMenu") or "") and "产品原则" not in (v80.get("helpMenu") or "")
+            and v80.get("quickTitle") == "快速上手" and v80.get("quickOk") is True and v80.get("quickPlain") is True, v80))
 
         # 51. v1.3.80 mobile first screen: 3 bottom tabs (templates moved into 更多), value-prop home copy
         c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
@@ -2693,7 +2695,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.80 mobile first screen: bottom nav reduced to 笔记本/页面/搜索 (模板 moved into 更多), home headline says Word/Excel/OneNote value prop",
             v80m.get("navVisible") == "notes,pages,search" and v80m.get("tplExistsHidden") is True and v80m.get("navCount") == 4
             and v80m.get("moreHasTpl") is True and v80m.get("moreHasSync") is True and v80m.get("moreHasQuick") is True
-            and "Word / Excel / OneNote" in (v80m.get("homeSub") or "") and "本地存储" in (v80m.get("homeSub2") or ""), v80m))
+            and "Word / Excel / OneNote" in (v80m.get("homeSub") or "") and "本地笔记" in (v80m.get("homeSub") or ""), v80m))
 
         # 52. v1.3.80 sync quick entry: hero + 2 big buttons, advanced collapsed, one-paste pairing (INKPAIR2) with legacy compat
         c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})

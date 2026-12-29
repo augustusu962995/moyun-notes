@@ -141,7 +141,7 @@ import {
   });
 })();
 
-/* ---------- 首次运行引导条：3 秒说清最擅长的事，三个按钮直达 ---------- */
+/* ---------- 首次运行引导条：说明可导入的文件类型，提供导入 / 新建 / 示例入口 ---------- */
 function initFirstRun() {
   const bar = document.getElementById("first-run");
   if (!bar) return;
@@ -426,7 +426,6 @@ function bindMenuBar() {
         { label: "打开工作区目录", icon: "folder", run: () => $("#btn-ws")?.click() },
         "-",
         { label: "快速上手", icon: "star", run: showQuickStart },
-        { label: "产品原则", icon: "flag", run: showPrinciples },
         { label: "快捷键", icon: "text", run: showShortcuts },
         { label: "关于墨云笔记", icon: "page", run: showAbout },
       ],
@@ -478,7 +477,6 @@ function bindMenuBar() {
       view: [],
       help: [
         { label: "快速上手", icon: "star", run: showQuickStart },
-        { label: "产品原则", icon: "flag", run: showPrinciples },
         { label: "快捷键", icon: "text", run: showShortcuts },
         { label: "关于墨云笔记", icon: "page", run: showAbout },
       ],
@@ -487,18 +485,15 @@ function bindMenuBar() {
   });
 }
 
-function showQuickStart() {  // 也供手机「更多」菜单跨模块调用（shell.js）
+function showQuickStart() {  // 也供手机「更多」菜单调用（shell.js）
   openModal({
-    title: "3 秒上手",
+    title: "快速上手",
     wide: true,
     body: `<div class="quickstart">
-      <p class="qs-lead">墨云笔记最擅长的事：<b>把 Word / Excel / OneNote 变成一页能写的笔记</b>。</p>
-      <ol class="qs-list">
-        <li><b>导入</b>　把 .xlsx / .xls / .csv / .docx / .one 文件拖进页面，或点菜单 → 导入…；表格直接变成可编辑的在线表格（可嵌套），Word 与 OneNote 内容变成可编辑笔记。</li>
-        <li><b>写</b>　点页面空白处写字；选中文字用上方格式条调字号、颜色、对齐；顶部「插入」放图片、附件、录音、手写。</li>
-        <li><b>同步（可选）</b>　点顶部 ☁ 用「和另一台设备配对」把手机和电脑连上；笔记默认只存在你的设备上。</li>
-      </ol>
-      <p class="qs-foot-tip">标签汇总、模板库、视角切换等都在右上角「更多」里；低频参数收在「高级」。</p>
+      <div class="qs-item"><b>导入文件</b><p>把 .xlsx / .xls / .csv / .docx / .one 文件拖进页面，或点菜单 → 导入…。表格会转成可编辑的在线表格（支持嵌套），Word 与 OneNote 内容会转成可编辑笔记。</p></div>
+      <div class="qs-item"><b>编辑页面</b><p>点页面空白处写字；选中文字后可用上方格式条调整字号、颜色和对齐。顶部「插入」里是图片、附件、录音、手写和代码块。</p></div>
+      <div class="qs-item"><b>多设备同步（可选）</b><p>点顶部 ☁，用「和另一台设备配对」把另一台设备连上，或选择坚果云 / 腾讯云连接云端。不开启同步时，笔记只保存在本机。</p></div>
+      <p class="qs-foot-tip">标签汇总、模板库、视图切换等在工具栏右侧「更多」里。</p>
     </div>`,
     foot: `<button class="btn primary" data-k="ok">知道了</button>`,
     onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
@@ -506,30 +501,6 @@ function showQuickStart() {  // 也供手机「更多」菜单跨模块调用（
 }
 
 window.__inkQuickStart = () => showQuickStart();
-function showPrinciples() {
-  openModal({
-    title: "产品原则",
-    wide: true,
-    body: `<div class="principles">
-      <p class="pr-lead">把「不做什么」写在这里，免得功能越加越多、忘了为什么出发。</p>
-      <div class="pr-block"><h4>不做的事</h4><ul>
-        <li><b>不做实时协作与评论</b> —— 先把一个人的书写体验做顺。</li>
-        <li><b>不做官方云存储和账号体系</b> —— 笔记默认只在你自己的设备上；同步由你选自己的云（坚果云 / 腾讯云 COS）或面对面配对。</li>
-        <li><b>不卖会员、不加广告、不分析笔记内容</b> —— 不靠你的数据赚钱。</li>
-        <li><b>不做必须注册才能用的核心功能</b> —— 下载、打开、书写、导出，离线全部可用。</li>
-      </ul></div>
-      <div class="pr-block"><h4>默认值就是态度</h4><ul>
-        <li>默认自由画布，一键切流式视图；新「文字 + 附件」块默认文字在上、附件在下。</li>
-        <li>默认文字 14px、页面宽度固定；不常用的参数收进「更多 / 高级」。</li>
-        <li>导入优先：能拖进来的文件，拖进来就能改。</li>
-      </ul></div>
-    </div>`,
-    foot: `<button class="btn primary" data-k="ok">知道了</button>`,
-    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
-  });
-}
-
-window.__inkPrinciples = () => showPrinciples();
 function showShortcuts() {
   openModal({
     title: "快捷键",
@@ -549,8 +520,8 @@ async function showAbout() {
     title: "关于墨云笔记",
     body: `<div style="font-size:13px;line-height:1.9">
       墨云笔记 InkNote v${v}<br>
-      本地优先的自由画布笔记：笔记本 / 分区 / 页面；Word / Excel / OneNote 导入为可编辑内容，表格、手写与录音纪要。<br>
-      同步可选坚果云 / 腾讯云 COS，默认只存本机。<br>
+      本地优先的笔记软件：笔记本 / 分区 / 页面，支持文字、表格、手写、录音和附件。<br>
+      可导入 Word / Excel / OneNote；同步可选坚果云 WebDAV、腾讯云 COS，或与另一台设备配对。<br>
       <span style="color:var(--muted);font-size:12px">数据目录：${esc(S.ws?.dir || "")}</span>
     </div>`,
     foot: `<button class="btn" data-k="ok">关闭</button>`,

@@ -166,8 +166,7 @@
     <div class="home-card">
       <div class="home-logo"><svg><use href="#i-notes-book"/></svg></div>
       <h1 class="home-title">墨云笔记</h1>
-      <p class="home-sub">把 Word / Excel / OneNote 拖进来，直接变可编辑的笔记</p>
-      <p class="home-sub2">本地存储 · 可选多设备同步</p>
+      <p class="home-sub">本地笔记 · 支持导入 Word / Excel / OneNote</p>
       <button id="m-enter" class="home-enter"><svg><use href="#i-notebook"/></svg><span>进入笔记本</span></button>
     </div>
   </section>
@@ -270,18 +269,17 @@
         <button class="tb-btn icon-only tb-extra" id="btn-ws" title="打开工作区目录"><svg><use href="#i-folder"/></svg></button>
         <button class="tb-btn panel-toggle tb-extra" data-act="panel" title="右侧面板"><svg><use href="#i-history"/></svg><span>面板</span></button>
       </div>
-      <!-- 首次运行引导：3 秒内给出产品最擅长的一句话 + 3 个可点动作；点「知道了」后不再出现 -->
+      <!-- 首次运行引导条：说明可以拖入哪些文件，并提供导入 / 新建 / 示例三个入口；点 × 后不再显示 -->
       <div id="first-run" class="first-run" hidden>
         <div class="fr-main">
-          <div class="fr-kicker">3 秒上手</div>
-          <div class="fr-title">把 Word / Excel / OneNote 拖进来，直接变成能改的笔记</div>
-          <div class="fr-sub">自由画布 + 表格 + 手写合一；笔记默认只存在你的设备上。</div>
+          <div class="fr-title">把 Word、Excel、OneNote 文件拖进来就能编辑</div>
+          <div class="fr-sub">文字、表格、手写放在同一页；数据默认保存在本机。</div>
         </div>
         <div class="fr-actions">
           <button class="btn primary" data-fr="import">导入文件…</button>
-          <button class="btn" data-fr="new">新建空白页</button>
-          <button class="btn" data-fr="demo">看看示例</button>
-          <button class="icon-btn fr-close" data-fr="close" title="知道了，不再提示"><svg><use href="#i-close"/></svg></button>
+          <button class="btn" data-fr="new">新建页面</button>
+          <button class="btn" data-fr="demo">查看示例</button>
+          <button class="icon-btn fr-close" data-fr="close" title="关闭提示"><svg><use href="#i-close"/></svg></button>
         </div>
       </div>
       <!-- 格式工具栏：独立第二行，独占整宽。31 个 Word 功能按钮不再被顶部块按钮挤成 0 宽 -->

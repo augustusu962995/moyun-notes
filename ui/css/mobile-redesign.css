@@ -345,7 +345,6 @@
   }
   .home-title { color: var(--nb-text) !important; font-weight: 700 !important; }
   .home-sub { color: var(--nb-text-2) !important; }
-  .home-sub2 { color: var(--nb-text-2) !important; }
   .home-enter {
     background: var(--nb-accent) !important;
     color: #fff !important;
