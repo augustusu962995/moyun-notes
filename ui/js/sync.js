@@ -3,7 +3,7 @@ import { $, $$, esc, toast, uid, openModal, closeModal, fmtTime } from "./util.j
 import { S, markDirty, on } from "./store.js";
 import * as api from "./api.js";
 import { checkForUpdate, currentVersion, openUpdateSourceModal } from "./update.js";
-import { createPairing, openPairing } from "./pairing.js";
+import { createPairing, openPairing, packPairing, unpackPairing } from "./pairing.js";
 
 let pushTimer = null;
 let pulling = false;
@@ -483,7 +483,57 @@ export function openSyncModal() {
     wide: true,
     body: `
       <div class="sync-form">
-        <p class="sync-tip">多台设备配同一个云端即可互相同步：保存后约 3 秒自动上传，另一端每分钟自动拉取一次（也可以手动点）。SecretKey / 应用密码保存在系统凭据库（Android 为应用私有文件），不会明文写进笔记数据，也不会上传云端。</p>
+        <div class="sync-hero">
+          <div class="sync-hero-main">
+            <div class="sync-hero-title">多设备同步</div>
+            <p class="sync-tip">笔记默认只存在你的设备上，不开同步不会上传任何笔记。开启后保存约 3 秒自动上传，另一端每分钟自动拉取并逐页合并，不会互相覆盖。SecretKey / 应用密码保存在系统凭据库，不写进笔记文件、不上传云端。</p>
+          </div>
+          <div class="sync-hero-state" id="sync-hero-state"></div>
+        </div>
+
+        <div class="sync-quick">
+          <button type="button" class="sync-big" data-k="quick-pair">
+            <span class="sync-big-no">1</span>
+            <span class="sync-big-main"><b>和另一台设备配对</b><small>一台设备已经能同步时：这里生成一段配对文本，另一台设备粘贴导入就完成配置。</small></span>
+          </button>
+          <button type="button" class="sync-big" data-k="quick-cloud">
+            <span class="sync-big-no">2</span>
+            <span class="sync-big-main"><b>连接云端</b><small>第一次使用：坚果云 WebDAV（推荐，3 步）或腾讯云 COS 私有桶。参数在「高级设置」里。</small></span>
+          </button>
+        </div>
+
+        <section id="sync-pair-box" class="sync-pair-box" hidden>
+          <div class="sync-sec-title">和另一台设备配对</div>
+          <p class="sync-tip">配对文本里已包含配对码和用配对码加密后的云端配置，新设备粘贴一整段即可。仍建议配对码与配对文本分开发送；导入不会覆盖已有笔记，而是与云端逐页合并。</p>
+          <div class="sync-pair-grid">
+            <div class="sync-pair-col">
+              <div class="sync-sub">旧设备（已配置同步）：生成</div>
+              <div class="sync-row">
+                <button class="btn primary" data-k="pair-gen">生成配对文本</button>
+                <button class="btn" data-k="pair-copy" disabled>复制配对文本</button>
+              </div>
+              <div id="pair-out-box" hidden>
+                <label>配对码（可与配对文本分开发送）<input id="pair-code-out" readonly></label>
+                <label>配对文本（复制整段到另一台设备）<textarea id="pair-all-out" rows="3" readonly></textarea></label>
+              </div>
+            </div>
+            <div class="sync-pair-col">
+              <div class="sync-sub">新设备：粘贴导入</div>
+              <label>粘贴配对文本<textarea id="pair-all-in" rows="3" placeholder="粘贴以 INKPAIR2. 开头的一整段配对文本"></textarea></label>
+              <div class="sync-row"><button class="btn primary" data-k="pair-import">导入并连接</button></div>
+              <details class="sync-pair-legacy">
+                <summary>手动输入配对码与配对串（旧方式）</summary>
+                <label>配对码<input id="pair-code-in" placeholder="XXXXX-XXXXX" autocomplete="off"></label>
+                <label>配对串<textarea id="pair-blob-in" rows="2" placeholder="粘贴以 INKPAIR1. 开头的配对串"></textarea></label>
+                <textarea id="pair-blob-out" hidden readonly tabindex="-1" aria-hidden="true"></textarea>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <details id="sync-advanced" class="sync-advanced">
+          <summary>高级设置：云端参数 / 测试连接 / 端到端加密 / 同步诊断</summary>
+          <div class="sync-adv-body">
         <div class="sync-provider-pick">
           <span class="spp-label">同步方式</span>
           <div class="spp-tabs">
@@ -504,7 +554,7 @@ export function openSyncModal() {
             <li>复制生成的那串<b>应用密码</b>（不是登录密码）；WebDAV 地址已自动填好 <code>https://dav.jianguoyun.com/dav/</code></li>
             <li>下面填<b>邮箱 + 应用密码</b> → 点「测试连接」→ 勾选「开启自动同步」并保存</li>
           </ol>
-          <p class="sync-tip">其它标准 WebDAV 服务（Nextcloud 等）也可以，只需改地址。另一台设备不用重复填：用下面的「配对码」把配置加密带过去。</p>
+          <p class="sync-tip">其它标准 WebDAV 服务（Nextcloud 等）也可以，只需改地址。另一台设备不用重复填：用弹窗上方的「和另一台设备配对」，生成配对文本带过去即可。</p>
           <label>WebDAV 地址<input id="sync-dav-url" value="${esc(s.davUrl)}" placeholder="https://dav.jianguoyun.com/dav/"></label>
           <label>账号（邮箱）<input id="sync-dav-user" value="${esc(s.davUser)}" placeholder="you@example.com"></label>
           <label>应用密码 <em class="key-badge" data-key-badge="davKey">${s.davKey ? "已保存到系统凭据库" : "未设置"}</em>
@@ -531,23 +581,6 @@ export function openSyncModal() {
         <p class="sync-tip">怎么判断哪边最新：同步比较的是<b>内容指纹</b>（对数据算的 SHA-256），不是设备时钟或版本号。云端指纹和自己上次同步记录的基线一致 = 云端没被别的设备改过；不一致 = 云端有别的设备的新改动，启动时会自动先下载并逐页合并（双方内容都保留），再上传合并结果。上传前也会再核对一次，防止旧数据覆盖云端新内容。</p>
         <div class="sync-meta" id="sync-ver">正在获取版本…</div>
         <div class="sync-meta">本地数据 rev ${s.rev || 0} · 设备 ${esc(s.device)} · ${s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传"}</div>
-        <details class="sync-pair">
-          <summary>换设备？用「配对码」把同步配置安全带到另一台设备</summary>
-          <p class="sync-tip">配对串用你设置的配对码加密（PBKDF2 + AES-256-GCM）。请把<b>配对码</b>和<b>配对串</b>分开发送（如：配对码口头/电话，配对串走聊天），导入后删除聊天记录。新设备导入后会自动重置版本基线并向云端对齐，不会覆盖已有笔记。</p>
-          <div class="sync-row">
-            <button class="btn" data-k="pair-gen">生成配对码</button>
-            <button class="btn" data-k="pair-copy" disabled>复制配对串</button>
-          </div>
-          <div id="pair-out-box" hidden>
-            <label>配对码（给另一台设备输入）<input id="pair-code-out" readonly></label>
-            <label>配对串（粘贴到另一台设备）<textarea id="pair-blob-out" rows="3" readonly></textarea></label>
-          </div>
-          <div class="sync-pair-in">
-            <label>配对码<input id="pair-code-in" placeholder="XXXXX-XXXXX" autocomplete="off"></label>
-            <label>配对串<textarea id="pair-blob-in" rows="3" placeholder="粘贴以 INKPAIR1. 开头的配对串"></textarea></label>
-            <div class="sync-row"><button class="btn" data-k="pair-import">导入并连接</button></div>
-          </div>
-        </details>
         <details class="sync-help">
           <summary>📖 云同步说明书：坚果云 / 腾讯云桶怎么开通、大概花多少钱</summary>
           <p class="sync-tip">笔记默认只存在你的设备上，不开同步就不会上传任何笔记。云端只占一个 <code>inknote/</code> 目录；两端用内容指纹核对，不会用旧数据盖掉新数据。</p>
@@ -557,6 +590,8 @@ export function openSyncModal() {
           </ol>
           <p class="sync-tip">建议开启「端到端加密」并单独记牢同步密码（忘记无法恢复云端）；换设备用配对码，密钥不随笔记上云。完整步骤、费用估算与排错见说明书。</p>
           <div class="sync-row"><button class="btn" data-k="help">打开完整云同步说明书</button></div>
+        </details>
+          </div>
         </details>
       </div>`,
     foot: `<button class="btn" data-k="cancel">关闭</button>`,
@@ -594,6 +629,31 @@ export function openSyncModal() {
           saveSyncMeta();
         };
       });
+
+      const advBox = body.querySelector("#sync-advanced");
+      const pairBox = body.querySelector("#sync-pair-box");
+      function refreshHero() {
+        const el = body.querySelector("#sync-hero-state");
+        if (!el) return;
+        const cur = cfg();
+        const on = !!(cur?.enabled && apiCfg());
+        const pn = cur?.provider === "webdav" ? "坚果云 WebDAV" : "腾讯云 COS";
+        el.innerHTML = on
+          ? `<span class="sync-state is-on">已开启自动同步</span><span class="sync-state-sub">${esc(pn)}${cur.lastPush ? " · 上次上传 " + esc(fmtTime(cur.lastPush)) : ""}</span>`
+          : `<span class="sync-state">未开启同步</span><span class="sync-state-sub">按下面两步设置即可</span>`;
+      }
+      refreshHero();
+      body.querySelector('[data-k="quick-pair"]').onclick = () => {
+        pairBox.hidden = false;
+        pairBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        if (!apiCfg()) setStatus("配对前先在「高级设置」里填好云端参数并测试连接，再回来生成配对文本", true);
+      };
+      body.querySelector('[data-k="quick-cloud"]').onclick = () => {
+        advBox.open = true;
+        pairBox.hidden = true;
+        advBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        setTimeout(() => { body.querySelector(provider === "webdav" ? "#sync-dav-user" : "#sync-bucket")?.focus(); }, 160);
+      };
 
       /* ---- 同步体检：逐项检查并用大白话给出建议 ---- */
       const docBox = body.querySelector("#sync-doctor");
@@ -663,29 +723,39 @@ export function openSyncModal() {
             davUrl: s.davUrl || "", davUser: s.davUser || "", davKey: s.davKey || "",
             e2eeOn: !!s.e2eeOn, e2eePass: s.e2eeOn ? (s.e2eePass || "") : "",
           });
-          lastPairBlob = pair.blob;
+          const packed = packPairing(pair.code, pair.blob);
+          lastPairBlob = packed;
           pairOutBox.hidden = false;
           body.querySelector("#pair-code-out").value = pair.code;
           body.querySelector("#pair-blob-out").value = pair.blob;
+          body.querySelector("#pair-all-out").value = packed;
           body.querySelector('[data-k="pair-copy"]').disabled = false;
-          setStatus("配对码已生成：把「配对码」和「配对串」分开发给另一台设备");
+          setStatus("配对文本已生成：复制后发到新设备粘贴导入（配对码可单独告诉对方）");
         } catch (e) { setStatus(`生成配对码失败：${e?.message || e}`, true); }
       };
       body.querySelector('[data-k="pair-copy"]').onclick = async () => {
         if (!lastPairBlob) return;
         try {
           await navigator.clipboard.writeText(lastPairBlob);
-          setStatus("配对串已复制");
+          setStatus("配对文本已复制");
         } catch {
-          const ta = body.querySelector("#pair-blob-out");
+          const ta = body.querySelector("#pair-all-out");
           ta.focus(); ta.select();
-          try { document.execCommand("copy"); setStatus("配对串已复制"); } catch { setStatus("复制失败，请手动全选复制", true); }
+          try { document.execCommand("copy"); setStatus("配对文本已复制"); } catch { setStatus("复制失败，请手动全选复制", true); }
         }
       };
       body.querySelector('[data-k="pair-import"]').onclick = async () => {
-        const code = body.querySelector("#pair-code-in").value.trim();
-        const blob = body.querySelector("#pair-blob-in").value.trim();
-        if (!code || !blob) { setStatus("请填写配对码和配对串", true); return; }
+        let code = body.querySelector("#pair-code-in").value.trim();
+        let blob = body.querySelector("#pair-blob-in").value.trim();
+        const allTxt = (body.querySelector("#pair-all-in").value || "").trim();
+        if (allTxt) {
+          try {
+            const u = unpackPairing(allTxt);
+            if (u.code) code = u.code;
+            if (u.blob) blob = u.blob;
+          } catch (e) { setStatus(String(e?.message || e), true); return; }
+        }
+        if (!code || !blob) { setStatus("请先粘贴配对文本（或展开下方手动输入配对码与配对串）", true); return; }
         try {
           const p = await openPairing(code, blob);
           if (!p || p.v !== 1) throw new Error("配对数据格式不对");
@@ -783,6 +853,7 @@ export function openSyncModal() {
           const msg = await cloudTest(apiCfg() || {});
           s.enabled = body.querySelector("#sync-enabled").checked;
           await saveSyncMeta(); // 只存配置，不触发 saved → 自动上传
+          refreshHero();
           // 新设备常见困惑：连接成功但本地是空的。连接通过后直接把云端笔记拉下来。
           let remote = null;
           try { remote = await cloudCheck(apiCfg() || {}); } catch {}

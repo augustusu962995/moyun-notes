@@ -56,6 +56,30 @@ export async function createPairing(payload) {
   return { code, blob: `INKPAIR1.${b64u(salt)}.${b64u(iv)}.${b64u(ct)}` };
 }
 
+/** 把配对码与配对串合成一段配对文本（INKPAIR2.<配对码>.<INKPAIR1.…>）：
+ *  新设备只粘贴一段就能导入，不用分别抄配对码和配对串。
+ *  配对码仍只用于本地解密，不会让配对串在没有配对码时更易读。 */
+export function packPairing(code, blob) {
+  const c = normalizeCode(code);
+  const b = String(blob || "").trim();
+  if (!c || !b) throw new Error("配对码或配对串为空");
+  return `INKPAIR2.${c}.${b}`;
+}
+
+/** 解析配对文本：支持 INKPAIR2（含配对码）与旧的 INKPAIR1 配对串（无配对码）。 */
+export function unpackPairing(text) {
+  const t = String(text || "").trim();
+  if (t.startsWith("INKPAIR2.")) {
+    const parts = t.split(".");
+    const code = parts[1] || "";
+    const blob = parts.slice(2).join(".");
+    if (!code || !blob.startsWith("INKPAIR1.")) throw new Error("配对文本格式不对");
+    return { code, blob };
+  }
+  if (t.startsWith("INKPAIR1.")) return { code: "", blob: t };
+  throw new Error("配对文本格式不对（应以 INKPAIR2. 或 INKPAIR1. 开头）");
+}
+
 export async function openPairing(codeInput, blob) {
   const parts = String(blob || "").trim().split(".");
   if (parts.length !== 4 || parts[0] !== "INKPAIR1") throw new Error("配对串格式不对（应以 INKPAIR1. 开头）");

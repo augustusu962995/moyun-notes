@@ -2592,6 +2592,161 @@ window.__inkFrames = [];
             and v79c.get("unknownSpan") == 1
             and v79c.get("fbSpan", 0) >= 2 and v79c.get("fbFirst") == "1.3.99" and v79c.get("fbNotes") == "仅最新一版的说明" and v79c.get("fbHtml") is True, v79c))
 
+        # 50. v1.3.80 first screen: one Menu entry, 8-ish toolbar buttons, insert/more menus, first-run strip, principles
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        c.ev("document.body.dataset.view = 'editor'")
+        time.sleep(0.2)
+        v80 = json.loads(c.ev(r"""(async function(){
+          const st = await import('./js/store.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const vis = (el) => { if (!el) return false; const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+          const o = {};
+          const mbarItems = Array.from(document.querySelectorAll('#mbar .mbar-item'));
+          o.mbarVisible = mbarItems.filter(vis).map(b => b.dataset.menu).join(',');
+          o.legacyMenus = ['file','home','insert','draw','history','view','help'].every(k => !!document.querySelector('#mbar [data-menu="' + k + '"]'));
+          const tbAll = Array.from(document.querySelectorAll('#toolbar button'));
+          const tbVis = tbAll.filter(vis);
+          o.tbVisCount = tbVis.length;
+          o.tbVisKeys = tbVis.map(b => (b.dataset.act || b.id || b.dataset.rail || b.title || '').trim()).join('|');
+          o.tbNoOld = !tbAll.filter(vis).some(b => ['image','file','combo','ink','code','redo'].includes(b.dataset.act));
+          o.hiddenAnchors = ['image','file','combo','ink','code','redo'].every(a => !!document.querySelector('#toolbar [data-act="' + a + '"]'));
+          const labels = () => Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim());
+          document.querySelector('#mbar [data-menu="all"]').click();
+          await wait(90);
+          const all = labels();
+          o.allMenu = all.join('|');
+          document.querySelector('#menu').hidden = true;
+          document.querySelector('#toolbar [data-act="insert-menu"]').click();
+          await wait(90);
+          const ins = labels();
+          o.insertMenu = ins.join('|');
+          document.querySelector('#menu').hidden = true;
+          document.querySelector('#toolbar [data-act="more"]').click();
+          await wait(90);
+          const more = labels();
+          o.moreMenu = more.join('|');
+          document.querySelector('#menu').hidden = true;
+          // 首启引导条（fresh 数据未 onboarded）
+          const fr = document.querySelector('#first-run');
+          o.frExists = !!fr;
+          o.frVisible = !!fr && vis(fr);
+          o.frText = fr ? fr.textContent.replace(/\s+/g, ' ') : '';
+          if (fr) { fr.querySelector('[data-fr="import"]').click(); await wait(160); }
+          o.importModalTitle = document.querySelector('#modal-title')?.textContent || '';
+          o.importModalText = (document.querySelector('#modal-body')?.textContent || '').replace(/\s+/g, ' ');
+          document.querySelector('#modal-overlay [data-k="cancel"]')?.click();
+          await wait(120);
+          if (fr) { fr.querySelector('[data-fr="close"]').click(); await wait(100); }
+          o.frHiddenAfterClose = !!fr && fr.hidden === true;
+          o.onboarded = st.S.db.prefs.onboarded === true;
+          // 帮助菜单 + 产品原则弹窗
+          document.querySelector('#mbar [data-menu="help"]').click();
+          await wait(70);
+          const help = labels();
+          o.helpMenu = help.join('|');
+          document.querySelector('#menu').hidden = true;
+          window.__inkPrinciples();
+          await wait(150);
+          const ptxt = (document.querySelector('#modal-overlay .principles')?.textContent || '').replace(/\s+/g, ' ');
+          o.principles = ptxt.includes('不做实时协作与评论') && ptxt.includes('不做官方云存储和账号体系') && ptxt.includes('不卖会员') && ptxt.includes('默认值就是态度');
+          document.querySelector('#modal-foot [data-k="ok"]')?.click();
+          await wait(100);
+          // 还原
+          delete st.S.db.prefs.onboarded;
+          if (fr) fr.hidden = false;
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.80 first screen: single Menu entry with consolidated menu, <=9 visible toolbar controls + insert/more menus, first-run strip (value prop + import/new/demo + dismiss), principles modal",
+            v80.get("mbarVisible") == "all" and v80.get("legacyMenus") is True
+            and v80.get("tbVisCount", 99) <= 10 and "insert-menu" in (v80.get("tbVisKeys") or "") and v80.get("tbNoOld") is True and v80.get("hiddenAnchors") is True
+            and "新建页面" in (v80.get("allMenu") or "") and "导入…" in (v80.get("allMenu") or "") and "云同步与配对…" in (v80.get("allMenu") or "") and "产品原则" in (v80.get("allMenu") or "")
+            and "图片" in (v80.get("insertMenu") or "") and "附件" in (v80.get("insertMenu") or "") and "录音" in (v80.get("insertMenu") or "") and "代码块" in (v80.get("insertMenu") or "")
+            and "流式视图（线性整理）" in (v80.get("moreMenu") or "") and "切换主题" in (v80.get("moreMenu") or "") and "打开工作区目录" in (v80.get("moreMenu") or "")
+            and v80.get("frExists") is True and v80.get("frVisible") is True
+            and "Word / Excel / OneNote" in (v80.get("frText") or "") and "导入文件" in (v80.get("frText") or "") and "新建空白页" in (v80.get("frText") or "") and "看看示例" in (v80.get("frText") or "")
+            and v80.get("importModalTitle") == "导入" and "OneNote" in (v80.get("importModalText") or "") and "本地表格" in (v80.get("importModalText") or "")
+            and v80.get("frHiddenAfterClose") is True and v80.get("onboarded") is True
+            and "快速上手" in (v80.get("helpMenu") or "") and "产品原则" in (v80.get("helpMenu") or "")
+            and v80.get("principles") is True, v80))
+
+        # 51. v1.3.80 mobile first screen: 3 bottom tabs (templates moved into 更多), value-prop home copy
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        time.sleep(0.35)
+        v80m = json.loads(c.ev(r"""(async function(){
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const vis = (el) => { if (!el) return false; const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+          const o = {};
+          o.navVisible = Array.from(document.querySelectorAll('#m-navbar .mnav')).filter(vis).map(b => b.dataset.mnav).join(',');
+          o.tplExistsHidden = !!document.querySelector('#m-navbar .mnav[data-mnav="templates"]') && !vis(document.querySelector('#m-navbar .mnav[data-mnav="templates"]'));
+          o.navCount = document.querySelectorAll('#m-navbar .mnav').length;
+          document.querySelector('#m-more')?.click();
+          await wait(100);
+          const more = Array.from(document.querySelectorAll('#menu .ctx-item')).map(x => x.textContent.trim());
+          o.moreHasTpl = more.includes('模板库');
+          o.moreHasSync = more.some(x => x.includes('云同步与配对'));
+          o.moreHasQuick = more.includes('快速上手');
+          document.querySelector('#menu').hidden = true;
+          o.homeSub = document.querySelector('#m-home .home-sub')?.textContent || '';
+          o.homeSub2 = document.querySelector('#m-home .home-sub2')?.textContent || '';
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.80 mobile first screen: bottom nav reduced to 笔记本/页面/搜索 (模板 moved into 更多), home headline says Word/Excel/OneNote value prop",
+            v80m.get("navVisible") == "notes,pages,search" and v80m.get("tplExistsHidden") is True and v80m.get("navCount") == 4
+            and v80m.get("moreHasTpl") is True and v80m.get("moreHasSync") is True and v80m.get("moreHasQuick") is True
+            and "Word / Excel / OneNote" in (v80m.get("homeSub") or "") and "本地存储" in (v80m.get("homeSub2") or ""), v80m))
+
+        # 52. v1.3.80 sync quick entry: hero + 2 big buttons, advanced collapsed, one-paste pairing (INKPAIR2) with legacy compat
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        v80s = json.loads(c.ev(r"""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          const P = await import('./js/pairing.js');
+          const SY = await import('./js/sync.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const p1 = await P.createPairing({ v:1, provider:'cos', bucket:'b-125', region:'ap-guangzhou', id:'AKID', key:'SECRET', davUrl:'', davUser:'', davKey:'', e2eeOn:false, e2eePass:'' });
+          const packed = P.packPairing(p1.code, p1.blob);
+          o.packedPrefix = packed.slice(0, 9);
+          o.packedHasCode = packed.includes(p1.code.replace('-', ''));
+          const un = P.unpackPairing(packed);
+          o.unPackedOk = un.blob === p1.blob && P.normalizeCode(un.code) === P.normalizeCode(p1.code);
+          const back = await P.openPairing(un.code, un.blob);
+          o.roundtrip = back.bucket === 'b-125' && back.key === 'SECRET' && back.provider === 'cos';
+          const oldUn = P.unpackPairing(p1.blob);
+          o.oldCompat = oldUn.code === '' && oldUn.blob === p1.blob;
+          let bad = ''; try { P.unpackPairing('hello'); } catch (e) { bad = String(e.message || e); }
+          o.badRejected = bad.includes('配对文本格式不对');
+          SY.openSyncModal();
+          await wait(320);
+          const ov = document.querySelector('#modal-overlay');
+          o.hasHero = !!ov.querySelector('.sync-hero');
+          o.bigBtns = Array.from(ov.querySelectorAll('.sync-big')).map(b => b.dataset.k).join(',');
+          o.advClosed = !!ov.querySelector('#sync-advanced') && ov.querySelector('#sync-advanced').open === false;
+          o.pairHidden = ov.querySelector('#sync-pair-box')?.hidden === true;
+          o.legacyPresent = ['.spp-tab', '#e2ee-on', '#sync-e2ee-pass', '[data-k="doctor"]', '[data-k="pair-gen"]', '[data-k="pair-import"]', '#pair-all-out', '#pair-all-in', 'details.sync-help'].every(s => !!ov.querySelector(s));
+          o.firstTab = ov.querySelector('.spp-tab')?.dataset.provider;
+          o.steps = ov.querySelectorAll('.sync-steps li').length;
+          ov.querySelector('[data-k="quick-cloud"]').click();
+          await wait(150);
+          o.advOpened = ov.querySelector('#sync-advanced').open === true;
+          o.pairStillHidden = ov.querySelector('#sync-pair-box').hidden === true;
+          ov.querySelector('[data-k="quick-pair"]').click();
+          await wait(150);
+          o.pairShown = ov.querySelector('#sync-pair-box').hidden === false;
+          o.pairHasTextarea = !!ov.querySelector('#pair-all-in') && !!ov.querySelector('#pair-all-out');
+          ov.querySelector('#pair-all-in').value = packed;
+          document.querySelector('#modal-overlay [data-k="cancel"]')?.click();
+          await wait(100);
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.80 sync quick entry: two big actions (pair / connect cloud), advanced collapsed by default and opens on demand, pair box toggles, INKPAIR2 one-paste text roundtrips and stays INKPAIR1-compatible",
+            v80s.get("packedPrefix") == "INKPAIR2." and v80s.get("packedHasCode") is True and v80s.get("unPackedOk") is True and v80s.get("roundtrip") is True
+            and v80s.get("oldCompat") is True and v80s.get("badRejected") is True
+            and v80s.get("hasHero") is True and v80s.get("bigBtns") == "quick-pair,quick-cloud"
+            and v80s.get("advClosed") is True and v80s.get("pairHidden") is True and v80s.get("legacyPresent") is True
+            and v80s.get("firstTab") == "webdav" and v80s.get("steps", 0) >= 3
+            and v80s.get("advOpened") is True and v80s.get("pairStillHidden") is True
+            and v80s.get("pairShown") is True and v80s.get("pairHasTextarea") is True, v80s))
+
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:
             print(("PASS " if ok else "FAIL ") + n + " :: " + str(detail)[:900])

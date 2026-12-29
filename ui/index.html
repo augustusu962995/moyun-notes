@@ -142,7 +142,7 @@
       <span class="mnav-ico"><svg><use href="#i-search"/></svg></span>
       <span class="mnav-label" data-i18n="搜索">搜索</span>
     </button>
-    <button class="mnav" data-mnav="templates">
+    <button class="mnav" data-mnav="templates" hidden>
       <span class="mnav-ico"><svg><use href="#i-template"/></svg></span>
       <span class="mnav-label" data-i18n="模板">模板</span>
     </button>
@@ -166,7 +166,8 @@
     <div class="home-card">
       <div class="home-logo"><svg><use href="#i-notes-book"/></svg></div>
       <h1 class="home-title">墨云笔记</h1>
-      <p class="home-sub">你的私人笔记空间</p>
+      <p class="home-sub">把 Word / Excel / OneNote 拖进来，直接变可编辑的笔记</p>
+      <p class="home-sub2">本地存储 · 可选多设备同步</p>
       <button id="m-enter" class="home-enter"><svg><use href="#i-notebook"/></svg><span>进入笔记本</span></button>
     </div>
   </section>
@@ -209,13 +210,18 @@
 
     <!-- 菜单栏：横跨整个应用顶部，靠左 -->
     <nav id="mbar" class="mbar">
-      <button class="mbar-item" data-menu="file" data-i18n="文件">文件</button>
-      <button class="mbar-item" data-menu="home" data-i18n="开始">开始</button>
-      <button class="mbar-item" data-menu="insert" data-i18n="插入">插入</button>
-      <button class="mbar-item" data-menu="draw" data-i18n="绘图">绘图</button>
-      <button class="mbar-item" data-menu="history" data-i18n="历史记录">历史记录</button>
-      <button class="mbar-item" data-menu="view" data-i18n="视图">视图</button>
-      <button class="mbar-item" data-menu="help" data-i18n="帮助">帮助</button>
+      <!-- 顶部只留一个「菜单」：原来 7 个文字菜单收进同一个综合菜单；
+           原始 data-menu 按钮保留为隐藏锚点，快捷键 / 测试 / 旧入口仍可触发。 -->
+      <button class="mbar-item mbar-all" data-menu="all" title="菜单：新建、导入导出、同步、设置"><svg><use href="#i-grid"/></svg><span>菜单</span></button>
+      <span class="mbar-legacy" hidden>
+        <button class="mbar-item" data-menu="file" data-i18n="文件">文件</button>
+        <button class="mbar-item" data-menu="home" data-i18n="开始">开始</button>
+        <button class="mbar-item" data-menu="insert" data-i18n="插入">插入</button>
+        <button class="mbar-item" data-menu="draw" data-i18n="绘图">绘图</button>
+        <button class="mbar-item" data-menu="history" data-i18n="历史记录">历史记录</button>
+        <button class="mbar-item" data-menu="view" data-i18n="视图">视图</button>
+        <button class="mbar-item" data-menu="help" data-i18n="帮助">帮助</button>
+      </span>
       <span class="mbar-spacer"></span>
       <span class="mbar-page" id="mbar-page"></span>
       <span class="mbar-ver" id="mbar-ver" title="当前版本"></span>
@@ -229,16 +235,18 @@
           <button class="tb-btn" data-act="text" title="文本框"><svg><use href="#i-text"/></svg><span>文本</span></button>
           <button class="tb-btn" data-act="todo" title="待办清单"><svg><use href="#i-todo"/></svg><span>待办</span></button>
           <button class="tb-btn" data-act="table" title="插入表格 (Ctrl+T)"><svg><use href="#i-table"/></svg><span>表格</span></button>
-          <button class="tb-btn" data-act="image" title="插入图片"><svg><use href="#i-image"/></svg><span>图片</span></button>
-          <button class="tb-btn" data-act="file" title="插入附件"><svg><use href="#i-file"/></svg><span>附件</span></button>
-          <button class="tb-btn" data-act="combo" title="图文块：写点文字，再 Ctrl+V 粘贴或拖入文件，和文字一起移动"><svg><use href="#i-sticky"/></svg><span>图文</span></button>
-          <button class="tb-btn" data-act="ink" title="手写 (Ctrl+Shift+M)"><svg><use href="#i-pen"/></svg><span>手写</span></button>
-          <button class="tb-btn" data-act="code" title="代码块"><svg><use href="#i-code"/></svg><span>代码</span></button>
+          <button class="tb-btn tb-insert" data-act="insert-menu" title="插入：图片、附件、录音、手写、代码…"><svg><use href="#i-plus"/></svg><span>插入</span></button>
+          <!-- 低频插入入口收进「插入」菜单：按钮隐藏但保留 DOM 锚点（快捷键 / 旧调用仍可用） -->
+          <button class="tb-btn tb-extra" data-act="image" title="插入图片"><svg><use href="#i-image"/></svg><span>图片</span></button>
+          <button class="tb-btn tb-extra" data-act="file" title="插入附件"><svg><use href="#i-file"/></svg><span>附件</span></button>
+          <button class="tb-btn tb-extra" data-act="combo" title="图文块：写点文字，再 Ctrl+V 粘贴或拖入文件，和文字一起移动"><svg><use href="#i-sticky"/></svg><span>图文</span></button>
+          <button class="tb-btn tb-extra" data-act="ink" title="手写 (Ctrl+Shift+M)"><svg><use href="#i-pen"/></svg><span>手写</span></button>
+          <button class="tb-btn tb-extra" data-act="code" title="代码块"><svg><use href="#i-code"/></svg><span>代码</span></button>
         </div>
         <div class="tb-sep"></div>
         <div class="tb-group">
           <button class="tb-btn icon-only" data-act="undo" title="撤销 (Ctrl+Z)"><svg><use href="#i-undo"/></svg></button>
-          <button class="tb-btn icon-only" data-act="redo" title="重做 (Ctrl+Y)"><svg><use href="#i-redo"/></svg></button>
+          <button class="tb-btn icon-only tb-extra" data-act="redo" title="重做 (Ctrl+Y)"><svg><use href="#i-redo"/></svg></button>
           <button class="tb-btn icon-only" data-rail="search" title="全局搜索 (Ctrl+F)"><svg><use href="#i-search"/></svg></button>
           <!-- 文件/应用级操作收进「更多」溢出菜单：工具栏只保留编辑上下文操作。
                保留 id=update-btn 作为新版本红点锚点（update.js 依赖它）。 -->
@@ -251,16 +259,30 @@
         </div>
         <div class="tb-spacer"></div>
         <button class="tb-sync" id="btn-sync-state" data-state="off" title="云同步：未开启同步（点击配置）" aria-label="云同步状态"><svg><use href="#i-cloud"/></svg><span class="tb-sync-label">未开启同步</span></button>
-        <button class="tb-btn icon-only" id="btn-layout" data-act="layout" title="切换流式视图 / 画布视图"><svg><use href="#i-layout"/></svg></button>
-        <div class="tb-zoom">
+        <button class="tb-btn icon-only tb-extra" id="btn-layout" data-act="layout" title="切换流式视图 / 画布视图"><svg><use href="#i-layout"/></svg></button>
+        <div class="tb-zoom tb-extra">
           <button class="tb-btn icon-only" data-act="zoom-out" title="缩小"><svg style="transform:scale(.85)"><use href="#i-zoom"/></svg></button>
           <span id="zoom-label">100%</span>
           <button class="tb-btn icon-only" data-act="zoom-in" title="放大"><svg><use href="#i-zoom"/></svg></button>
           <button class="tb-btn icon-only" data-act="zoom-reset" title="适应窗口"><svg><use href="#i-dot"/></svg></button>
         </div>
-        <button class="tb-btn icon-only" id="btn-theme" title="切换主题"><svg><use href="#i-moon"/></svg></button>
-        <button class="tb-btn icon-only" id="btn-ws" title="打开工作区目录"><svg><use href="#i-folder"/></svg></button>
-        <button class="tb-btn panel-toggle" data-act="panel" title="右侧面板"><svg><use href="#i-history"/></svg><span>面板</span></button>
+        <button class="tb-btn icon-only tb-extra" id="btn-theme" title="切换主题"><svg><use href="#i-moon"/></svg></button>
+        <button class="tb-btn icon-only tb-extra" id="btn-ws" title="打开工作区目录"><svg><use href="#i-folder"/></svg></button>
+        <button class="tb-btn panel-toggle tb-extra" data-act="panel" title="右侧面板"><svg><use href="#i-history"/></svg><span>面板</span></button>
+      </div>
+      <!-- 首次运行引导：3 秒内给出产品最擅长的一句话 + 3 个可点动作；点「知道了」后不再出现 -->
+      <div id="first-run" class="first-run" hidden>
+        <div class="fr-main">
+          <div class="fr-kicker">3 秒上手</div>
+          <div class="fr-title">把 Word / Excel / OneNote 拖进来，直接变成能改的笔记</div>
+          <div class="fr-sub">自由画布 + 表格 + 手写合一；笔记默认只存在你的设备上。</div>
+        </div>
+        <div class="fr-actions">
+          <button class="btn primary" data-fr="import">导入文件…</button>
+          <button class="btn" data-fr="new">新建空白页</button>
+          <button class="btn" data-fr="demo">看看示例</button>
+          <button class="icon-btn fr-close" data-fr="close" title="知道了，不再提示"><svg><use href="#i-close"/></svg></button>
+        </div>
       </div>
       <!-- 格式工具栏：独立第二行，独占整宽。31 个 Word 功能按钮不再被顶部块按钮挤成 0 宽 -->
       <div id="fmt-row" class="fmt-row"></div>

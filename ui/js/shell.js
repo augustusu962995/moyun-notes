@@ -195,7 +195,9 @@ export function initShell() {
     showMenu(r.right - 200, r.bottom + 6, [
       { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
       { label: "设置…", icon: "grid", run: openSettings },
-      { label: "云同步（COS / 坚果云）", icon: "cloud", run: () => openSyncModal() },
+      { label: "云同步与配对", icon: "cloud", run: () => openSyncModal() },
+      { label: "模板库", icon: "template", run: () => $('[data-rail="templates"]')?.click() },
+      { label: "快速上手", icon: "star", run: () => window.__inkQuickStart?.() },
       { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
       { label: "软件更新设置", icon: "cloud", run: () => openUpdateSourceModal() },
       { label: "启动页与默认位置", icon: "grid", run: () => openLaunchModal() },

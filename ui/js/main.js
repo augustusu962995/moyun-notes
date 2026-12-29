@@ -130,6 +130,7 @@ import {
   initSync();
   initUpdater();
   initShell();
+  initFirstRun();
   window.addEventListener("resize", () => {
     B.growSheet();
     B.applyZoom(S.zoom);
@@ -139,6 +140,37 @@ import {
     if (S.dirty) api.saveDb(JSON.stringify(S.db));
   });
 })();
+
+/* ---------- 首次运行引导条：3 秒说清最擅长的事，三个按钮直达 ---------- */
+function initFirstRun() {
+  const bar = document.getElementById("first-run");
+  if (!bar) return;
+  const sync = () => {
+    const done = S.db?.prefs?.onboarded === true;
+    bar.hidden = done;
+  };
+  sync();
+  on("saved", sync);
+  bar.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-fr]");
+    if (!btn) return;
+    const k = btn.dataset.fr;
+    if (k === "import") importMenu();
+    else if (k === "new") ui.createPageFlow?.();
+    else if (k === "demo") {
+      const t = (currentPage()?.blocks || []).find((b) => b.type === "table" || b.type === "grid" || b.type === "combo");
+      const el = t && document.querySelector(`.block[data-id="${t.id}"]`);
+      if (el) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        el.classList.add("is-welcome-hi");
+        setTimeout(() => el.classList.remove("is-welcome-hi"), 1800);
+      } else toast("这一页还没有示例：拖一个 Excel / Word 试试", "ok");
+    } else if (k === "close") {
+      if (S.db?.prefs) { S.db.prefs.onboarded = true; markDirty(); }
+      bar.hidden = true;
+    }
+  });
+}
 
 /* ================= 状态联动 ================= */
 
@@ -290,6 +322,21 @@ function bindToolbar() {
       text: () => B.addBlock("text", {}, { focus: true, html: "" }),
       todo: () => B.addBlock("todo", {}, { items: [{ text: "", done: false }], focus: false }),
       table: (btn) => openTablePicker(btn),
+      "insert-menu": (btn) => {
+        const r = btn.getBoundingClientRect();
+        showMenu(r.left, r.bottom + 6, [
+          { label: "图片", icon: "image", run: insertImageFlow },
+          { label: "附件", icon: "file", run: insertFileFlow },
+          { label: "录音 · AI 纪要（记录面聊 / 会议）", icon: "mic", run: openRecordModal },
+          { label: "图文块（文字 + 附件）", icon: "sticky", run: () => B.addBlock("combo", {}, { html: "", items: [], focus: true }) },
+          "-",
+          { label: "手写", icon: "pen", run: () => { addInkBlock({}, { focus: false }); setTimeout(() => focusInk(), 30); } },
+          { label: "代码块", icon: "code", run: () => B.addBlock("code", {}, { code: "", lang: "代码" }) },
+          "-",
+          { label: "网页剪藏…", icon: "link", run: () => openWebClip() },
+          { label: "模板库", icon: "template", run: openTemplates },
+        ]);
+      },
       image: insertImageFlow,
       file: insertFileFlow,
       combo: () => B.addBlock("combo", {}, { html: "", items: [], focus: true }),
@@ -313,10 +360,19 @@ function bindToolbar() {
         const r = btn.getBoundingClientRect();
         const hasUpdate = !!document.querySelector("#update-btn.has-update");
         // 这里只放「高频快捷入口」；导入/导出/打印/云同步设置统一收在顶部「文件」菜单，避免两处重复
-        showMenu(r.right - 210, r.bottom + 6, [
+        showMenu(r.right - 232, r.bottom + 6, [
           { label: "模板库", icon: "template", run: openTemplates },
           { label: "标签汇总", icon: "tag", run: () => openTagSummary() },
           { label: "最近删除", icon: "trash", run: openTrash },
+          "-",
+          { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
+          { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
+          { label: "放大", icon: "zoom", run: () => B.applyZoom(S.zoom * 1.12) },
+          { label: "缩小", icon: "zoom", run: () => B.applyZoom(S.zoom / 1.12) },
+          { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
+          { label: "切换主题", icon: S.db.prefs.theme === "dark" ? "sun" : "moon", run: toggleTheme },
+          { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
+          { label: "打开工作区目录", icon: "folder", run: () => $("#btn-ws")?.click() },
           "-",
           { label: "系统 OCR（图片转文字）", icon: "image", run: openSystemOcr },
           { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
@@ -344,6 +400,36 @@ function bindMenuBar() {
     if (!btn) return;
     const r = btn.getBoundingClientRect();
     const menus = {
+      // 「≡ 菜单」：原来 7 个顶部菜单收拢成一个，按常用程度分组，一屏可及
+      all: [
+        { label: "新建页面", icon: "plus", run: () => { ui.createPageFlow?.(); } },
+        { label: "新建笔记本", icon: "notebook", run: () => ui.addNotebookFlow?.() },
+        { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
+        { label: "模板库", icon: "template", run: openTemplates },
+        "-",
+        { label: "导入…", icon: "import", run: importMenu },
+        { label: "导出…", icon: "export", run: exportMenu },
+        { label: "打印…", icon: "printer", run: () => window.print() },
+        { label: "网页剪藏…", icon: "link", run: () => openWebClip() },
+        "-",
+        { label: "云同步与配对…", icon: "cloud", run: openSyncModal },
+        { label: "设置…", icon: "grid", run: openSettings },
+        { label: "启动页与默认位置…", icon: "grid", run: () => ui.openLaunchModal() },
+        { label: "默认文字格式…", icon: "text", run: openFormatModal },
+        { label: "软件更新设置…", icon: "refresh", run: () => openUpdateSourceModal() },
+        { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
+        "-",
+        { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
+        { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
+        { label: "切换主题", icon: "moon", run: toggleTheme },
+        { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
+        { label: "打开工作区目录", icon: "folder", run: () => $("#btn-ws")?.click() },
+        "-",
+        { label: "快速上手", icon: "star", run: showQuickStart },
+        { label: "产品原则", icon: "flag", run: showPrinciples },
+        { label: "快捷键", icon: "text", run: showShortcuts },
+        { label: "关于墨云笔记", icon: "page", run: showAbout },
+      ],
       file: [
         { label: "新建笔记本", icon: "plus", run: () => ui.addNotebookFlow?.() },
         { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
@@ -388,16 +474,11 @@ function bindMenuBar() {
         { label: "最近删除（页面/笔记本）", icon: "trash", run: openTrash },
         { label: "页面历史版本", icon: "history", run: () => ui.togglePanel() },
       ],
-      view: [
-        { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
-        { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
-        "-",
-        { label: "切换主题", icon: "moon", run: toggleTheme },
-        { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
-        "-",
-        { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
-      ],
+      // 视图类操作统一收进工具栏「更多」，这里留空避免同一功能两处重复
+      view: [],
       help: [
+        { label: "快速上手", icon: "star", run: showQuickStart },
+        { label: "产品原则", icon: "flag", run: showPrinciples },
         { label: "快捷键", icon: "text", run: showShortcuts },
         { label: "关于墨云笔记", icon: "page", run: showAbout },
       ],
@@ -406,6 +487,49 @@ function bindMenuBar() {
   });
 }
 
+function showQuickStart() {  // 也供手机「更多」菜单跨模块调用（shell.js）
+  openModal({
+    title: "3 秒上手",
+    wide: true,
+    body: `<div class="quickstart">
+      <p class="qs-lead">墨云笔记最擅长的事：<b>把 Word / Excel / OneNote 变成一页能写的笔记</b>。</p>
+      <ol class="qs-list">
+        <li><b>导入</b>　把 .xlsx / .xls / .csv / .docx / .one 文件拖进页面，或点菜单 → 导入…；表格直接变成可编辑的在线表格（可嵌套），Word 与 OneNote 内容变成可编辑笔记。</li>
+        <li><b>写</b>　点页面空白处写字；选中文字用上方格式条调字号、颜色、对齐；顶部「插入」放图片、附件、录音、手写。</li>
+        <li><b>同步（可选）</b>　点顶部 ☁ 用「和另一台设备配对」把手机和电脑连上；笔记默认只存在你的设备上。</li>
+      </ol>
+      <p class="qs-foot-tip">标签汇总、模板库、视角切换等都在右上角「更多」里；低频参数收在「高级」。</p>
+    </div>`,
+    foot: `<button class="btn primary" data-k="ok">知道了</button>`,
+    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+  });
+}
+
+window.__inkQuickStart = () => showQuickStart();
+function showPrinciples() {
+  openModal({
+    title: "产品原则",
+    wide: true,
+    body: `<div class="principles">
+      <p class="pr-lead">把「不做什么」写在这里，免得功能越加越多、忘了为什么出发。</p>
+      <div class="pr-block"><h4>不做的事</h4><ul>
+        <li><b>不做实时协作与评论</b> —— 先把一个人的书写体验做顺。</li>
+        <li><b>不做官方云存储和账号体系</b> —— 笔记默认只在你自己的设备上；同步由你选自己的云（坚果云 / 腾讯云 COS）或面对面配对。</li>
+        <li><b>不卖会员、不加广告、不分析笔记内容</b> —— 不靠你的数据赚钱。</li>
+        <li><b>不做必须注册才能用的核心功能</b> —— 下载、打开、书写、导出，离线全部可用。</li>
+      </ul></div>
+      <div class="pr-block"><h4>默认值就是态度</h4><ul>
+        <li>默认自由画布，一键切流式视图；新「文字 + 附件」块默认文字在上、附件在下。</li>
+        <li>默认文字 14px、页面宽度固定；不常用的参数收进「更多 / 高级」。</li>
+        <li>导入优先：能拖进来的文件，拖进来就能改。</li>
+      </ul></div>
+    </div>`,
+    foot: `<button class="btn primary" data-k="ok">知道了</button>`,
+    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+  });
+}
+
+window.__inkPrinciples = () => showPrinciples();
 function showShortcuts() {
   openModal({
     title: "快捷键",
@@ -425,7 +549,8 @@ async function showAbout() {
     title: "关于墨云笔记",
     body: `<div style="font-size:13px;line-height:1.9">
       墨云笔记 InkNote v${v}<br>
-      本地优先的自由画布笔记：笔记本 / 分区 / 页面，表格与 Word 预览，腾讯云同步。<br>
+      本地优先的自由画布笔记：笔记本 / 分区 / 页面；Word / Excel / OneNote 导入为可编辑内容，表格、手写与录音纪要。<br>
+      同步可选坚果云 / 腾讯云 COS，默认只存本机。<br>
       <span style="color:var(--muted);font-size:12px">数据目录：${esc(S.ws?.dir || "")}</span>
     </div>`,
     foot: `<button class="btn" data-k="ok">关闭</button>`,
