@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.81",
-  notes: "v1.3.81 更新：\n- 删除「产品原则」弹窗与 README 里的产品原则章节。\n- 界面说明文字改得更直接：首次运行提示、快速上手、云同步弹窗、关于窗口、手机首页和首次运行的欢迎页。",
+  version: "1.3.82",
+  notes: "v1.3.82 更新：\n- 点击右上角版本号可以查看更新内容，按版本列出每个版本改了什么。\n- 菜单、帮助和手机「更多」里也加了「更新内容」入口。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.81/inknote-1.3.81.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.82/inknote-1.3.82.exe",
       size: 17331200,
-      sha256: "edbdb91df3b1ad096392716d724614cd8b27c6b008e86cc1c0e193f0234aec64",
+      sha256: "c5fc9d90ada3ad95b72978eb176f4e70def5c558eb931ff34e377bffe1076f51",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.81/inknote-1.3.81.apk",
-      size: 27576588,
-      sha256: "56db2db86c8f0ec2f6e0e63f7c27f0b6535c96b460f243e0ca6233c4f0428224",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.82/inknote-1.3.82.apk",
+      size: 27576076,
+      sha256: "39d246f90cce02ffe5c64d85239a04dc0a0d932f936895418102e47148aa18b0",
     }
   },
 };
