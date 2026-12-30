@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.83",
-  notes: "v1.3.83\n\n### 新功能\n- 点右上角版本号可查看「更新内容」，按版本列出发布日期与更新条目；菜单、帮助、手机「更多」也有入口。\n- 自动静默下载更新包：后台下载并校验，完成后给提示与安装入口，不弹进度窗；「软件更新设置」里可开关。\n- 在线表格工具条新增「转回预览」，表格内容与嵌套子表文字一起带回只读预览，可再转回在线表格，Ctrl+Z 可撤销。\n\n### 改进\n- 更新说明统一按「新功能 / 改进 / 修复」三个板块组织，更新弹窗与「更新内容」同步分段展示；CHANGELOG 全部版本标题补上发布日期。\n- 首次运行引导条与启动视图在启动屏淡出前就位，手机和电脑首次打开不再闪一下。\n- 恢复「显示/隐藏笔记本」入口；工具栏「更多」只留模板、标签、最近删除、OCR、录音与 AI 识别，不再与左上角「菜单」重复。\n\n### 修复\n- 打开设置等弹窗时自动收起格式浮层、右键菜单与多选对齐工具条，弹窗层级高于浮层，不再被遮挡。",
+  version: "1.3.84",
+  notes: "v1.3.84\n\n### 新功能\n- 手机搜索浮层新增「×」关闭按钮；桌面键盘提示在手机上换成「点 × 或按返回键关闭」。\n\n### 改进\n- 同步拉取改为原地替换并刷新界面，不再整页重载；两台设备待机时不再反复闪启动屏，也不打断正在输入的文字。\n- 设备私有设置（主题、启动页、隐藏笔记本、模板包、AI 与同步凭据等）不再参与上云内容与云端指纹，两台设备设置不同也不会反复互相拉取。\n\n### 修复\n- 手机打开搜索浮层后按系统返回键优先关闭浮层，不再直接退出应用；切换视图或打开弹窗时也会收起搜索浮层。",
   publishedAt: 1797862998485,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.83/inknote-1.3.83.exe",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.84/inknote-1.3.84.exe",
       size: 17331200,
-      sha256: "ec360252a58aee1f393e52cb0e41cc44a143f1e20e2ab3525ee829eb34735efb",
+      sha256: "1f950aa48206a19afa0479e777446d0c2ab22095f1d11a01457bf89284eefd09",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.83/inknote-1.3.83.apk",
-      size: 27578252,
-      sha256: "3d92d18d8843090ee60eda2ba9abf0f412ffc56a3f369b6934625ddc95b6fa9d",
+      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.84/inknote-1.3.84.apk",
+      size: 27579020,
+      sha256: "1287b94b1db8a9478ab5ba93de2bd52256c436ce3102ff5b86fd9cfbe7cb7403",
     }
   },
 };
