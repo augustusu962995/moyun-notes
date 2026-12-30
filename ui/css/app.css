@@ -1121,7 +1121,7 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
 .overlay {
   position: fixed; inset: 0; background: color-mix(in srgb, var(--md-scrim) 32%, transparent);
   display: flex; align-items: flex-start; justify-content: center;
-  z-index: 200; padding-top: 10vh;
+  z-index: 380; padding-top: 10vh;
   animation: fadeIn var(--md-dur-medium) var(--md-ease-standard);
 }
 .overlay[hidden] { display: none; }
@@ -1550,9 +1550,15 @@ input::placeholder, textarea::placeholder { color: var(--md-on-surface-variant);
 }
 .upd-ver-title {
   margin: 0 0 4px; font-size: var(--md-label-l, 12px); font-weight: 700; letter-spacing: .3px;
-  color: var(--md-primary);
+  color: var(--md-primary); display: flex; align-items: baseline; gap: 8px;
 }
+.upd-ver-date { font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--md-on-surface-variant); }
 .upd-ver-body { font-size: var(--md-body-m); line-height: 1.75; }
+/* 新功能 / 改进 / 修复 三段式说明 */
+.upd-sec + .upd-sec { margin-top: 8px; }
+.upd-sec h5 { margin: 0 0 3px; font-size: 12px; font-weight: 700; color: var(--md-primary); }
+.upd-sec ul { margin: 0; padding-left: 18px; }
+.upd-sec li { margin: 2px 0; }
 .upd-span-tip { color: var(--md-primary); }
 .upd-progress { display: flex; flex-direction: column; gap: 6px; }
 .upd-bar {

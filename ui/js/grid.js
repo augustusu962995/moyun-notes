@@ -6,8 +6,9 @@
      rows[r][c] = "文字"                         普通单元格
      rows[r][c] = { text: "文字", table: { … } } 含嵌套表格的单元格（table 结构与根表相同） */
 
-import { S, markDirty, pushUndo, pushUndoGrouped } from "./store.js";
+import { S, currentPage, markDirty, pushUndo, pushUndoGrouped } from "./store.js";
 import { esc, icon, toast, normDateText } from "./util.js";
+import { renderCanvas } from "./blocks.js";
 
 const MAX_ROWS = 300;
 const MAX_COLS = 40;
@@ -17,6 +18,58 @@ export const isSubCell = (v) =>
   !!v && typeof v === "object" && !Array.isArray(v) && !!v.table && typeof v.table === "object";
 
 const normText = (v) => (v == null ? "" : typeof v === "string" ? v : String(v));
+
+/** 把含嵌套子表的单元格摊平成文本（预览表格不支持嵌套，保留子表文字不丢内容） */
+function flatCellText(v, depth = 0) {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v !== "object" || depth > 3) return String(v);
+  const base = normText(v.text);
+  if (!v.table || !Array.isArray(v.table.rows)) return base;
+  const sub = v.table.rows.slice(0, 12).map((row) =>
+    (Array.isArray(row) ? row : []).slice(0, 40).map((c) => flatCellText(c, depth + 1)).join("\t")
+  ).filter((line) => line.trim()).join("\n");
+  return sub ? (base ? base + "\n" : "") + sub : base;
+}
+
+/** 在线表格 → 只读预览表格（可再转回在线表格；Ctrl+Z 撤销） */
+export function convertGridToPreview(b) {
+  const page = currentPage();
+  if (!page || !b || b.type !== "grid") return null;
+  const rows = (Array.isArray(b.rows) ? b.rows : []).map((row) =>
+    (Array.isArray(row) ? row : []).map((cell) => flatCellText(cell))
+  );
+  const cols = Math.max(Number(b.cols) || 0, ...rows.map((r) => r.length), 0);
+  const padded = rows.map((r) => {
+    const arr = r.slice(0, cols);
+    while (arr.length < cols) arr.push("");
+    return arr;
+  });
+  if (!padded.length || cols < 1) { toast("表格是空的，无需转换", "err"); return null; }
+  const next = {
+    id: b.id,
+    type: "table",
+    name: "在线表格预览.xlsx",
+    mode: "embed",
+    source: { path: "", ext: "" },
+    x: Number(b.x) || 0, y: Number(b.y) || 0,
+    w: Math.max(420, Math.min(980, Number(b.w) || 720)),
+    h: Math.min(560, Math.max(160, padded.length * 30 + 90)),
+    sheets: [{ name: "Sheet1", rows: padded, cols }],
+    active: 0, density: "comfortable",
+    headerRow: b.headerRow !== false,
+    showRowNo: false, formulas: {}, truncated: false,
+  };
+  const i = page.blocks.findIndex((x) => x.id === b.id);
+  if (i < 0) return null;
+  pushUndo();
+  page.blocks.splice(i, 1, next);
+  S.selBlock = next.id;
+  markDirty();
+  renderCanvas();
+  toast("已转回预览表格（可再点「转为在线表格」编辑；Ctrl+Z 可撤销）", "ok");
+  return next;
+}
 
 export function makeGrid(rows = 3, cols = 3) {
   return {
@@ -239,6 +292,7 @@ export function renderGridBlock(b, host) {
       <button class="grid-btn" data-g="unnest" title="移除选中单元格里的嵌套表格（保留外层文字）">移除嵌套</button>
       <span class="grow"></span>
       <span class="grid-tip">拖单元格边框调列宽 / 行高，双击边框恢复；选中单元格可插嵌套表格</span>
+      <button class="grid-btn" data-g="to-preview" title="把在线表格转回只读预览表格（Ctrl+Z 可撤销）">转回预览</button>
       <button class="grid-btn" data-g="reset-size" title="清除当前层自定义列宽与行高，恢复自动等分">重置尺寸</button>
       <button class="grid-btn ${b.headerRow ? "is-on" : ""}" data-g="header" title="当前层首行加粗并加底色">首行标题</button>
       <button class="grid-btn ${b.pad === "s" ? "is-on" : ""}" data-g="pad" title="切换紧凑 / 宽松行距">紧凑</button>
@@ -601,6 +655,7 @@ export function renderGridBlock(b, host) {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const act = btn.dataset.g;
+      if (act === "to-preview") { convertGridToPreview(b); return; }
       const cur = lastCtx();
 
       if (act === "nest" || act === "unnest") {

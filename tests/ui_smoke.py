@@ -304,18 +304,19 @@ def main():
           const es = Object.entries(out);
           for (let i=0;i<es.length;i++) for (let j=i+1;j<es.length;j++)
             for (const a of es[i][1]) for (const b of es[j][1]) if (a===b) dups.push(es[i][0]+' ∩ '+es[j][0]+': '+a);
-          // 关键动作唯一的归属
+          // 关键动作唯一的归属（检查更新放在左上角「菜单」，不进工具栏「更多」）
+          const allItems = await open(()=>document.querySelector('[data-menu="all"]').click());
           const inFile = (x)=>out.file.includes(x);
           const inMore = (x)=>out.more.includes(x);
           return JSON.stringify({dups, file: out.file, more: out.more, view: out.view, help: out.help,
             ownership: { printInFile: inFile('打印…'), printInMore: inMore('打印…'), syncInFile: inFile('云同步设置'), syncInMore: inMore('云同步设置'),
                          importInFile: inFile('导入…'), importInMore: inMore('导入…'), exportInFile: inFile('导出…'), exportInMore: inMore('导出…'),
-                         updateInMore: inMore('检查更新') }});
+                         updateInAll: allItems.includes('检查更新'), updateInMore: inMore('检查更新') }});
         })()""", True))
         o = menus["ownership"]
         checks.append(("menus: no duplicated items (file vs ⋯ vs others) + single owner for key actions",
             len(menus["dups"]) == 0 and o["printInFile"] and not o["printInMore"] and o["syncInFile"] and not o["syncInMore"]
-            and o["importInFile"] and not o["importInMore"] and o["exportInFile"] and not o["exportInMore"] and o["updateInMore"],
+            and o["importInFile"] and not o["importInMore"] and o["exportInFile"] and not o["exportInMore"] and o["updateInAll"] and not o["updateInMore"],
             {"dups": menus["dups"], "file": len(menus["file"]), "more": menus["more"], "ownership": o}))
 
         # 11. web clip: article extraction drops nav/script/ads, keeps text/list/table/code/images, blocks conversion works
@@ -2574,6 +2575,7 @@ window.__inkFrames = [];
           const html = up.updateNotesHtml(pack.versions);
           o.sections = (html.match(/class="upd-ver"/g) || []).length;
           o.has78 = html.includes('v1.3.78') && html.includes('v1.3.71') && html.includes('v1.3.73');
+          o.hasDates = html.includes('upd-ver-date') && /2026-12-\d{2}/.test(html);
           o.allNotes = pack.versions.every(v => (v.notes || '').length > 10);
           const one = up.collectUpdateNotes('1.3.77', '1.3.78');
           o.oneSpan = one.span;
@@ -2587,7 +2589,7 @@ window.__inkFrames = [];
         })()""", True))
         checks.append(("v1.3.79 update notes span versions: from 1.3.70 to 1.3.78 lists all 8 intermediate versions with notes, single-step stays one block, missing/fallback handled",
             v79c.get("span") == 8 and v79c.get("versions") == "1.3.78,1.3.77,1.3.76,1.3.75,1.3.74,1.3.73,1.3.72,1.3.71"
-            and v79c.get("sections") == 8 and v79c.get("has78") is True and v79c.get("allNotes") is True
+            and v79c.get("sections") == 8 and v79c.get("has78") is True and v79c.get("hasDates") is True and v79c.get("allNotes") is True
             and v79c.get("oneSpan") == 1 and v79c.get("oneHtmlHasSection") is False
             and v79c.get("unknownSpan") == 1
             and v79c.get("fbSpan", 0) >= 2 and v79c.get("fbFirst") == "1.3.99" and v79c.get("fbNotes") == "仅最新一版的说明" and v79c.get("fbHtml") is True, v79c))
@@ -2662,8 +2664,10 @@ window.__inkFrames = [];
             v80.get("mbarVisible") == "all" and v80.get("legacyMenus") is True
             and v80.get("tbVisCount", 99) <= 10 and "insert-menu" in (v80.get("tbVisKeys") or "") and v80.get("tbNoOld") is True and v80.get("hiddenAnchors") is True
             and "新建页面" in (v80.get("allMenu") or "") and "导入…" in (v80.get("allMenu") or "") and "云同步与配对…" in (v80.get("allMenu") or "") and "产品原则" not in (v80.get("allMenu") or "")
+            and "显示/隐藏笔记本" in (v80.get("allMenu") or "") and "流式视图（线性整理）" in (v80.get("allMenu") or "") and "模板库" not in (v80.get("allMenu") or "")
             and "图片" in (v80.get("insertMenu") or "") and "附件" in (v80.get("insertMenu") or "") and "录音" in (v80.get("insertMenu") or "") and "代码块" in (v80.get("insertMenu") or "")
-            and "流式视图（线性整理）" in (v80.get("moreMenu") or "") and "切换主题" in (v80.get("moreMenu") or "") and "打开工作区目录" in (v80.get("moreMenu") or "")
+            and "模板库" in (v80.get("moreMenu") or "") and "系统 OCR（图片转文字）" in (v80.get("moreMenu") or "")
+            and "流式视图（线性整理）" not in (v80.get("moreMenu") or "") and "切换主题" not in (v80.get("moreMenu") or "") and "检查更新" not in (v80.get("moreMenu") or "")
             and v80.get("frExists") is True and v80.get("frVisible") is True
             and "Word、Excel、OneNote" in (v80.get("frText") or "") and "导入文件" in (v80.get("frText") or "") and "新建页面" in (v80.get("frText") or "") and "查看示例" in (v80.get("frText") or "")
             and v80.get("importModalTitle") == "导入" and "OneNote" in (v80.get("importModalText") or "")
@@ -2765,9 +2769,13 @@ window.__inkFrames = [];
           o.modalTitle = document.querySelector('#modal-title')?.textContent || '';
           const list = Array.from(document.querySelectorAll('#modal-overlay .changelog-list .upd-ver'));
           o.count = list.length;
-          o.first = list[0]?.querySelector('.upd-ver-title')?.textContent || '';
+          o.first = (list[0]?.querySelector('.upd-ver-title')?.firstChild?.textContent || '').trim();
           o.hasRecent = list.some(x => x.textContent.includes('v1.3.81')) && list.some(x => x.textContent.includes('v1.3.80'));
-          o.hasTitles = list.length > 0 && list.every(x => /^v\d+\.\d+\.\d+$/.test(x.querySelector('.upd-ver-title')?.textContent || ''));
+          o.hasTitles = list.length > 0 && list.every(x => /^v\d+\.\d+\.\d+$/.test((x.querySelector('.upd-ver-title')?.firstChild?.textContent || '').trim()));
+          o.dates = list.map(x => x.querySelector('.upd-ver-date')?.textContent || '');
+          o.allDated = o.dates.length > 0 && o.dates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+          o.firstDate = o.dates[0] || '';
+          o.v83Sections = Array.from(list[0]?.querySelectorAll('.upd-sec h5') || []).map(x => x.textContent.trim()).join('|');
           o.scrollable = (document.querySelector('#modal-overlay .changelog-list')?.scrollHeight || 0) > 300;
           o.hasNotes = list.every(x => (x.querySelector('.upd-ver-body')?.textContent || '').length > 10);
           document.querySelector('#modal-foot [data-k="ok"]')?.click();
@@ -2785,9 +2793,141 @@ window.__inkFrames = [];
         })()""", True))
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容" and v82.get("clickable") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.82"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.83"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
+            and v82.get("allDated") is True and v82.get("firstDate") == "2026-12-30"
+            and v82.get("v83Sections") == "新功能|改进|修复"
             and v82.get("closed") is True and v82.get("allHas") is True and v82.get("helpHas") is True, v82))
+
+        # 54. v1.3.83 cold start: first-run strip in place before boot splash fades (no layout jump)
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        c.ev("""(async function(){
+          const st = await import('./js/store.js');
+          st.S.db.prefs.onboarded = false;
+          await st.saveNow();
+          return 1;
+        })()""", True)
+        c.call("Page.enable")
+        c.call("Page.addScriptToEvaluateOnNewDocument", {"source": r"""
+window.__inkFrames54 = [];
+(function(){
+  var rec = function(){
+    var b = document.body;
+    if (!b) { requestAnimationFrame(rec); return; }
+    var sp = document.getElementById('boot-splash');
+    var op = sp ? parseFloat(getComputedStyle(sp).opacity) || 0 : 0;
+    var fr = document.getElementById('first-run');
+    var ed = document.getElementById('editor');
+    window.__inkFrames54.push({ sp: !!sp, op: op, frHidden: fr ? fr.hidden === true : null,
+      edH: ed ? Math.round(ed.getBoundingClientRect().height) : 0 });
+    if (window.__inkFrames54.length < 500) requestAnimationFrame(rec);
+  };
+  requestAnimationFrame(rec);
+})();
+"""})
+        c.call("Page.reload", {"ignoreCache": True})
+        v83boot = None
+        for _ in range(80):
+            time.sleep(0.25)
+            try:
+                v83boot = json.loads(c.ev("""JSON.stringify((function(){
+                  var fr = window.__inkFrames54 || [];
+                  if (!fr.length || document.readyState !== 'complete') return null;
+                  if (document.getElementById('boot-splash')) return null;
+                  var revealed = fr.filter(function(f){ return !f.sp || f.op < 0.95; });
+                  var frBad = revealed.filter(function(f){ return f.frHidden !== false; });
+                  var hs = revealed.map(function(f){ return f.edH; }).filter(function(x){ return x > 0; });
+                  var jump = hs.length > 1 ? Math.max.apply(null, hs) - Math.min.apply(null, hs) : 0;
+                  var el = document.getElementById('first-run');
+                  return { frames: fr.length, revealed: revealed.length, frBad: frBad.length, jump: jump,
+                           lastFrHidden: el ? el.hidden === true : null };
+                })())""", True))
+                if v83boot: break
+            except Exception:
+                pass
+        checks.append(("v1.3.83 first-open no flash: first-run strip visible from the first frame after splash fade, no editor height jump",
+            v83boot is not None and v83boot.get("frames", 0) >= 3 and v83boot.get("revealed", 0) >= 1
+            and v83boot.get("frBad") == 0 and v83boot.get("jump", 999) <= 8 and v83boot.get("lastFrHidden") is False, v83boot))
+
+        # 55. v1.3.83 silent update download switch + three-section notes renderer
+        v83u = json.loads(c.ev(r"""(async function(){
+          const U = await import('./js/update.js');
+          const o = {};
+          o.defOn = U.autoDownloadEnabled() === true;
+          U.setAutoDownload(false); o.offOk = U.autoDownloadEnabled() === false;
+          U.setAutoDownload(true); o.onOk = U.autoDownloadEnabled() === true;
+          o.hasSilent = typeof U.silentDownload === 'function';
+          const h = U.renderNotesHtml({ sections: { '新功能':['甲'], '改进':['乙'], '修复':['丙'] } });
+          o.secs = ['新功能','改进','修复'].every(k => h.includes('<h5>' + k + '</h5>') && h.includes('<li>'));
+          const leg = U.renderNotesHtml({ notes:'- 旧条目\n- 第二条' });
+          o.legacy = leg.includes('旧条目') && !leg.includes('upd-sec');
+          U.openUpdateSourceModal();
+          await new Promise(r => setTimeout(r, 140));
+          const sw = document.querySelector('#modal-overlay #upd-auto-dl');
+          o.hasSwitch = !!sw; o.switchChecked = !!sw && sw.checked === true;
+          document.querySelector('#modal-overlay [data-k="cancel"]')?.click();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.83 silent download: default on, toggle persisted, update settings switch, three-section notes renderer with legacy fallback",
+            v83u.get("defOn") is True and v83u.get("offOk") is True and v83u.get("onOk") is True and v83u.get("hasSilent") is True
+            and v83u.get("secs") is True and v83u.get("legacy") is True and v83u.get("hasSwitch") is True and v83u.get("switchChecked") is True, v83u))
+
+        # 56. v1.3.83 modal closes floating toolbars and stacks above them
+        v83z = json.loads(c.ev(r"""(async function(){
+          const u = await import('./js/util.js'); u.closeModal();
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const bar = document.getElementById('sel-bar');
+          const menu = document.getElementById('menu');
+          const mf = document.getElementById('m-fmt');
+          if (bar) bar.hidden = false;
+          if (menu) menu.hidden = false;
+          if (mf) mf.hidden = false;
+          u.openModal({ title:'浮层检查', body:'<div>ok</div>', foot:'' });
+          await wait(140);
+          o.selBarHidden = bar ? bar.hidden === true : true;
+          o.menuHidden = menu ? menu.hidden === true : true;
+          o.modalZ = Number(getComputedStyle(document.getElementById('modal-overlay')).zIndex) || 0;
+          o.selZ = bar ? (Number(getComputedStyle(bar).zIndex) || 0) : 0;
+          o.above = o.modalZ > o.selZ;
+          u.closeModal();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.83 modal layering: opening a modal hides selection bar / context menu / mobile format bar and stacks above floating toolbars",
+            v83z.get("selBarHidden") is True and v83z.get("menuHidden") is True and v83z.get("above") is True, v83z))
+
+        # 57. v1.3.83 online grid -> preview table (flat nested text) -> back to online, with undo
+        v83g = json.loads(c.ev(r"""(async function(){
+          const st = await import('./js/store.js');
+          const B = await import('./js/blocks.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          const p = st.currentPage();
+          const saved = JSON.stringify(p.blocks || []);
+          p.blocks = [{ id:'b_g83', type:'grid', x:20, y:20, w:620, headerRow:true, cols:2,
+            rows:[['A','B'],[{ text:'说明', table:{ rows:[['子1','子2']], cols:2 } },'']] }];
+          B.renderCanvas();
+          await wait(220);
+          const cur = () => p.blocks[0]; // 预览转在线会生成新块 id，按位置取当前块
+          o.btn = !!document.querySelector('.block[data-id="b_g83"] [data-g="to-preview"]');
+          document.querySelector('.block[data-id="b_g83"] [data-g="to-preview"]')?.click();
+          await wait(240);
+          o.afterType = cur()?.type;
+          o.row1 = cur()?.sheets?.[0]?.rows?.[1]?.[0] || '';
+          o.hasToGrid = !!document.querySelector('.block[data-id="b_g83"] [data-t="to-grid"]');
+          document.querySelector('.block[data-id="b_g83"] [data-t="to-grid"]')?.click();
+          await wait(240);
+          o.backType = cur()?.type;
+          st.undo();
+          await wait(240);
+          o.undoType = cur()?.type;
+          p.blocks = JSON.parse(saved || '[]');
+          B.renderCanvas();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.83 grid -> preview table: toolbar button converts to table (nested subtable text flattened), can convert back, undo restores",
+            v83g.get("btn") is True and v83g.get("afterType") == "table" and "子1\t子2" in (v83g.get("row1") or "")
+            and v83g.get("hasToGrid") is True and v83g.get("backType") == "grid" and v83g.get("undoType") == "table", v83g))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

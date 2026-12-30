@@ -32,7 +32,7 @@ export function hideNotebook(nbId) {
   s.add(nbId);
   setHiddenSet(s);
   renderAll();
-  toast("已隐藏该笔记本（视图 → 显示的笔记本 里可恢复）", "ok");
+  toast("已隐藏该笔记本（菜单 → 显示/隐藏笔记本 里可恢复）", "ok");
 }
 
 export function showNotebook(nbId) {

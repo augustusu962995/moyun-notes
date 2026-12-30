@@ -74,6 +74,36 @@ function saveFail(v) {
   try { v ? localStorage.setItem(FAIL_KEY, v) : localStorage.removeItem(FAIL_KEY); } catch {}
 }
 
+const AUTO_DL_KEY = "inknote.autoDownloadUpdate";
+let silentDownloading = "";
+
+/** 自动静默下载更新包开关（本机私有，默认开启） */
+export function autoDownloadEnabled() {
+  try { return localStorage.getItem(AUTO_DL_KEY) !== "0"; } catch { return true; }
+}
+export function setAutoDownload(on) {
+  try { localStorage.setItem(AUTO_DL_KEY, on ? "1" : "0"); } catch {}
+}
+
+/** 后台静默下载并校验：不弹进度窗，完成后给红点与轻提示，用户自行决定何时安装 */
+export async function silentDownload(info) {
+  if (!info?.file?.url || silentDownloading === info.version) return false;
+  silentDownloading = info.version;
+  try {
+    const path = await api.downloadUpdate(info.file.url, info.file.size, info.file.sha256);
+    pendingInstall = path;
+    saveReady({ version: info.version, path });
+    const btn = document.querySelector("#update-btn");
+    if (btn) btn.classList.add("has-update");
+    toast(`新版本 v${info.version} 已下载，可在「菜单 → 检查更新」里安装`, "ok");
+    return true;
+  } catch {
+    return false; // 静默下载失败不打扰，手动检查仍可重试
+  } finally {
+    silentDownloading = "";
+  }
+}
+
 let progUnlisten = null;
 let pendingInstall = null; // 已下载待安装的更新文件路径
 let autoRunning = false;
@@ -106,8 +136,8 @@ export async function updateButtonClick() {
   checkForUpdate(true);
 }
 
-/** 启动时/定时的自动更新：检查 → 及时弹窗推送 → 用户点下载（带进度条）→ 安装。
- *  用户点「以后再说」会记住该版本，之后不再重复弹窗打扰。 */
+/** 启动时/定时的自动更新：检查 → 开启静默下载时后台下载校验（不弹窗），完成后提示安装；
+ *  关闭静默下载时沿用弹窗推送。用户点「以后再说」或安装失败过会记住该版本，不再打扰。 */
 export async function autoUpdate() {
   if (autoRunning) return;
   autoRunning = true;
@@ -117,9 +147,12 @@ export async function autoUpdate() {
     if (ready?.path && ready.version) {
       const cur = await currentVersion();
       if (versionNewer(ready.version, cur)) {
+        // 已有下载好的包：只给红点与一次轻提示，不弹窗打断
+        const btn = document.querySelector("#update-btn");
+        if (btn) btn.classList.add("has-update");
         if (!readyShown) {
           readyShown = true;
-          showReadyModal(ready);
+          toast(`新版本 v${ready.version} 已下载，可在「菜单 → 检查更新」里安装`, "ok");
         }
         return;
       }
@@ -131,10 +164,13 @@ export async function autoUpdate() {
     try { skipped = localStorage.getItem("inknote.updateSkipped") || ""; } catch {}
     if (skipped === info.version) return; // 用户已选择暂不更新该版本
     if (loadFail() === info.version) return; // 安装失败过，不再自动打扰（手动检查仍可重试）
-    // 及时推送：发现新版本第一时间弹窗（含更新说明 + 下载按钮 + 进度条）
-    showUpdateModal(info);
     const btn = document.querySelector("#update-btn");
     if (btn) btn.classList.add("has-update");
+    if (autoDownloadEnabled()) {
+      await silentDownload(info);
+    } else {
+      showUpdateModal(info);
+    }
   } catch (e) {
     // 自动更新失败不打扰用户，手动点 ⟳ 时会给明确提示
   } finally {
@@ -183,14 +219,25 @@ export function collectUpdateNotes(current, latest, fallbackNotes = "") {
   return { versions: list, span: list.length };
 }
 
-/** 更新说明 HTML：单个版本直接一段；跨多个版本时逐版本分段并标出版本号。 */
+/** 单版本说明 HTML：v1.3.83 起按「新功能 / 改进 / 修复」三段展示；旧版本按纯文本显示。 */
+export function renderNotesHtml(entry) {
+  const secs = entry?.sections;
+  if (secs && ["新功能", "改进", "修复"].some((k) => Array.isArray(secs[k]) && secs[k].length)) {
+    return ["新功能", "改进", "修复"].filter((k) => (secs[k] || []).length).map((k) =>
+      `<div class="upd-sec"><h5>${k}</h5><ul>${secs[k].map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`
+    ).join("");
+  }
+  return esc(entry?.notes || "常规更新与问题修复").replace(/\n/g, "<br>");
+}
+
+/** 更新说明 HTML：单个版本直接一段；跨多个版本时逐版本分段并标出版本号与日期。 */
 export function updateNotesHtml(versions) {
   const list = Array.isArray(versions) ? versions : [];
   if (list.length <= 1) {
-    return `<div class="upd-notes">${esc(list[0]?.notes || "常规更新与问题修复").replace(/\n/g, "<br>")}</div>`;
+    return `<div class="upd-notes">${renderNotesHtml(list[0])}</div>`;
   }
   const secs = list.map((e) =>
-    `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}</h4><div class="upd-ver-body">${esc(e.notes).replace(/\n/g, "<br>")}</div></section>`
+    `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}${e.date ? `<span class="upd-ver-date">${esc(e.date)}</span>` : ""}</h4><div class="upd-ver-body">${renderNotesHtml(e)}</div></section>`
   ).join("");
   return `<div class="upd-notes upd-notes-multi">${secs}</div>`;
 }
@@ -233,10 +280,18 @@ export function getLastUpdateError() { return lastUpdateError; }
 export async function checkForUpdate(manual = false) {
   try {
     const info = await checkUpdateAny();
+    const ready = loadReady();
+    const cur = await currentVersion();
+    if (ready?.path && versionNewer(ready.version, cur) && (!info || !versionNewer(info.version, ready.version))) {
+      showReadyModal(ready); // 已有下载好的包：直接给安装入口，不重复下载
+      return;
+    }
     if (info) {
-      showUpdateModal(info);
+      if (manual) showUpdateModal(info);
+      else if (autoDownloadEnabled()) silentDownload(info);
+      else showUpdateModal(info);
     } else if (manual) {
-      toast(`已是最新版本 v${await currentVersion()}`, "ok");
+      toast(`已是最新版本 v${cur}`, "ok");
     }
   } catch (e) {
     if (manual) toast(`检查更新失败：${e}`, "err");
@@ -361,7 +416,8 @@ export function openUpdateSourceModal() {
     wide: true,
     body: `
       <div class="sync-form">
-        <p class="sync-tip">软件已内置官方更新源（one1eno/inknote），每次启动自动检查、发现新版本立即弹窗推送、下载带进度条，完成后一键安装。一般无需填写。若你有自建更新源，可填 raw / contents 地址；填错的地址（如带 access_token）会自动忽略并回退内置源。</p>
+        <p class="sync-tip">软件已内置官方更新源（one1eno/inknote），每次启动自动检查。一般无需填写。若你有自建更新源，可填 raw / contents 地址；填错的地址（如带 access_token）会自动忽略并回退内置源。</p>
+        <label class="sync-enable"><input type="checkbox" id="upd-auto-dl" ${autoDownloadEnabled() ? "checked" : ""}> 自动静默下载更新包（后台下载并校验，不弹窗打断；完成后在「菜单 → 检查更新」里安装）</label>
         <label>自定义更新清单地址（可选，latest.json 链接）
           <input id="upd-url" value="${esc(localStorage.getItem(URL_KEY) || "")}" placeholder="${esc(DEFAULT_UPDATE_URL)}" />
           <div class="sync-meta" style="margin-top:4px">留空 = 使用内置官方源（推荐）。内置多个源互为备份，某个被限流会自动换下一个。</div>
@@ -377,8 +433,9 @@ export function openUpdateSourceModal() {
       body.querySelector('[data-k="save"]').onclick = () => {
         const u = body.querySelector("#upd-url").value.trim();
         setUpdateUrl(u);
+        setAutoDownload(body.querySelector("#upd-auto-dl").checked);
         closeModal();
-        checkForUpdate(true);   // 留空即用内置默认地址
+        autoUpdate();           // 按当前开关执行静默下载或弹窗检查
       };
     },
   });

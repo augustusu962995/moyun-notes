@@ -146,6 +146,13 @@ export function showMenu(x, y, items) {
 
 let modalResolver = null;
 export function openModal({ title, body, foot = "", wide = false, onMount }) {
+  // 弹窗打开前收起所有浮层（格式弹层、右键菜单、多选对齐工具条），
+  // 避免它们浮在设置/云同步等弹窗上方
+  try { window.__inknoteCloseFmtUI?.(); } catch {}
+  const menuEl = $("#menu");
+  if (menuEl) menuEl.hidden = true;
+  const selBar = document.getElementById("sel-bar");
+  if (selBar) selBar.hidden = true;
   const ov = $("#modal-overlay");
   const box = $("#modal");
   $("#modal-title").textContent = title;

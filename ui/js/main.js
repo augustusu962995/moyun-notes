@@ -17,7 +17,7 @@ import { initFormatBar } from "./format.js";
 import { initMirror } from "./mirror.js";
 import * as Ink from "./ink.js";
 import { initSync, openSyncModal, pushNow } from "./sync.js";
-import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick } from "./update.js";
+import { initUpdater, checkForUpdate, currentVersion, openUpdateSourceModal, updateButtonClick, renderNotesHtml } from "./update.js";
 import { CHANGELOG } from "./changelog.js";
 import { openSettings } from "./settings.js";
 import { openAiMedia, openSystemOcr } from "./ai-media.js";
@@ -47,6 +47,8 @@ import {
   // 否则启动屏淡出的瞬间会露出编辑器里的空白块 / 上一页内容
   applyInitialView();
   if (S.db.prefs?.layout === "flow") document.body.dataset.layout = "flow";
+  // 首次运行引导条在启动屏淡出之前就位，避免首屏出来后再跳一下
+  initFirstRun();
   initLang();
   applyLangToDom();
   ui.bindSidebar();
@@ -132,7 +134,6 @@ import {
   initSync();
   initUpdater();
   initShell();
-  initFirstRun();
   window.addEventListener("resize", () => {
     B.growSheet();
     B.applyZoom(S.zoom);
@@ -360,26 +361,16 @@ function bindToolbar() {
       // 这些低频全局功能收进来，点一下即弹菜单，功能不消失。
       more: (btn) => {
         const r = btn.getBoundingClientRect();
-        const hasUpdate = !!document.querySelector("#update-btn.has-update");
         // 这里只放「高频快捷入口」；导入/导出/打印/云同步设置统一收在顶部「文件」菜单，避免两处重复
-        showMenu(r.right - 232, r.bottom + 6, [
+        // 与左上角「菜单」分工：这里只放内容/编辑类低频功能，文件/视图/设置/更新都在「菜单」
+        showMenu(r.right - 210, r.bottom + 6, [
           { label: "模板库", icon: "template", run: openTemplates },
           { label: "标签汇总", icon: "tag", run: () => openTagSummary() },
           { label: "最近删除", icon: "trash", run: openTrash },
           "-",
-          { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
-          { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
-          { label: "放大", icon: "zoom", run: () => B.applyZoom(S.zoom * 1.12) },
-          { label: "缩小", icon: "zoom", run: () => B.applyZoom(S.zoom / 1.12) },
-          { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
-          { label: "切换主题", icon: S.db.prefs.theme === "dark" ? "sun" : "moon", run: toggleTheme },
-          { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
-          { label: "打开工作区目录", icon: "folder", run: () => $("#btn-ws")?.click() },
-          "-",
           { label: "系统 OCR（图片转文字）", icon: "image", run: openSystemOcr },
           { label: "录音 · AI 纪要（记录面聊）", icon: "mic", run: openRecordModal },
           { label: "AI 识别（语音 / 截图）", icon: "sticky", run: () => openAiMedia("vision") },
-          { label: "检查更新", icon: "refresh", dot: hasUpdate, run: () => checkForUpdate(true) },
         ]);
       },
       layout: toggleLayout,
@@ -407,7 +398,6 @@ function bindMenuBar() {
         { label: "新建页面", icon: "plus", run: () => { ui.createPageFlow?.(); } },
         { label: "新建笔记本", icon: "notebook", run: () => ui.addNotebookFlow?.() },
         { label: "新建分区", icon: "sticky", run: () => ui.addSectionFlow?.(S.notebookId) },
-        { label: "模板库", icon: "template", run: openTemplates },
         "-",
         { label: "导入…", icon: "import", run: importMenu },
         { label: "导出…", icon: "export", run: exportMenu },
@@ -427,6 +417,7 @@ function bindMenuBar() {
         { label: "切换主题", icon: "moon", run: toggleTheme },
         { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
         { label: "打开工作区目录", icon: "folder", run: () => $("#btn-ws")?.click() },
+        { label: "显示/隐藏笔记本", icon: "eyeoff", run: () => ui.openNotebookVisibility() },
         "-",
         { label: "快速上手", icon: "star", run: showQuickStart },
         { label: "快捷键", icon: "text", run: showShortcuts },
@@ -476,8 +467,15 @@ function bindMenuBar() {
         { label: "最近删除（页面/笔记本）", icon: "trash", run: openTrash },
         { label: "页面历史版本", icon: "history", run: () => ui.togglePanel() },
       ],
-      // 视图类操作统一收进工具栏「更多」，这里留空避免同一功能两处重复
-      view: [],
+      view: [
+        { label: "流式视图（线性整理）", icon: "text", run: () => { B.setLayout("flow"); syncLayoutBtn(); } },
+        { label: "画布视图（自由白板）", icon: "grid", run: () => { B.setLayout("canvas"); syncLayoutBtn(); } },
+        "-",
+        { label: "切换主题", icon: "moon", run: toggleTheme },
+        { label: "右侧面板", icon: "history", run: () => ui.togglePanel() },
+        "-",
+        { label: "适应窗口", icon: "zoom", run: () => { B.applyZoom(1); fitWidth(); } },
+      ],
       help: [
         { label: "快速上手", icon: "star", run: showQuickStart },
         { label: "快捷键", icon: "text", run: showShortcuts },
@@ -494,7 +492,7 @@ function showChangelog() {
   const list = (Array.isArray(CHANGELOG) ? CHANGELOG : []).filter((e) => e && e.version && e.notes);
   const body = list.length
     ? `<div class="changelog-list">${list.map((e) =>
-        `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}</h4><div class="upd-ver-body">${esc(e.notes).replace(/\n/g, "<br>")}</div></section>`
+        `<section class="upd-ver"><h4 class="upd-ver-title">v${esc(e.version)}${e.date ? `<span class="upd-ver-date">${esc(e.date)}</span>` : ""}</h4><div class="upd-ver-body">${renderNotesHtml(e)}</div></section>`
       ).join("")}</div>`
     : `<div class="doc-empty">暂无更新记录</div>`;
   openModal({

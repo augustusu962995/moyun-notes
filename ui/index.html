@@ -211,7 +211,7 @@
     <nav id="mbar" class="mbar">
       <!-- 顶部只留一个「菜单」：原来 7 个文字菜单收进同一个综合菜单；
            原始 data-menu 按钮保留为隐藏锚点，快捷键 / 测试 / 旧入口仍可触发。 -->
-      <button class="mbar-item mbar-all" data-menu="all" title="菜单：新建、导入导出、同步、设置"><svg><use href="#i-grid"/></svg><span>菜单</span></button>
+      <button class="mbar-item mbar-all" data-menu="all" title="菜单（文件 / 视图 / 设置 / 更新）"><svg><use href="#i-grid"/></svg><span>菜单</span></button>
       <span class="mbar-legacy" hidden>
         <button class="mbar-item" data-menu="file" data-i18n="文件">文件</button>
         <button class="mbar-item" data-menu="home" data-i18n="开始">开始</button>
@@ -249,7 +249,7 @@
           <button class="tb-btn icon-only" data-rail="search" title="全局搜索 (Ctrl+F)"><svg><use href="#i-search"/></svg></button>
           <!-- 文件/应用级操作收进「更多」溢出菜单：工具栏只保留编辑上下文操作。
                保留 id=update-btn 作为新版本红点锚点（update.js 依赖它）。 -->
-          <button class="tb-btn icon-only" data-act="more" id="update-btn" title="更多（文件 / 同步 / 更新）"><svg><use href="#i-more"/></svg></button>
+          <button class="tb-btn icon-only" data-act="more" id="update-btn" title="更多（模板 / 标签 / OCR / 录音）"><svg><use href="#i-more"/></svg></button>
           <!-- 隐藏锚点：移动端 shell.js 仍通过 .click() 触发模板/最近删除/导出。
                按钮收进「更多」菜单后视觉上移除，但保留 DOM 锚点保证移动端入口不失效。 -->
           <button data-rail="templates" hidden aria-hidden="true" tabindex="-1"></button>
