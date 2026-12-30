@@ -49,11 +49,12 @@ pub fn sanitize_for_sync(db_bytes: &[u8]) -> Vec<u8> {
         Ok(v) => v,
         Err(_) => return db_bytes.to_vec(),
     };
-    if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-        // 整机/设备私有：AI 接口配置（含 API Key）与同步凭据（含 SecretKey/应用密码）一律不上云；
-        // 主题、语言、默认位置等显示偏好仍照常随数据同步。
-        prefs.remove("ai");
-        prefs.remove("sync");
+    // prefs 全部是设备私有设置（主题、语言、启动页、隐藏笔记本、主题/模板包、
+    // AI 接口与 API Key、同步凭据等）：merge_on_pull 本来就一律以本地 prefs 为准，
+    // 云端 prefs 不会被采用。若把它们算进上云内容与内容指纹，两台设备 prefs 不同
+    // 就会导致哈希永不收敛，互相拉取→重载→再推，表现为待机时屏幕时不时闪一下。
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("prefs");
     }
     serde_json::to_vec(&v).unwrap_or_else(|_| db_bytes.to_vec())
 }
@@ -659,7 +660,7 @@ mod sync_tests {
     }
 
     #[test]
-    fn sanitize_strips_ai_and_sync_secrets_only() {
+    fn sanitize_strips_device_private_prefs() {
         let db = json!({
             "prefs": {
                 "theme": "dark",
@@ -670,13 +671,20 @@ mod sync_tests {
             "pages": { "p1": { "id": "p1", "title": "t", "blocks": [] } }
         });
         let out = from_bytes(&sanitize_for_sync(&to_bytes(db)));
-        assert!(out["prefs"].get("ai").is_none(), "AI 配置及 API Key 不能上云");
-        assert!(out["prefs"].get("sync").is_none(), "同步凭据不能上云");
-        assert_eq!(out["prefs"]["theme"], "dark");
-        assert_eq!(out["prefs"]["lang"], "en");
+        assert!(out.get("prefs").is_none(), "设备私有 prefs 不上云、不参与内容指纹");
         assert_eq!(out["pages"]["p1"]["title"], "t");
         let text = String::from_utf8(sanitize_for_sync(&to_bytes(out.clone()))).unwrap();
         assert!(!text.contains("COS_SECRET") && !text.contains("sk-secret") && !text.contains("dav-secret"));
+
+        // 两台设备笔记相同、本机设置不同：上云内容与指纹必须完全一致，避免互相拉取死循环
+        let pc = json!({ "prefs": { "theme": "dark", "onboarded": true, "hiddenNotebooks": ["a"] },
+            "pages": { "p1": { "id": "p1", "title": "t", "blocks": [] } } });
+        let phone = json!({ "prefs": { "theme": "light", "onboarded": false, "mobileLaunch": "notebooks" },
+            "pages": { "p1": { "id": "p1", "title": "t", "blocks": [] } } });
+        let a = sanitize_for_sync(&to_bytes(pc.clone()));
+        let b = sanitize_for_sync(&to_bytes(phone));
+        assert_eq!(a, b);
+        assert_eq!(content_hash(&a), content_hash(&b));
     }
 
     #[test]

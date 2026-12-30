@@ -151,6 +151,8 @@ export function openModal({ title, body, foot = "", wide = false, onMount }) {
   try { window.__inknoteCloseFmtUI?.(); } catch {}
   const menuEl = $("#menu");
   if (menuEl) menuEl.hidden = true;
+  const searchOv = $("#search-overlay");
+  if (searchOv) searchOv.hidden = true;
   const selBar = document.getElementById("sel-bar");
   if (selBar) selBar.hidden = true;
   const ov = $("#modal-overlay");

@@ -51,6 +51,9 @@ function swallowClicks(ms) {
 window.__inknoteBack = function () {
   // 0) 先收起格式弹层（「更多格式」面板 / 颜色面板）：只关面板，不离开当前编辑页
   try { if (window.__inknoteCloseFmtUI?.()) return true; } catch {}
+  // 0.5) 关掉搜索浮层（手机底部「搜索」打开）：否则在首页按返回会直接退出应用
+  const searchOv = document.getElementById("search-overlay");
+  if (searchOv && !searchOv.hidden) { searchOv.hidden = true; return true; }
   // 1) 关掉右键菜单 / 模态弹窗
   const menu = document.getElementById("menu");
   if (menu && !menu.hidden) { menu.hidden = true; return true; }
@@ -91,8 +94,10 @@ function scheduleView(view, delay = 60) {
 
 function applyView(view) {
   document.body.dataset.view = view;
-  // 切视图时收尾：关闭格式弹层 / 底部格式条，清掉选区并让输入框失焦（否则键盘/格式条会留在新视图上）
+  // 切视图时收尾：关闭格式弹层 / 底部格式条 / 搜索浮层，清掉选区并让输入框失焦
   try { window.__inknoteHideFmtUI?.(); } catch {}
+  const searchOv = document.getElementById("search-overlay");
+  if (searchOv) searchOv.hidden = true;
   if (view !== "editor") {
     try { document.activeElement?.blur?.(); } catch {}
     try { getSelection()?.removeAllRanges(); } catch {}

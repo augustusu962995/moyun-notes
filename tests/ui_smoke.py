@@ -2793,7 +2793,7 @@ window.__inkFrames = [];
         })()""", True))
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容" and v82.get("clickable") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.83"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.84"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2026-12-30"
             and v82.get("v83Sections") == "新功能|改进|修复"
@@ -2928,6 +2928,82 @@ window.__inkFrames54 = [];
         checks.append(("v1.3.83 grid -> preview table: toolbar button converts to table (nested subtable text flattened), can convert back, undo restores",
             v83g.get("btn") is True and v83g.get("afterType") == "table" and "子1\t子2" in (v83g.get("row1") or "")
             and v83g.get("hasToGrid") is True and v83g.get("backType") == "grid" and v83g.get("undoType") == "table", v83g))
+
+        # 58. v1.3.84 mobile search overlay: close button + touch hints, Android back closes overlay (not exit app), view switch / modal close it too
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        time.sleep(0.3)
+        v84 = json.loads(c.ev(r"""(async function(){
+          const SH = await import('./js/shell.js');
+          const U = await import('./js/util.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const vis = (el) => { if (!el) return false; const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+          const ov = document.getElementById('search-overlay');
+          const open = async () => { document.querySelector('#m-navbar [data-mnav="search"]').click(); await wait(80); return ov.hidden === false; };
+          const o = {};
+          ov.hidden = true;
+          SH.setView('home', true);
+          await wait(380); // 等视图切换的点击穿透保护结束
+          o.opened = await open();
+          o.homeView = document.body.dataset.view;
+          o.closeBtn = vis(document.getElementById('search-close'));
+          o.kbdHidden = !vis(document.querySelector('.search-input-row kbd'));
+          o.desktopHintHidden = !vis(document.querySelector('.search-foot .search-kbd-hint'));
+          o.touchHintShown = vis(document.querySelector('.search-foot .search-touch-hint'));
+          o.backHandled = window.__inknoteBack() === true;
+          o.closedByBack = ov.hidden === true;
+          o.stillHome = document.body.dataset.view === 'home';
+          await open();
+          document.getElementById('search-close')?.click();
+          await wait(60);
+          o.closedByX = ov.hidden === true;
+          await open();
+          SH.setView('notebooks', true);
+          await wait(60);
+          o.closedByView = ov.hidden === true;
+          await open();
+          U.openModal({ title: '关闭搜索检查', body: '<div>ok</div>', foot: '' });
+          await wait(100);
+          o.closedByModal = ov.hidden === true;
+          U.closeModal();
+          ov.hidden = true;
+          SH.setView('home', true);
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.84 mobile search overlay: close x + touch hints (no desktop Esc/Enter hints), Android back closes overlay without exiting, view switch and modal also close it",
+            v84.get("opened") is True and v84.get("homeView") == "home" and v84.get("closeBtn") is True
+            and v84.get("kbdHidden") is True and v84.get("desktopHintHidden") is True and v84.get("touchHintShown") is True
+            and v84.get("backHandled") is True and v84.get("closedByBack") is True and v84.get("stillHome") is True
+            and v84.get("closedByX") is True and v84.get("closedByView") is True and v84.get("closedByModal") is True, v84))
+
+        # 59. v1.3.84 idle flicker: sync pull applies in place (no full page reload), preserves local prefs and updates baseHash
+        c.call("Emulation.setDeviceMetricsOverride", {"width": 1400, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        v84s = json.loads(c.ev(r"""(async function(){
+          const SY = await import('./js/sync.js');
+          const st = await import('./js/store.js');
+          const api = await import('./js/api.js');
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const o = {};
+          window.__syncNoReloadMarker = 'alive';
+          const disk = JSON.parse(await api.loadDb());
+          const savedPages = JSON.stringify(st.S.db.pages || {});
+          const savedCfg = JSON.stringify(st.S.db.prefs?.sync || {});
+          const localTheme = st.S.db.prefs?.theme || '';
+          // 模拟内存里 S.db 落后于磁盘（刚拉取完 Rust 写盘的新结果）
+          st.S.db.pages = {};
+          await SY.applyPull(999, 'testhash84', '测试合并完成', false);
+          await wait(120);
+          o.markerAlive = window.__syncNoReloadMarker === 'alive';
+          o.pagesRestored = Object.keys(st.S.db.pages || {}).length === Object.keys(disk.pages || {}).length && Object.keys(st.S.db.pages || {}).length > 0;
+          o.themeKept = (st.S.db.prefs?.theme || '') === localTheme;
+          o.baseHash = st.S.db.prefs?.sync?.baseHash || '';
+          o.rev = st.S.db.prefs?.sync?.rev || 0;
+          st.S.db.pages = JSON.parse(savedPages || '{}');
+          st.S.db.prefs.sync = JSON.parse(savedCfg || '{}');
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("v1.3.84 idle flicker: sync pull updates S.db in place without page reload, restores pages, keeps local prefs and advances baseHash",
+            v84s.get("markerAlive") is True and v84s.get("pagesRestored") is True and v84s.get("themeKept") is True
+            and v84s.get("baseHash") == "testhash84" and v84s.get("rev") == 999, v84s))
 
         failed = [n for n, ok, _ in checks if not ok]
         for n, ok, detail in checks:

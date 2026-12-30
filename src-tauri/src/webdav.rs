@@ -420,7 +420,7 @@ mod tests {
         let (url, store) = mock_dav();
         let a = tmp_dir("a");
         let b = tmp_dir("b");
-        let db_a = r#"{"prefs":{"theme":"dark"},"notebooks":[],"pages":{"p1":{"id":"p1","title":"A的私密笔记","blocks":[{"id":"b1","type":"text","html":"TOP-SECRET-CONTENT"}]}}}"#;
+        let db_a = r#"{"notebooks":[],"pages":{"p1":{"id":"p1","title":"A的私密笔记","blocks":[{"id":"b1","type":"text","html":"TOP-SECRET-CONTENT"}]}}}"#;
         std::fs::write(a.join("inknote.json"), db_a).unwrap();
         std::fs::write(a.join("assets/apic.png"), b"TOP-SECRET-ASSET").unwrap();
 

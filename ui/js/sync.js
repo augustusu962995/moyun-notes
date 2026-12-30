@@ -4,12 +4,12 @@ import { S, markDirty, on } from "./store.js";
 import * as api from "./api.js";
 import { checkForUpdate, currentVersion, openUpdateSourceModal } from "./update.js";
 import { createPairing, openPairing, packPairing, unpackPairing } from "./pairing.js";
+import { renderAll } from "./ui.js";
 
 let pushTimer = null;
 let pulling = false;
-/* 自动拉取防循环：10 秒内已经因拉取重载过一次、又需要拉取，说明状态在反复变化
-   （旧版 pull 返回空 hash → baseHash 填不上 → firstHashSync 每次启动都拉取→reload），
-   暂停自动拉取 60 秒，打断「无限刷新 + 刷新打断更新安装」的死循环。 */
+/* 自动拉取防循环：10 秒内又需要拉取说明云端状态在快速变化，暂停自动拉取 60 秒，
+   避免两台设备反复合并；拉取已改为原地应用，不再整页重载。 */
 let autoPullPausedUntil = 0;
 const LAST_AUTO_PULL = "inknote.lastAutoPullAt";
 function canAutoPullNow() {
@@ -145,11 +145,10 @@ async function saveSyncMeta() {
   } catch {}
 }
 
-/* 拉取后必须立刻刷新：Rust 已把云端数据写盘，但内存里的 S.db 还是旧的。
-   若此时 saveSyncMeta() 落盘或 markDirty() 触发保存，会把刚拉下来的数据覆盖掉。
-   这里直接读回磁盘上的新数据、保留本机同步配置（避免云端配置覆盖本机 device/rev），
-   写盘后立刻 reload，全程不碰内存中的 S.db。 */
-async function applyPull(rev, hash, text) {
+/* 拉取后把合并结果写盘，并**原地替换内存 S.db + 重绘界面**（不再整页 reload）。
+   以前用 location.reload()：一是每次云端变化都会闪一下启动屏，二是两台设备 prefs
+   不同会造成拉取→重载→再推的循环；原地应用后待机时不再闪屏，也不打断输入。 */
+export async function applyPull(rev, hash, text, pushAfter = false) {
   const savedCfg = JSON.stringify(cfg());
   // AI 接口配置（含 API Key）是本机私有、上云时被脱敏剔除，
   // 拉取后必须从内存里的本机配置恢复，否则会被云端数据覆盖丢失。
@@ -180,17 +179,19 @@ async function applyPull(rev, hash, text) {
     if (localPacks.customTemplates) db.prefs.customTemplates = localPacks.customTemplates;
   }
   await api.saveDb(JSON.stringify(db));
+  S.db = db;
+  S.lastSaved = Date.now();
+  openBootGate();
   try { syncUi("syncing", "正在应用云端内容…", text); } catch {}
   toast(text, "ok");
-  // 拉取已完成首次核对，开放上传门闩并持久化，供 reload 后把合并结果推上云
-  openBootGate();
-  // reload 不是冷启动：记住当前视图（手机端不动会让用户被甩回欢迎页），
-  // 并标记「重载后把合并结果推回云端」——否则合并出来修好的内容只留在本机，别的设备永远看不到。
-  try {
-    sessionStorage.setItem("inknote.resumeView", document.body.dataset.view || "");
-    sessionStorage.setItem("inknote.pushAfterPull", "1");
-  } catch {}
-  setTimeout(() => location.reload(), 120);
+  // 用户正在打字时不抢焦点重绘画布，等离开编辑区后再刷新；数据已更新到内存和磁盘，不会丢
+  const refresh = () => { try { renderAll(); } catch {} };
+  if (document.activeElement?.isContentEditable) {
+    document.addEventListener("focusout", refresh, { once: true });
+  } else {
+    refresh();
+  }
+  if (pushAfter) setTimeout(() => { pushNow().catch(() => {}); }, 900);
 }
 
 /* ---------- 同步安全闸：只在必要时拦截，不拿体积误伤正常瘦身 ---------- */
@@ -247,7 +248,7 @@ export async function pushNow() {
       setStatus(`云端已被其它设备更新（指纹 ${remote.hash.slice(0, 10)}），正在合并后再上传…`);
       try {
         const r = await cloudPull(S.ws.dir, c, remote.rev, remote.assets || [], remote.updatedAt || 0);
-        await applyPull(r.rev, r.hash || remote.hash, "已合并云端新内容，正在重新上传…");
+        await applyPull(r.rev, r.hash || remote.hash, "已合并云端新内容，正在重新上传…", true);
         return true; // applyPull 会 reload，重载后的保存流程会再推合并后的数据
       } catch (e) {
         syncUi("error", "合并云端失败", `已暂停上传以免覆盖云端内容：${e}`, "open", true);
@@ -933,13 +934,6 @@ export function initSync() {
   else syncUi("off", "未开启同步", "点击配置云同步（换手机也能看到笔记）");
   on("saved", () => pushSoon());
   setInterval(pullCheck, 60000);
-  // 拉取合并后 reload 回来：把合并结果（例如本机修好的格式）推回云端一次。
-  try {
-    if (sessionStorage.getItem("inknote.pushAfterPull") === "1") {
-      sessionStorage.removeItem("inknote.pushAfterPull");
-      setTimeout(() => { pushNow().catch(() => {}); }, 900);
-    }
-  } catch {}
   // 启动后尽快核对云端（1.2 秒），明显早于保存触发的 3.5 秒上传。
   // 门闩 bootPullDone 保证在核对完成前，任何 saved 都不会触发上传抢跑。
   // 若本地正在表格迁移/推送（S.migrating），推迟到迁移完成后再核对。

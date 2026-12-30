@@ -855,8 +855,14 @@ function openTrash() {
 let searchHits = [];
 let searchIdx = 0;
 
+function closeSearch() {
+  const ov = $("#search-overlay");
+  if (ov) ov.hidden = true;
+}
+
 function openSearch() {
-  $("#search-overlay").hidden = false;
+  const ov = $("#search-overlay");
+  if (ov) ov.hidden = false;
   const input = $("#search-input");
   input.value = "";
   input.focus();
@@ -942,7 +948,7 @@ function getNotebookName(page) {
 function openHit(i) {
   const hit = searchHits[i];
   if (!hit) return;
-  $("#search-overlay").hidden = true;
+  closeSearch();
   selectPage(hit.page.id);
   setTimeout(() => {
     const q = $("#search-input").value.trim().toLowerCase();
@@ -962,7 +968,7 @@ function bindSearch() {
   const input = $("#search-input");
   input.addEventListener("input", debounce((e) => runSearch(e.target.value), 110));
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { $("#search-overlay").hidden = true; return; }
+    if (e.key === "Escape") { closeSearch(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!searchHits.length) return;
@@ -973,8 +979,9 @@ function bindSearch() {
     if (e.key === "Enter") openHit(searchIdx);
   });
   $("#search-overlay").addEventListener("click", (e) => {
-    if (e.target.id === "search-overlay") $("#search-overlay").hidden = true;
+    if (e.target.id === "search-overlay") closeSearch();
   });
+  $("#search-close")?.addEventListener("click", closeSearch);
 }
 
 /* ================= 模板 ================= */
@@ -1586,7 +1593,7 @@ function bindKeys() {
 
     if (e.key === "Escape") {
       if (!$("#modal-overlay").hidden) return closeModal();
-      if (!$("#search-overlay").hidden) { $("#search-overlay").hidden = true; return; }
+      if (!$("#search-overlay").hidden) { closeSearch(); return; }
       S.selBlock = null;
       S.selBlocks = [];
       document.querySelectorAll(".block.is-active").forEach((el) => el.classList.remove("is-active"));
