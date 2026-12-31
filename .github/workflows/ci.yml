@@ -31,6 +31,9 @@ jobs:
           done
           exit $fail
 
+      - name: Save queue regression tests
+        run: node --test tests/save_queue.mjs
+
       - name: Python syntax check
         shell: bash
         run: python -m py_compile tools/*.py tests/*.py
