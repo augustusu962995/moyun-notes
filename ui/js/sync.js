@@ -148,7 +148,7 @@ async function saveSyncMeta() {
 /* 拉取后把合并结果写盘，并**原地替换内存 S.db + 重绘界面**（不再整页 reload）。
    以前用 location.reload()：一是每次云端变化都会闪一下启动屏，二是两台设备 prefs
    不同会造成拉取→重载→再推的循环；原地应用后待机时不再闪屏，也不打断输入。 */
-export async function applyPull(rev, hash, text, pushAfter = false) {
+export async function applyPull(rev, hash, text, pushAfter = false, manual = false) {
   const savedCfg = JSON.stringify(cfg());
   // AI 接口配置（含 API Key）是本机私有、上云时被脱敏剔除，
   // 拉取后必须从内存里的本机配置恢复，否则会被云端数据覆盖丢失。
@@ -182,8 +182,10 @@ export async function applyPull(rev, hash, text, pushAfter = false) {
   S.db = db;
   S.lastSaved = Date.now();
   openBootGate();
-  try { syncUi("syncing", "正在应用云端内容…", text); } catch {}
-  toast(text, "ok");
+  const detail = text.replace(/[，。]正在刷新…$/, "");
+  try { syncUi(pushAfter ? "syncing" : "ok", pushAfter ? "正在上传…" : "已同步", detail); } catch {}
+  // 自动同步仅更新状态区，手动操作仍有即时反馈。
+  if (manual) toast("笔记已同步", "ok");
   // 用户正在打字时不抢焦点重绘画布，等离开编辑区后再刷新；数据已更新到内存和磁盘，不会丢
   const refresh = () => { try { renderAll(); } catch {} };
   if (document.activeElement?.isContentEditable) {
@@ -862,7 +864,7 @@ export function openSyncModal() {
             resetAutoPullGuard();
             setStatus("连接成功，正在下载云端笔记…");
             const r = await cloudPull(S.ws.dir, apiCfg(), remote.rev, remote.assets || [], remote.updatedAt || 0);
-            await applyPull(r.rev, r.hash, `已下载云端笔记 rev ${r.rev}，正在刷新…`);
+            await applyPull(r.rev, r.hash, `已下载云端笔记 rev ${r.rev}，正在刷新…`, false, true);
           } else {
             setStatus(msg + " ✔");
             refreshCompare();
@@ -898,7 +900,7 @@ export function openSyncModal() {
             return;
           }
           const r = await cloudPull(S.ws.dir, apiCfg(), m.rev, m.assets || [], m.updatedAt || 0);
-          await applyPull(r.rev, r.hash, `已拉取 rev ${r.rev}（${r.assets} 个新附件），正在刷新…`);
+          await applyPull(r.rev, r.hash, `已拉取 rev ${r.rev}（${r.assets} 个新附件），正在刷新…`, false, true);
         } catch (e) {
           setStatus(String(e), true);
           syncUi("error", "拉取失败", `从云端下载失败：${e}`, "open", true);

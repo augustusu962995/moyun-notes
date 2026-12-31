@@ -453,10 +453,56 @@ def main():
           return JSON.stringify(o);
         })()""", True))
         checks.append(("format more panel: labels + wide layout + stays open + outside click closes",
-            fmt.get("w", 0) >= 480 and fmt.get("groups") == ["文字", "段落", "插入"] and fmt.get("chips") == 26
+            fmt.get("w", 0) >= 480 and fmt.get("groups") == ["文字", "段落", "插入"] and fmt.get("chips") == 28
             and all(x in fmt.get("labels", []) for x in ["删除线", "上标", "居中", "分散对齐", "日期时间", "文字色", "高亮"])
             and fmt.get("sizeSel") == 1 and fmt.get("inView") and fmt.get("stillOpen") and fmt.get("stillOpen2")
             and fmt.get("closed") and ("<s>" in fmt.get("after", "") or "line-through" in fmt.get("after", "")), fmt))
+
+        lists = json.loads(c.ev("""(async () => {
+          const rf = await import('./js/richfmt.js');
+          const {listTarget, changeList, styles} = await import('./js/lists.js');
+          const left = document.createElement("div"), right = document.createElement("div");
+          for (const el of [left,right]) {
+            el.className="b-text"; el.contentEditable="true"; document.body.append(el);
+          }
+          const sel = getSelection(), o = {};
+          const click = q => document.querySelector("#fmt-row "+q).click();
+          right.textContent="untouched";
+          right.focus(); sel.selectAllChildren(right); rf.capture();
+          left.innerHTML="<div>first</div><div>second</div><div>third</div>";
+          left.focus(); sel.collapse(left.children[1].firstChild, 2);
+          document.dispatchEvent(new Event("selectionchange"));
+          for (let i=0; i<40 && document.querySelector('#fmt-row [data-c="insertUnorderedList"]').disabled; i++)
+            await new Promise(r=>setTimeout(r,25));
+          click('[data-c="insertUnorderedList"]');
+          o.left = left.querySelector('li')?.textContent === 'second' && !right.querySelector('li') && right.textContent==='untouched';
+          o.caret = sel.anchorOffset===2 && sel.anchorNode.textContent==='second';
+          click('[data-c="insertUnorderedList"]');
+          o.toggle = !left.querySelector('ul') && left.children.length===3;
+          sel.selectAllChildren(left);
+          click('[data-list="ol"]');
+          document.querySelector('.list-gallery [title="大写字母"]')?.click();
+          o.number = left.querySelectorAll('ol>li').length===3 && left.firstChild.style.listStyleType==="upper-alpha";
+          sel.selectAllChildren(left);
+          click('[data-c="insertUnorderedList"]');
+          o.convert = left.querySelectorAll('ul>li').length===3 && !left.querySelector('ol');
+          left.innerHTML="a<br>b<br>c"; sel.selectAllChildren(left);
+          changeList(listTarget(),"ul","square",()=>{});
+          o.lines = left.querySelectorAll("li").length===3 && left.textContent==="abc";
+          o.styles = Object.values(styles).flat().every(([v])=>CSS.supports("list-style-type",v));
+          left.innerHTML="<div>abc</div><div>def</div>";
+          sel.setBaseAndExtent(left.firstChild.firstChild,1,left.lastChild.firstChild,0);
+          changeList(listTarget(),"ol",null,()=>{});
+          o.boundary = left.querySelectorAll("li").length===1 && left.lastChild.textContent==="def";
+          left.innerHTML=""; sel.collapse(left,0);
+          changeList(listTarget(),"ol",null,()=>{});
+          o.empty = !!left.querySelector("ol>li>br");
+          sel.setBaseAndExtent(left,0,right,1);
+          o.cross = !listTarget();
+          left.remove(); right.remove();
+          return JSON.stringify(o);
+        })()""", True))
+        checks.append(("list caret, stale selection, styles, paragraphs and toggle", all(lists.values()), lists))
 
         # 15. browser-extension clip protocol roundtrip + Android share hook
         proto = json.loads(c.ev("""(async function(){
@@ -2992,6 +3038,7 @@ window.__inkFrames54 = [];
           st.S.db.pages = {};
           await SY.applyPull(999, 'testhash84', '测试合并完成', false);
           await wait(120);
+          o.quiet = !document.querySelector('#toasts').textContent.includes('测试合并完成');
           o.markerAlive = window.__syncNoReloadMarker === 'alive';
           o.pagesRestored = Object.keys(st.S.db.pages || {}).length === Object.keys(disk.pages || {}).length && Object.keys(st.S.db.pages || {}).length > 0;
           o.themeKept = (st.S.db.prefs?.theme || '') === localTheme;
@@ -3002,7 +3049,7 @@ window.__inkFrames54 = [];
           return JSON.stringify(o);
         })()""", True))
         checks.append(("v1.3.84 idle flicker: sync pull updates S.db in place without page reload, restores pages, keeps local prefs and advances baseHash",
-            v84s.get("markerAlive") is True and v84s.get("pagesRestored") is True and v84s.get("themeKept") is True
+            v84s.get("quiet") is True and v84s.get("markerAlive") is True and v84s.get("pagesRestored") is True and v84s.get("themeKept") is True
             and v84s.get("baseHash") == "testhash84" and v84s.get("rev") == 999, v84s))
 
         failed = [n for n, ok, _ in checks if not ok]
