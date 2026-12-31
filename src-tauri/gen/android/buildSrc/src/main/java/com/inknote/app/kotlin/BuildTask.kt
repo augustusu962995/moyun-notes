@@ -23,7 +23,7 @@ abstract class BuildTask : DefaultTask() {
 
     @TaskAction
     fun assemble() {
-        val executable = """C://Users//Administrator//.workbuddy//binaries//node//versions//22.23.4-6//node.exe"""
+        val executable = System.getenv("INKNOTE_NODE") ?: "node"
         runTauriCli(executable)
     }
 
@@ -31,7 +31,7 @@ abstract class BuildTask : DefaultTask() {
         val rootDirRel = rootDirRel ?: throw GradleException("rootDirRel cannot be null")
         val target = target ?: throw GradleException("target cannot be null")
         val release = release ?: throw GradleException("release cannot be null")
-        val args = listOf("C:\\Users\\Administrator\\.workbuddy\\binaries\\node\\versions\\22.23.4-6/node_modules/@tauri-apps/cli/tauri.js", "android", "android-studio-script");
+        val args = listOf(System.getenv("INKNOTE_TAURI_CLI") ?: "node_modules/@tauri-apps/cli/tauri.js", "android", "android-studio-script")
 
         execOperations.exec {
             workingDir(File(projectDir, rootDirRel))

@@ -30,10 +30,10 @@ android {
             // 签名信息不写死进源码：优先读 gen/android/keystore.properties（已 gitignore），
             // 其次读环境变量；两者都没有时保持空值（仅无法打 release 包，不影响 debug 构建）。
             val ksProps = Properties().apply {
-                val f = rootProject.file("keystore.properties")
+                val f = rootProject.file(System.getenv("INKNOTE_SIGNING_PROPERTIES") ?: "keystore.properties")
                 if (f.exists()) f.inputStream().use { load(it) }
             }
-            storeFile = file(ksProps.getProperty("storeFile", "../inknote-release.keystore"))
+            storeFile = file(System.getenv("INKNOTE_SIGNING_FILE") ?: ksProps.getProperty("storeFile", "../inknote-release.keystore"))
             storePassword = ksProps.getProperty("storePassword", System.getenv("INKNOTE_KEYSTORE_PASSWORD") ?: "")
             keyAlias = ksProps.getProperty("keyAlias", "inknote")
             keyPassword = ksProps.getProperty("keyPassword", System.getenv("INKNOTE_KEY_PASSWORD") ?: "")
