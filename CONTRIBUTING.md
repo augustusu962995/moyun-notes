@@ -33,3 +33,11 @@ cd src-tauri && cargo test --lib
 - `src-tauri/`：Rust 后端（Tauri 命令、存储、表格解析、COS/WebDAV 同步、AI 接口、更新器）
 - `tools/`：发布与辅助脚本
 - `docs/`：设计规范、方案文档
+
+## 开发和发布基线
+
+- 在唯一工作区的 main 上维护源码。origin 指向 GitHub 的 augustusu962995/moyun-notes。gitee 指向 one1eno/inknote，只镜像 main 到 main。旧目录留作归档，禁止在两份源码间来回覆盖。
+- Gitee 的 master 单独维护旧版客户端使用的 update/latest.json 和安装包。发布目录仅用于分发。禁止使用镜像强推、推送全部标签或用源码替换 master。
+- 发布前先获取并核对两个远端的分支及标签，确认不存在分叉。运行 node --test tests/save_queue.mjs、python tests/ui_smoke.py 和 Rust 单测，验证 Windows 退出保存和 Android 真机同步。构建时如 NDK 不支持中文路径，使用临时 ASCII 构建目录。
+- 核对客户端版本号后，给构建所用的干净 main 提交创建附注标签 vX.Y.Z，推送 GitHub main 和该标签。Gitee 只推 main，源码标签在该仓库使用 source/vX.Y.Z，避免与安装包的 vX.Y.Z 冲突。已有标签绝不移动。
+- 正式发布使用 tools/release_gitee.py。核对安装包版本和校验值，验证旧客户端可更新。发布后内置清单的变更单独提交，保留构建标签不变。历史安装包不自动删除。

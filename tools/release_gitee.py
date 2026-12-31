@@ -18,7 +18,8 @@ REPO = "inknote"          # 清单仓库（客户端固定从这里读 update/la
 DIST_REPO = "inknote"  # 安装包与清单同放主库：旧版本已清理、1GB 配额已释放，2026-12-09 起合并回单仓库
 TAG_PREFIX = "v"
 KEEP_RELEASES = 1   # 每个仓库只保留最新 1 个版本，其余 release 全部删除（含附件）
-REPO_DIR = r"D:/inknote-release"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_DIR = os.environ.get("INKNOTE_DIST_REPO", "D:/inknote-release")
 EXE_SRC = r"D:/迅雷下载/墨云笔记.exe"
 APK_SRC = r"D:/迅雷下载/墨云笔记-安卓版.apk"
 API = "https://gitee.com/api/v5"
@@ -130,9 +131,19 @@ def main():
     ap.add_argument("--skip-release", action="store_true", help="只更新清单，不建 release")
     a = ap.parse_args()
 
+    # The Gitee release tag belongs to master. The corresponding source
+    # tag must already point at the exact main commit being distributed.
+    tag = TAG_PREFIX + a.version
+    def source_git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+    if (source_git("branch", "--show-current") != "main"
+            or source_git("status", "--porcelain")
+            or source_git("rev-parse", "refs/tags/" + tag + "^{commit}") != source_git("rev-parse", "HEAD")):
+        print("请先在干净的 main 分支创建对应源码标签", tag)
+        return 1
     token = a.token
     if not token:
-        tf = r"D:/inknote/tools/.gitee_token"
+        tf = os.path.join(ROOT, "tools", ".gitee_token")
         if os.path.exists(tf):
             token = io.open(tf, encoding="utf-8").read().strip()
     if not token:
@@ -142,7 +153,6 @@ def main():
         print("找不到 exe:", EXE_SRC)
         return 1
 
-    tag = TAG_PREFIX + a.version
     size = os.path.getsize(EXE_SRC)
     digest = sha256_of(EXE_SRC)
     print(f"exe {size/1048576:.1f} MB  sha256={digest[:16]}…")
@@ -222,14 +232,10 @@ def main():
         return 1
     print("清单已推送 →", f"{OWNER}/{REPO}/update/latest.json")
 
-    # 只保留最新 1 个版本，释放附件配额（安装包与清单已合并到同一仓库）
-    if not a.skip_release:
-        prune_releases(REPO, token)
-
     # 客户端内置兜底清单：即使 Gitee API 被限流，软件仍能发现新版本。
     # 同步回写 ui/js/builtin-update.js 的 version/notes/size/sha256。
     try:
-        builtin = r"D:/inknote/ui/js/builtin-update.js"
+        builtin = os.path.join(ROOT, "ui", "js", "builtin-update.js")
         if os.path.exists(builtin):
             src = io.open(builtin, encoding="utf-8").read()
             src = re.sub(r'version:\s*"[^"]*"', f'version: "{a.version}"', src, count=1)
