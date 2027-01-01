@@ -117,18 +117,30 @@ function cmd(name, val, opt = null) {
     // useSnap：弹层里的滑杆/输入框会暂时把焦点从文字块拿走，此时沿用打开弹层时固化的选区快照
     const useSnap = !!(opt && opt.useSnap);
     const hasSel = useSnap ? rf.active() : !!(sel.rangeCount && !sel.isCollapsed && ed);
+    if (name === "__brush") {
+      const target = listTarget();
+      if (!target || target.range.collapsed || !target.range.toString() || !rf.capture(target.range)) {
+        toast("请在一个文字块内选中要处理的文字");
+        return false;
+      }
+      if (!rf.brushArmed()) {
+        const picked = rf.formatBrush();
+        toast(picked ? "已复制格式，选中目标文字再点格式刷。Esc 取消" : "所选文字没有可复制的格式");
+        return picked;
+      }
+    }
+    if (!hasSel && NEED_SELECTION.has(name)) {
+      toast("请先选中一段文字再点这个按钮", "err");
+      return false;
+    }
+    if (hasSel && !useSnap && !rf.capture()) return false;
     pushUndo();
     let ok = true;
     if (hasSel) {
-      if (!useSnap) rf.capture();
       ok = rf.apply(name, val);
     } else if (name === "insertText") {
       // 日期 / 符号：光标模式直接插到光标处（不要求先选中文字）
       rf.insertAtCaret(ed, String(val ?? ""));
-    } else if (NEED_SELECTION.has(name)) {
-      // 上下标 / 排序 / 格式刷 必须作用于一段文字：没选中时明确提示，不能点了没反应
-      toast("请先选中一段文字再点这个按钮", "err");
-      return false;
     } else {
       // 光标停在块里未选中文字：把这条格式套到当前整块（和 OneNote 一致），
       // 不再只对少数几个命令生效、其它按钮点了没反应。
@@ -379,6 +391,13 @@ document.addEventListener("keydown", (e) => {
       e.stopPropagation();
       cmd(e.key === "]" ? "__sizeUp" : "__sizeDown");
     }
+    return;
+  }
+  if (e.key === "Escape" && rf.brushArmed() && !e.isComposing) {
+    rf.cancelBrush();
+    closeMorePop();
+    e.stopPropagation();
+    toast("已取消格式刷");
     return;
   }
   if (e.key === "Escape" && morePop) { e.stopPropagation(); closeMorePop(); }
@@ -721,7 +740,8 @@ function markBtns(box) {
     const c = btn.dataset.c;
     let on = false;
     try {
-      if (c === "bold") on = rf.query("fontWeight", ["bold", "700", "600"]);
+      if (c === "__brush") on = rf.brushArmed();
+      else if (c === "bold") on = rf.query("fontWeight", ["bold", "700", "600"]);
       else if (c === "italic") on = rf.query("fontStyle", ["italic", "oblique"]);
       else if (c === "underline") on = rf.query("textDecorationLine", ["underline"]);
       else if (c === "strikeThrough") on = rf.query("textDecorationLine", ["line-through"]);
