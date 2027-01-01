@@ -3822,3 +3822,16 @@ html[data-platform="desktop"] .sync-provider-pick .spp-tab.is-on { background: v
 }
 .list-gallery b { display: block; font-size: 17px; line-height: 24px; }
 .list-gallery button:hover, .fmt-row .list-arrow:hover { background: var(--md-secondary-container); }
+
+::highlight(find-all) { background: #ffe58f; color: #332600; }
+::highlight(find-current) { background: #ff9448; color: #231100; }
+#page-find {
+  position: fixed; z-index: 1500; top: calc(env(safe-area-inset-top, 0px) + 48px); right: 10px;
+  display: flex; align-items: center; gap: 4px; padding: 6px; max-width: calc(100vw - 20px);
+  border-radius: 14px; border: 1px solid var(--line); background: var(--md-surface, white);
+  color: var(--md-on-surface); box-shadow: 0 5px 22px #0002;
+}
+#page-find input { width: 175px; min-width: 0; padding: 6px; background: transparent; color: inherit; border: none; }
+#page-find span { font-size: 12px; font-variant-numeric: tabular-nums; }
+#page-find button { flex: none; width: 32px; height: 32px; font-size: 18px; border: none; background: transparent; color: inherit; border-radius: 8px; }
+#page-find button:hover { background: var(--md-secondary-container); }
