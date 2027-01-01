@@ -823,11 +823,11 @@ export function formatBrush() {
   const r = liveRange();
   if (!r || !snap) return false;
   if (brushStyle) {
-    const s = brushStyle; brushStyle = null;
-    return inline(s);
+    if (!inline(brushStyle)) return false;
+    brushStyle = null;
+    return true;
   }
-  let n = r.startContainer;
-  n = n.nodeType === 1 ? n : n.parentElement;
+  let n = firstTextInRange(r)?.parentElement;
   const picked = {};
   while (n && n !== snap.editor) {
     if (n.style) {
@@ -835,13 +835,17 @@ export function formatBrush() {
         if (n.style[p] && !picked[p]) picked[p] = n.style[p];
       }
     }
-    if (Object.keys(picked).length) break;
+    if (!picked.fontWeight && n.matches("b,strong")) picked.fontWeight = "bold";
+    if (!picked.fontStyle && n.matches("em,i")) picked.fontStyle = "italic";
+    if (!picked.textDecorationLine && n.matches("u,s,strike"))
+      picked.textDecorationLine = n.matches("u") ? "underline" : "line-through";
     n = n.parentElement;
   }
   if (!Object.keys(picked).length) return false;
   brushStyle = picked;
   return true;
 }
+export function cancelBrush() { brushStyle = null; }
 export function brushArmed() { return !!brushStyle; }
 
 /** 统一命令入口：name 对齐原 execCommand 名称，便于逐处替换 */

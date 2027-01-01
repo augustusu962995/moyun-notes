@@ -50,7 +50,11 @@ function selectedRows(target) {
   if (!target) return false;
   const { ed, range } = target;
   if (!ed.isConnected || !ed.contains(range.commonAncestorContainer)) return false;
-  const rows = lines(ed);
+  const common = range.commonAncestorContainer;
+  const list = (common.nodeType === 1 ? common : common.parentElement)?.closest("ol,ul");
+  const rows = list && ed.contains(list) && list.parentElement !== ed
+    ? [...list.children].filter(n => n.matches("li")).map(li => ({ nodes: [li], list }))
+    : lines(ed);
   const hit = rows.filter(row => row.nodes.some(n => {
     if (!range.intersectsNode(n)) return false;
     if (range.collapsed || !n.contains(range.endContainer) || range.endOffset !== 0) return true;
@@ -119,6 +123,9 @@ export function changeList(target, kind, style, undo) {
   const { ed, range, rows, hit } = selected;
   const remove = style === "none" || (!style && hit.length && hit.every(x => x.list?.localName === kind));
   if (remove && !hit.some(x => x.list)) return false;
+  if (remove && hit.every(row => row.list === hit[0].list) && hit[0].list?.parentElement.matches("li")) {
+    return moveLevel(selected, true, undo);
+  }
   // With only a caret, changing the marker updates the list as a unit.
   if (!remove && range.collapsed && hit.length === 1 && hit[0].list) {
     const owner = hit[0].list;
@@ -269,6 +276,48 @@ function blank(node, placeholder = false) {
     node.querySelectorAll("br").length <= (placeholder ? 1 : 0);
 }
 
+// Move entire items, preserving their descendants and the text selection.
+function moveLevel({ ed, range, hit }, out, undo) {
+  const list = hit[0].list;
+  if (!list || hit.some(row => row.list !== list)) return false;
+  const items = hit.map(row => row.nodes[0]);
+  const first = items[0], last = items.at(-1);
+  const parent = list.parentElement;
+  const prev = first.previousElementSibling;
+  if (out ? !parent.matches("li") || !parent.parentElement.matches("ul,ol") : !prev?.matches("li")) return false;
+  const { startContainer:a, endContainer:b, startOffset:x, endOffset:y, collapsed } = range;
+  undo();
+  if (out) {
+    // Later siblings follow the promoted item. Keep document order intact.
+    if (last.nextElementSibling) {
+      const tail = list.cloneNode(false);
+      tail.removeAttribute("id");
+      tail.removeAttribute("start");
+      while (last.nextSibling) tail.append(last.nextSibling);
+      last.append(tail);
+    }
+    parent.after(...items);
+    if (!list.children.length) list.remove();
+  } else {
+    let nested = prev.lastElementChild;
+    if (prev.lastChild !== nested || nested?.localName !== list.localName) {
+      nested = document.createElement(list.localName);
+      prev.append(nested);
+    }
+    nested.append(...items);
+  }
+  if (items.some(li => li.contains(a)) && items.some(li => li.contains(b))) {
+    range.setStart(a,x);
+    range.setEnd(b,y);
+  } else {
+    range.selectNodeContents(first);
+    if (collapsed) range.collapse(true);
+    else range.setEndAfter(last);
+  }
+  finish(ed, range);
+  return true;
+}
+
 export function listKey(e, key, undo) {
   if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.shiftKey && key !== "Tab")) return;
   const target = listTarget();
@@ -279,6 +328,10 @@ export function listKey(e, key, undo) {
   const items = hit.map(row => row.nodes[0]);
   const first = items[0], last = items.at(-1);
   if (range.collapsed && !first.contains(range.startContainer)) return;
+  if (key === "Tab" && moveLevel(selected, e.shiftKey, undo)) {
+    e.preventDefault();
+    return;
+  }
   if (items.some(li => li.querySelector("ul,ol"))) return;
   const margins = items.map(el => parseFloat(el.style.marginInlineStart) || 0);
   const indent = delta => {
@@ -310,6 +363,7 @@ export function listKey(e, key, undo) {
   } else if (!emptyItem && (key !== "Backspace" || !edgeEmpty(first,true))) return;
   e.preventDefault();
   if (range.collapsed) {
+    if (key !== "Delete" && moveLevel(selected, true, undo)) return;
     if (margins[0]) return indent(-1);
     if (!emptyItem || key === "Enter") return changeList(target, first.parentNode.localName, "none", undo);
   }
