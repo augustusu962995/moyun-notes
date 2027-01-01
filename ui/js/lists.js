@@ -189,8 +189,13 @@ export function alignRows(value, undo) {
   return true;
 }
 
-const blank = node => !node.querySelector("img,video,audio,table,svg,hr,ul,ol") &&
-  !node.textContent.replace(/[\s\u200b\ufeff]/g, "");
+// Spaces and manual line breaks are editable content. Only a lone placeholder
+// break in an otherwise empty item may be discarded with its marker.
+function blank(node, placeholder = false) {
+  if (node.querySelector("img,video,audio,table,svg,hr,ul,ol,iframe,object,input,[contenteditable=false]")) return false;
+  return !node.textContent.replace(/[\u200b\ufeff]/g, "") &&
+    node.querySelectorAll("br").length <= (placeholder ? 1 : 0);
+}
 
 export function listKey(e, key, undo) {
   if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.shiftKey && key !== "Tab")) return;
@@ -224,16 +229,17 @@ export function listKey(e, key, undo) {
     if (!li.contains(node)) return !range.collapsed;
     if (start) r.setEnd(node, range.startOffset);
     else r.setStart(node, range.endOffset);
-    return blank(r.cloneContents());
+    return blank(r.cloneContents(), !start && blank(li, true));
   };
+  const emptyItem = blank(first, true);
   if (!range.collapsed) {
     if (key === "Enter" || first.parentNode !== last.parentNode ||
         !edgeEmpty(first,true) || !edgeEmpty(last,false)) return;
-  } else if (!blank(first) && (key !== "Backspace" || !edgeEmpty(first,true))) return;
+  } else if (!emptyItem && (key !== "Backspace" || !edgeEmpty(first,true))) return;
   e.preventDefault();
   if (range.collapsed) {
     if (margins[0]) return indent(-1);
-    if (!blank(first) || key === "Enter") return changeList(target, first.parentNode.localName, "none", undo);
+    if (!emptyItem || key === "Enter") return changeList(target, first.parentNode.localName, "none", undo);
   }
   undo();
   const owner = first.parentNode;
