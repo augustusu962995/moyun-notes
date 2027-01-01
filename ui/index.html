@@ -85,7 +85,7 @@
     <symbol id="i-underline" viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0 0 10 0V4M5.5 20h13" stroke-width="1.8"/></symbol>
     <symbol id="i-strike" viewBox="0 0 24 24"><path d="M5 12h14M8 8c0-2 1.8-3.2 4-3.2 2 0 3.6 1 3.8 2.6M16 16c0 2-1.8 3.2-4 3.2s-3.8-1-4-2.7" stroke-width="1.7"/></symbol>
     <symbol id="i-hilite" viewBox="0 0 24 24"><path d="m9 15-4 4M14.5 4.5l5 5L10 19H5v-5z" stroke-width="1.7"/></symbol>
-    <symbol id="i-color" viewBox="0 0 24 24"><path d="M12 4l6 14h-2.6l-1.3-3.2H9.9L8.6 18H6z" fill="currentColor" stroke="none"/><rect x="6" y="19.6" width="12" height="2.6" rx="1" fill="var(--accent,#d43)" stroke="none"/></symbol>
+    <symbol id="i-color" viewBox="0 0 24 24"><path d="M12 4l6 14h-2.6l-1.3-3.2H9.9L8.6 18H6z" fill="currentColor" stroke="none"/><rect x="6" y="19.6" width="12" height="2.6" rx="1" fill="var(--last-ink,#000)" stroke="none"/></symbol>
     <symbol id="i-ul" viewBox="0 0 24 24"><circle cx="5" cy="7" r="1.6" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.6" fill="currentColor" stroke="none"/><path d="M9.5 7H19M9.5 12H19M9.5 17H19" stroke-width="1.7"/></symbol>
     <symbol id="i-ol" viewBox="0 0 24 24"><path d="M9.5 7H19M9.5 12H19M9.5 17H19" stroke-width="1.7"/><path d="M3.4 5.2 5 4.4V8M3.2 10.6c.3-.8 2-1 2.3-.2.3.7-.6 1.1-1.2 1.6-.7.5-1.2.9-1.2 1.7h2.6M3.4 14.6h2.4l-1.4 1.7c.8 0 1.6.3 1.6 1.1s-.8 1.1-1.6 1.1c-.6 0-1.1-.2-1.4-.5" fill="currentColor" stroke="none" stroke-width="0" opacity="0"/></symbol>
     <symbol id="i-indent" viewBox="0 0 24 24"><path d="M4 6h16M4 12h7M4 18h16M13 10l3 2-3 2" stroke-width="1.7"/></symbol>
@@ -223,7 +223,7 @@
       </span>
       <span class="mbar-spacer"></span>
       <span class="mbar-page" id="mbar-page"></span>
-      <button type="button" class="mbar-ver" id="mbar-ver" title="查看更新内容"></button>
+      <button type="button" class="mbar-ver" id="mbar-ver" title="查看更新内容和检查更新"></button>
     </nav>
 
     <!-- 主编辑区 -->
@@ -246,7 +246,7 @@
         <div class="tb-group">
           <button class="tb-btn icon-only" data-act="undo" title="撤销 (Ctrl+Z)"><svg><use href="#i-undo"/></svg></button>
           <button class="tb-btn icon-only tb-extra" data-act="redo" title="重做 (Ctrl+Y)"><svg><use href="#i-redo"/></svg></button>
-          <button class="tb-btn icon-only" data-rail="search" title="全局搜索 (Ctrl+F)"><svg><use href="#i-search"/></svg></button>
+          <button class="tb-btn icon-only" data-rail="search" title="全局搜索 (Ctrl+Shift+F)"><svg><use href="#i-search"/></svg></button>
           <!-- 文件/应用级操作收进「更多」溢出菜单：工具栏只保留编辑上下文操作。
                保留 id=update-btn 作为新版本红点锚点（update.js 依赖它）。 -->
           <button class="tb-btn icon-only" data-act="more" id="update-btn" title="更多（模板 / 标签 / OCR / 录音）"><svg><use href="#i-more"/></svg></button>
@@ -311,7 +311,7 @@
         <span id="st-blocks">0 个内容块</span>
         <span id="st-page"></span>
         <span class="sb-spacer"></span>
-        <span id="st-hint">Ctrl+T 表格 · Ctrl+F 搜索 · Space 平移</span>
+        <span id="st-hint">Ctrl+T 表格 · Ctrl+F 页内查找 · Space 平移</span>
         <span id="st-version" title="当前版本">墨云笔记</span>
       </footer>
     </main>
