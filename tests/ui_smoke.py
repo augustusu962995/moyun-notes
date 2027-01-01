@@ -573,6 +573,19 @@ def main():
           sel.setBaseAndExtent(left.firstChild.firstChild,1,left.lastChild.firstChild,0);
           changeList(listTarget(),"ol",null,()=>{});
           o.boundary = left.querySelectorAll("li").length===1 && left.lastChild.textContent==="def";
+          left.innerHTML='<ol start="4"><li>甲</li><li value="9" style="margin-inline-start:2em">乙</li><li>丙</li></ol>';
+          const middle = left.querySelectorAll("li")[1];
+          sel.setBaseAndExtent(middle.firstChild,0,middle.firstChild,1);
+          changeList(listTarget(),"ol","upper-roman",()=>{});
+          o.partialStyle = left.children.length === 1 && middle.style.listStyleType === "upper-roman"
+            && middle.value === 9 && middle.style.marginInlineStart === "2em" && String(sel) === "乙";
+          changeList(listTarget(),"ul","square",()=>{});
+          o.continueNumber = left.children.length === 3 && left.firstChild.start === 4 && left.lastChild.start === 10
+            && left.textContent === "甲乙丙" && left.children[1].firstChild.style.marginInlineStart === "2em";
+          left.innerHTML="<ol reversed><li>甲</li><li>乙</li><li>丙</li></ol>";
+          sel.collapse(left.querySelectorAll("li")[1].firstChild,0);
+          changeList(listTarget(),"ol","none",()=>{});
+          o.reverse = left.firstChild.start === 3 && left.lastChild.start === 1 && left.children[1].tagName === "DIV";
           left.innerHTML=""; sel.collapse(left,0);
           changeList(listTarget(),"ol",null,()=>{});
           o.empty = !!left.querySelector("ol>li>br");
@@ -2924,7 +2937,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
             and v82.get("hasCheck") is True and v82.get("checking") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.87"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.88"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
             and v82.get("v83Sections") == "新功能|改进|修复"
