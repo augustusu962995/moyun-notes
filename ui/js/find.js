@@ -37,12 +37,13 @@ function scan(root, pattern) {
   flush();
 }
 
-function move(step) {
+function move(step, scroll = true) {
   if (!hits.length) return;
   index = (index + step + hits.length) % hits.length;
   const range = hits[index];
   count.textContent = (index + 1) + "/" + hits.length;
   if (registry) registry.set("find-current", new Highlight(range));
+  if (!scroll) return;
   const canvas = document.querySelector("#canvas-scroll");
   const box = canvas.getBoundingClientRect(), rect = range.getBoundingClientRect();
   const top = Math.max(box.top, bar.getBoundingClientRect().bottom);
@@ -51,7 +52,9 @@ function move(step) {
   }
 }
 
-function refresh() {
+function refresh(background = false) {
+  const old = background && hits[index];
+  const oldIndex = index;
   registry?.delete("find-all");
   registry?.delete("find-current");
   hits = [];
@@ -71,12 +74,18 @@ function refresh() {
     hits.forEach(r => all.add(r));
     registry.set("find-all", all);
   }
-  move(0);
+  if (old && hits.length) {
+    const same = hits.findIndex(r => r.startContainer === old.startContainer && r.startOffset === old.startOffset);
+    index = same >= 0 ? same : Math.min(oldIndex, hits.length - 1);
+  }
+  move(0, !background);
 }
 
 export function closeFind(restore = false) {
   if (!bar) return;
   observer.disconnect();
+  document.removeEventListener("focusin", rememberFocus, true);
+  document.removeEventListener("keydown", outsideEscape, true);
   clearTimeout(timer);
   bar.remove();
   bar = null;
@@ -89,6 +98,21 @@ export function closeFind(restore = false) {
     }
   }
   previous = selection = input = count = observer = null;
+}
+
+function rememberFocus(e) {
+  if (bar.contains(e.target)) return;
+  if (e.target.closest("#blocks, #page-title")) {
+    previous = e.target;
+    selection = null;
+  }
+}
+
+function outsideEscape(e) {
+  if (e.key !== "Escape" || e.isComposing || bar.contains(e.target)) return;
+  if (!document.querySelector("#modal-overlay").hidden || !e.target.closest("#blocks, #page-title")) return;
+  e.stopPropagation();
+  closeFind();
 }
 
 export function openFind() {
@@ -108,7 +132,9 @@ export function openFind() {
   up.onclick = () => move(-1);
   down.onclick = () => move(1);
   close.onclick = () => closeFind(true);
-  input.oninput = refresh;
+  input.oninput = () => refresh();
+  document.addEventListener("focusin", rememberFocus, true);
+  document.addEventListener("keydown", outsideEscape, true);
   bar.onkeydown = e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") return;
     e.stopPropagation();
@@ -118,7 +144,7 @@ export function openFind() {
   };
   observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(refresh, 120);
+    timer = setTimeout(() => refresh(true), 120);
   });
   observer.observe(document.querySelector("#blocks"), { subtree:true, childList:true, characterData:true });
   if (selection && previous.closest(".b-text,td,.todo-text")) input.value = selection.toString().slice(0,200);
