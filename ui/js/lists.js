@@ -16,10 +16,11 @@ export function listTarget() {
 
 export const styles = {
   ul: [["disc","•","实心圆"],["circle","○","空心圆"],["square","▪","方块"],
-       ['"◆  "',"◆","菱形"],['"✓  "',"✓","对勾"],['"➤  "',"➤","箭头"]],
+       ['"◆  "',"◆","菱形"],['"✓  "',"✓","对勾"],['"➤  "',"➤","箭头"],
+       ['"—  "',"—","短横线"],['"★  "',"★","星形"],['"□  "',"□","空心方框"]],
   ol: [["decimal","1.","数字"],["decimal-leading-zero","01.","两位数"],["lower-alpha","a.","小写字母"],
        ["upper-alpha","A.","大写字母"],["lower-roman","i.","小写罗马"],["upper-roman","I.","大写罗马"],
-       ["cjk-ideographic","一、","中文"]]
+       ["cjk-ideographic","一、","中文"],["lower-greek","α.","希腊字母"],["cjk-decimal","一.","中文数字"]]
 };
 
 function lines(ed) {
@@ -79,6 +80,35 @@ export function changeList(target, kind, style, undo) {
     hit.splice(0, 1, ...rows.filter(row => row.list === owner));
   }
   undo();
+  // Keep a single counter for partial marker changes, including imported
+  // start, reversed and li[value] attributes. Do not move the selection.
+  if (style && !remove && hit.every(row => row.list?.localName === kind)) {
+    const groups = new Map();
+    for (const row of hit) {
+      if (!groups.has(row.list)) groups.set(row.list, []);
+      groups.get(row.list).push(row.nodes[0]);
+    }
+    for (const [owner, items] of groups) {
+      const whole = items.length === owner.children.length;
+      if (whole) owner.style.listStyleType = style;
+      for (const li of items) li.style.listStyleType = whole ? "" : style;
+    }
+    finish(ed, range);
+    return true;
+  }
+  // When a list is split around a converted item, retain the original
+  // ordinal on the first untouched item of each resulting fragment.
+  const starts = new Map();
+  for (const owner of new Set(hit.map(row => row.list))) {
+    if (owner?.localName !== "ol") continue;
+    let n = owner.hasAttribute("start") ? owner.start : owner.reversed ? owner.children.length : 1;
+    for (const li of owner.children) {
+      if (li.hasAttribute("value")) n = li.value;
+      starts.set(li, n);
+      n += owner.reversed ? -1 : 1;
+    }
+  }
+  const collapsed = range.collapsed;
   clear();
   // Move the original text nodes, then restore the caret without splitting them.
   const caret = range.collapsed && range.startContainer.nodeType === 3 ? range.startContainer : null;
@@ -95,11 +125,13 @@ export function changeList(target, kind, style, undo) {
       const src = first.parentElement;
       if (first.previousElementSibling) {
         const before = src.cloneNode(false);
+        if (src.reversed && !src.hasAttribute("start")) before.start = starts.get(src.firstElementChild);
         src.before(before);
         while (src.firstChild !== first) before.append(src.firstChild);
       }
       src.before(first);
       if (!src.children.length) src.remove();
+      else if (starts.has(src.firstElementChild)) src.start = starts.get(src.firstElementChild);
     }
     if (remove) {
       if (!row.list) continue;
@@ -142,7 +174,7 @@ export function changeList(target, kind, style, undo) {
     next.collapse(true);
   } else {
     next.selectNodeContents(changed[0]);
-    if (range.collapsed) next.collapse(true);
+    if (collapsed) next.collapse(true);
     else next.setEndAfter(changed.at(-1).lastChild || changed.at(-1));
   }
   const s = getSelection();
