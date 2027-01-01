@@ -1,4 +1,4 @@
-import { changeList, listTarget, styles } from "./lists.js";
+import { alignRows, listKey, changeList, listTarget, styles } from "./lists.js";
 /* 富文本格式行：固定在顶部工具栏下方，只在选中文字时出现
    ------------------------------------------------------------------
    格式全部走 richfmt.js 的纯 DOM 引擎，不再使用 document.execCommand：
@@ -76,7 +76,32 @@ export function markFmtBusy() {
 /* 这些命令没有选中文字时无从下手，给出提示而不是静默失败 */
 const NEED_SELECTION = new Set(["superscript", "subscript", "__brush"]);
 
+let lastInk = "#000000";
+try {
+  const saved = localStorage.getItem("inknote.lastInk");
+  if (/^#[a-f0-9]{6}$/i.test(saved)) lastInk = saved;
+} catch {}
+function showInk() {
+  document.documentElement.style.setProperty("--last-ink", lastInk);
+}
+showInk();
+
+const alignment = { justifyLeft:"left", justifyCenter:"center", justifyRight:"right", justifyFull:"justify" };
+document.addEventListener("beforeinput", e => {
+  const key = { deleteContentBackward:"Backspace", deleteContentForward:"Delete", insertParagraph:"Enter" }[e.inputType];
+  if (key && e.target.matches?.(".b-text")) listKey(e, key, pushUndo);
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.isComposing || !e.target.matches?.(".b-text")) return;
+  if (["Backspace","Delete","Enter","Tab"].includes(e.key)) listKey(e, e.key, pushUndo);
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    const name = {l:"justifyLeft", e:"justifyCenter", r:"justifyRight", j:"justifyFull"}[e.key.toLowerCase()];
+    if (name) { e.preventDefault(); cmd(name); }
+  }
+}, true);
+
 function cmd(name, val, opt = null) {
+  if (alignment[name]) return alignRows(alignment[name], pushUndo);
   markFmtBusy();
   const isSize = name === "__sizeUp" || name === "__sizeDown" || name === "__size";
   // Android WebView 上任何格式异常都必须吞掉：冒泡到原生层会直接闪退。
@@ -113,6 +138,12 @@ function cmd(name, val, opt = null) {
       // 空文字块 / 选区异常：不再静默失败，明确告诉用户怎么让它生效
       toast("没有可调整的文字：先输入文字或选中一段文字，再调字号", "err");
       return false;
+    }
+    if (ok !== false && name === "foreColor" && parseCssRgb(val)) {
+      const { r, g, b } = parseCssRgb(val);
+      lastInk = rgbToHex(r, g, b);
+      showInk();
+      try { localStorage.setItem("inknote.lastInk", lastInk); } catch {}
     }
     syncDirty();
     // 标记"刚做过格式操作"：紧随其后的 Ctrl+Z 交给应用级 undo 撤这一帧。
@@ -225,7 +256,7 @@ function openColorPop(kind, anchor) {
   // 打开颜色弹层时固化选区（之后滑杆/输入框可能把焦点暂时拿走）
   try { markFmtBusy(); if (textSelected()) rf.capture(); } catch {}
   const colors = kind === "ink" ? INK : HI;
-  const init = colorInitialRgb(kind);
+  const init = kind === "ink" ? parseCssRgb(lastInk) : colorInitialRgb(kind);
   const initHex = rgbToHex(init.r, init.g, init.b);
   colorPop = document.createElement("div");
   colorPop.className = "fmt-colorpop";
@@ -381,7 +412,8 @@ const TPL = `
     <i class="fmt-sep"></i>
     ${[["bold","bold","加粗 (Ctrl+B)"],["italic","italic","斜体 (Ctrl+I)"],["underline","underline","下划线 (Ctrl+U)"]]
       .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
-    <button class="fmt-btn" data-c="ink" title="文字颜色">${icon("color")}</button>
+    <button class="fmt-btn" data-c="ink" title="应用上次使用的文字颜色">${icon("color")}</button>
+    <button class="list-arrow" data-c="inkPalette" title="选择文字颜色" aria-label="选择文字颜色">▾</button>
     <button class="fmt-btn" data-c="hilite" title="高亮颜色">${icon("hilite")}</button>
     <i class="fmt-sep"></i>
     <button class="fmt-btn" data-c="insertUnorderedList" title="项目符号">${icon("ul")}</button>
@@ -403,7 +435,7 @@ const TPL_M = `
     <i class="fmt-sep"></i>
     ${[["bold","bold","加粗"],["italic","italic","斜体"],["underline","underline","下划线"]]
       .map(([c,ic,t]) => `<button class="fmt-btn" data-c="${c}" title="${t}">${icon(ic)}</button>`).join("")}
-    <button class="fmt-btn" data-c="ink" title="文字颜色">${icon("color")}</button>
+    <button class="fmt-btn" data-c="ink" title="应用上次文字颜色，在更多格式中选色">${icon("color")}</button>
     <button class="fmt-btn fmt-more-btn" data-c="__more" title="更多格式（样式 / 字体 / 高亮 / 列表 / 对齐 / 插入）" aria-haspopup="true">⋯</button>
   `;
 
@@ -542,7 +574,7 @@ function bindBar(box) {
     btn.onmousedown = btn.onpointerdown = e => { e.preventDefault(); markFmtBusy(); };
     btn.onclick = e => { e.stopPropagation(); openLists(btn, btn.dataset.list); };
   });
-  box.querySelectorAll(".fmt-btn").forEach((btn) => {
+  box.querySelectorAll('.fmt-btn, [data-c="inkPalette"]').forEach((btn) => {
     // 触屏上 blur 由 pointerdown 触发，只挡 mousedown 不够；两种都挡住才能保住选区
     const keepFocus = (e) => { e.preventDefault(); markFmtBusy(); if (textSelected()) rf.capture(); };
     btn.onmousedown = keepFocus;
@@ -562,6 +594,8 @@ function bindBar(box) {
       }
       closeColorPop();
       let ok = true;
+      if (c === "inkPalette") { openColorPop("ink", btn); return; }
+      if (c === "ink" && (box.id === "fmt-row" || box.id === "m-fmt")) { cmd("foreColor", lastInk); return; }
       if (c === "hilite" || c === "ink") { openColorPop(c, btn); return; }
       if (c === "__copy") {
         const sel = String(getSelection() || "");

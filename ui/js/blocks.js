@@ -504,7 +504,7 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
   ed.addEventListener("focus", () => { S.editingBlock = b.id; el.classList.add("is-active", "is-editing"); el.classList.remove("is-object"); });
   // 打字/删字/输入法上屏前压一帧撤销快照（连续输入按 800ms 停顿分组）；Ctrl+Z 走应用级撤销
   ed.addEventListener("beforeinput", (e) => {
-    if (e.inputType && /^history(Undo|Redo)$/.test(e.inputType)) return;
+    if (e.defaultPrevented || (e.inputType && /^history(Undo|Redo)$/.test(e.inputType))) return;
     pushUndoGrouped(`text:${b.id}`);
   });
   ed.addEventListener("input", () => {
@@ -512,7 +512,14 @@ function bindTextEditor(ed, b, el, keepEmpty = false) {
     scheduleTextSync();
     queueLiftInlineImages(ed, b);
   });
-  ed.addEventListener("blur", () => {
+  ed.addEventListener("blur", (e) => {
+    // 页内查找暂时接管焦点，保留原文字节点以便 Esc 恢复选区。
+    if (e.relatedTarget?.closest?.("#page-find")) {
+      S.editingBlock = null;
+      el.classList.remove("is-editing");
+      b.html = readEditorHtml(ed);
+      return;
+    }
     // 正在点顶部格式栏（字体/颜色/加粗…）：此时 blur 会重建 DOM、把选区变成孤儿节点，
     // 表现为「选中文字编辑格式会闪跳」。保护窗口内只同步数据，不重建 DOM。
     if (Date.now() < (window.__fmtBusyUntil || 0)) {

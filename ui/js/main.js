@@ -1,3 +1,4 @@
+import { openFind, closeFind } from "./find.js";
 /* 应用入口：工具栏、搜索、模板、导入导出、快捷键、拖放 */
 
 // 平台标记：Android 统一用内嵌思源黑体，避免系统字体回退造成中英混排错乱
@@ -517,8 +518,22 @@ function showChangelog() {
     title: "更新内容",
     wide: true,
     body: `<p class="changelog-tip">按版本从新到旧排列。更早的记录见项目根目录 CHANGELOG.md。</p>${body}`,
-    foot: `<button class="btn primary" data-k="ok">关闭</button>`,
-    onMount: (b, f) => (f.querySelector('[data-k="ok"]').onclick = () => closeModal()),
+    foot: `<button class="btn" data-k="ok">关闭</button>
+           <button class="btn primary" data-k="check-update">检查更新</button>`,
+    onMount: (_, f) => {
+      f.querySelector('[data-k="ok"]').onclick = () => closeModal();
+      const check = f.querySelector('[data-k="check-update"]');
+      check.onclick = async () => {
+        check.disabled = true;
+        check.textContent = "正在检查…";
+        try {
+          await checkForUpdate(true, () => check.isConnected && !$("#modal-overlay").hidden);
+        } finally {
+          check.disabled = false;
+          check.textContent = "检查更新";
+        }
+      };
+    },
   });
 }
 window.__inkChangelog = showChangelog;
@@ -543,7 +558,7 @@ function showShortcuts() {
   openModal({
     title: "快捷键",
     body: `<div style="font-size:13px;line-height:2">
-      Ctrl+T 插入本地表格 · Ctrl+F 全局搜索 · Ctrl+Z/Y 撤销/重做<br>
+      Ctrl+T 插入本地表格 · Ctrl+F 页内查找 · Ctrl+Shift+F 全局搜索 · Ctrl+Z/Y 撤销/重做<br>
       Ctrl+B/I/U 加粗/斜体/下划线 · Ctrl+S 立即保存<br>
       空格+拖拽 平移画布 · Ctrl+滚轮 缩放
     </div>`,
@@ -879,6 +894,7 @@ function closeSearch() {
 }
 
 function openSearch() {
+  closeFind();
   const ov = $("#search-overlay");
   if (ov) ov.hidden = false;
   const input = $("#search-input");
@@ -1630,7 +1646,9 @@ function bindKeys() {
     }
     if (mod && e.key.toLowerCase() === "f") {
       e.preventDefault();
-      openSearch();
+      if (!$("#modal-overlay").hidden) return;
+      if (e.shiftKey) { closeFind(); openSearch(); }
+      else if ($("#search-overlay").hidden) openFind();
       return;
     }
     if (mod && e.key.toLowerCase() === "t") {
