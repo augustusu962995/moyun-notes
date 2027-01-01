@@ -1,3 +1,4 @@
+import { openFind } from "./find.js";
 /* =====================================================================
    移动端外壳（Material Design 3 · compact 断点）
    - Bottom navigation bar 切换「笔记本 / 页面 / 搜索 / 模板」
@@ -203,6 +204,7 @@ export function initShell() {
       { label: "云同步与配对", icon: "cloud", run: () => openSyncModal() },
       { label: "模板库", icon: "template", run: () => $('[data-rail="templates"]')?.click() },
       { label: "快速上手", icon: "star", run: () => window.__inkQuickStart?.() },
+      { label: "页内查找", icon: "search", run: openFind },
       { label: "检查更新", icon: "refresh", run: () => checkForUpdate(true) },
       { label: "更新内容", icon: "history", run: () => window.__inkChangelog?.() },
       { label: "软件更新设置", icon: "cloud", run: () => openUpdateSourceModal() },
