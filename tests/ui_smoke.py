@@ -473,9 +473,9 @@ def main():
           key('e',true);
           o.align = beta.style.textAlign === 'center' && !ed.querySelector('li').style.textAlign;
           key('Tab');
-          o.indent = beta.style.marginInlineStart === '2em';
+          o.indent = ed.querySelector('ul > li > ul > li') === beta && sel.anchorNode === beta.firstChild;
           key('Backspace');
-          o.outdent = !beta.style.marginInlineStart && beta.isConnected;
+          o.outdent = beta.parentElement === ed.firstChild && !ed.querySelector('li ul');
           key('Backspace');
           o.keep = ed.lastChild.nodeName === 'DIV' && ed.lastChild.textContent === 'Beta';
           ed.innerHTML = '<ol><li>One</li><li>Two</li><li>Three</li></ol>';
@@ -483,6 +483,17 @@ def main():
           sel.setBaseAndExtent(rows[0].firstChild,0,rows[1].firstChild,3);
           key('Delete');
           o.multi = ed.innerHTML === '<ol><li>Three</li></ol>';
+          ed.innerHTML = '<ol><li>A</li><li>B</li><li>C</li><li>D</li></ol>';
+          const [a,b,c,d] = ed.querySelectorAll("li");
+          sel.setBaseAndExtent(b.firstChild,0,c.firstChild,1);
+          key("Tab");
+          o.children = ed.firstChild.children.length === 2 && b.parentElement.parentElement === a && c.parentElement === b.parentElement;
+          sel.collapse(b.firstChild,0);
+          key("Tab",false,true);
+          o.promote = ed.textContent === 'ABCD' && c.parentElement.parentElement === b && b.nextElementSibling === d;
+          sel.collapse(c.firstChild,0);
+          key("Backspace");
+          o.promoteAgain = ed.firstChild.children.length === 4 && !ed.querySelector("li ol") && sel.anchorNode === c.firstChild;
           ed.innerHTML = '<ul><li> 前缀</li><li>甲<br>乙</li></ul>';
           const spaced = ed.querySelector("li");
           sel.collapse(spaced.firstChild,1);
@@ -607,6 +618,27 @@ def main():
           o.empty = !!left.querySelector("ol>li>br");
           sel.setBaseAndExtent(left,0,right,1);
           o.cross = !listTarget();
+          const store = await import("./js/store.js");
+          const brush = () => {
+            if (!document.querySelector('.fmt-more-pop [data-c="__brush"]')) click('[data-c="__more"]');
+            document.querySelector('.fmt-more-pop [data-c="__brush"]').click();
+          };
+          left.innerHTML = '<strong><span style="color:#123456"><em>样式</em></span></strong>';
+          left.focus(); sel.selectAllChildren(left);
+          const depth = store.S.undo.length;
+          store.S.redo.push({label:"brush-test"});
+          brush();
+          o.sample = rf.brushArmed() && store.S.undo.length === depth && store.S.redo.at(-1)?.label === "brush-test";
+          if (store.S.redo.at(-1)?.label === "brush-test") store.S.redo.pop();
+          left.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+          o.cancel = !rf.brushArmed();
+          brush();
+          right.focus(); sel.selectAllChildren(right);
+          brush();
+          const tn = document.createTreeWalker(right,NodeFilter.SHOW_TEXT).nextNode();
+          const cs = getComputedStyle(tn.parentElement);
+          o.painted = !rf.brushArmed() && cs.color === "rgb(18, 52, 86)" && Number(cs.fontWeight)>=600 && cs.fontStyle==="italic";
+          right.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
           left.remove(); right.remove();
           return JSON.stringify(o);
         })()""", True))
@@ -2953,7 +2985,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
             and v82.get("hasCheck") is True and v82.get("checking") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.89"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.90"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
             and v82.get("v83Sections") == "新功能|改进|修复"
