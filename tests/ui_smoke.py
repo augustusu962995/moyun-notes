@@ -586,6 +586,22 @@ def main():
           sel.collapse(left.querySelectorAll("li")[1].firstChild,0);
           changeList(listTarget(),"ol","none",()=>{});
           o.reverse = left.firstChild.start === 3 && left.lastChild.start === 1 && left.children[1].tagName === "DIV";
+          left.innerHTML='<ol start="4"><li>甲</li><li value="8">乙</li></ol><div>说明</div><ol start="3"><li value="6">丙</li><li>丁</li></ol>';
+          const resumed = left.lastChild;
+          const choose = title => {
+            click('[data-list="ol"]');
+            document.querySelector('.list-gallery [title="'+title+'"]')?.click();
+          };
+          sel.collapse(resumed.firstChild.firstChild,1);
+          choose("继续上一编号");
+          o.resume = resumed.start === 9 && !resumed.firstChild.hasAttribute("value") && sel.anchorOffset===1;
+          choose("从 1 重新开始");
+          o.restart = resumed.start === 1 && left.firstChild.start === 4;
+          sel.collapse(resumed.lastChild.firstChild,0);
+          choose("从 1 重新开始");
+          o.midRestart = resumed.lastChild.value === 1 && rf.sanitizeHtml(left.innerHTML).includes('value="1"');
+          choose("继续上一编号");
+          o.midResume = !resumed.lastChild.hasAttribute("value") && right.textContent === 'untouched';
           left.innerHTML=""; sel.collapse(left,0);
           changeList(listTarget(),"ol",null,()=>{});
           o.empty = !!left.querySelector("ol>li>br");
@@ -2937,7 +2953,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
             and v82.get("hasCheck") is True and v82.get("checking") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.88"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.89"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
             and v82.get("v83Sections") == "新功能|改进|修复"
