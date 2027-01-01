@@ -1,4 +1,4 @@
-import { alignRows, listKey, changeList, listTarget, styles } from "./lists.js";
+import { numberingContext, renumber, alignRows, listKey, changeList, listTarget, styles } from "./lists.js";
 /* 富文本格式行：固定在顶部工具栏下方，只在选中文字时出现
    ------------------------------------------------------------------
    格式全部走 richfmt.js 的纯 DOM 引擎，不再使用 document.execCommand：
@@ -563,6 +563,24 @@ function openLists(anchor, kind) {
       changeList(target, kind, value, pushUndo);
     };
     pop.append(option);
+  }
+  const counter = kind === "ol" && numberingContext(target);
+  if (counter) {
+    for (const restart of [true, false]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = restart ? "从 1 重新开始" : "继续上一编号";
+      button.title = button.textContent;
+      button.disabled = !restart && !counter.canContinue;
+      if (button.disabled) button.title = "当前文本块中没有可接续的编号";
+      button.onmousedown = e => e.preventDefault();
+      button.onclick = () => {
+        markFmtBusy();
+        closeMorePop();
+        renumber(target, restart, pushUndo);
+      };
+      pop.append(button);
+    }
   }
   placePop(pop, { getBoundingClientRect: () => bounds });
 }

@@ -68,6 +68,51 @@ function selectedRows(target) {
   return { ed, range, rows, hit };
 }
 
+// Native HTML counters can start at any integer, run backwards and
+// contain individual li[value] overrides. Only count direct list items.
+function ordinals(owner) {
+  const items = [...owner.children].filter(el => el.localName === "li");
+  let n = owner.hasAttribute("start") ? owner.start : owner.reversed ? items.length : 1;
+  return items.map(li => {
+    if (li.hasAttribute("value")) n = li.value;
+    const pair = [li, n];
+    n += owner.reversed ? -1 : 1;
+    return pair;
+  });
+}
+
+export function numberingContext(target) {
+  const selected = selectedRows(target);
+  const owner = selected?.hit?.[0]?.list;
+  if (owner?.localName !== "ol" || selected.hit.some(row => row.list !== owner)) return null;
+  const item = selected.hit[0].nodes[0];
+  if (item.localName !== "li" || item.querySelector("ol,ul")) return null;
+  const inside = !!item.previousElementSibling;
+  let previous = owner.previousElementSibling;
+  while (previous && !previous.matches("ol")) previous = previous.previousElementSibling;
+  const end = !inside && previous ? ordinals(previous).at(-1) : null;
+  const continuation = end ? end[1] + (previous.reversed ? -1 : 1) : null;
+  const canContinue = inside ? item.hasAttribute("value") :
+    continuation !== null && continuation >= -2147483648 && continuation <= 2147483647;
+  return { owner, item, inside, continuation, canContinue };
+}
+
+export function renumber(target, restart, undo) {
+  const ctx = numberingContext(target);
+  if (!ctx || (!restart && !ctx.canContinue)) return false;
+  const { owner, item, inside, continuation } = ctx;
+  undo();
+  if (inside) {
+    if (restart) item.value = 1;
+    else item.removeAttribute("value");
+  } else {
+    owner.start = restart ? 1 : continuation;
+    item.removeAttribute("value");
+  }
+  finish(target.ed, target.range);
+  return true;
+}
+
 export function changeList(target, kind, style, undo) {
   const selected = selectedRows(target);
   if (!selected) return false;
@@ -101,12 +146,7 @@ export function changeList(target, kind, style, undo) {
   const starts = new Map();
   for (const owner of new Set(hit.map(row => row.list))) {
     if (owner?.localName !== "ol") continue;
-    let n = owner.hasAttribute("start") ? owner.start : owner.reversed ? owner.children.length : 1;
-    for (const li of owner.children) {
-      if (li.hasAttribute("value")) n = li.value;
-      starts.set(li, n);
-      n += owner.reversed ? -1 : 1;
-    }
+    for (const [li, n] of ordinals(owner)) starts.set(li, n);
   }
   const collapsed = range.collapsed;
   clear();
