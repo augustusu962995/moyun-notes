@@ -45,7 +45,7 @@ function lines(ed) {
   return rows;
 }
 
-export function changeList(target, kind, style, undo) {
+function selectedRows(target) {
   if (!target) return false;
   const { ed, range } = target;
   if (!ed.isConnected || !ed.contains(range.commonAncestorContainer)) return false;
@@ -64,6 +64,13 @@ export function changeList(target, kind, style, undo) {
     if (row) hit.push(row);
   }
   if (!hit.length && rows.length) return false;
+  return { ed, range, rows, hit };
+}
+
+export function changeList(target, kind, style, undo) {
+  const selected = selectedRows(target);
+  if (!selected) return false;
+  const { ed, range, rows, hit } = selected;
   const remove = style === "none" || (!style && hit.length && hit.every(x => x.list?.localName === kind));
   if (remove && !hit.some(x => x.list)) return false;
   // With only a caret, changing the marker updates the list as a unit.
@@ -99,6 +106,7 @@ export function changeList(target, kind, style, undo) {
       const div = document.createElement("div");
       div.style.cssText = first.style.cssText;
       div.style.removeProperty("list-style-type");
+      div.style.removeProperty("list-style-position");
       div.append(...first.childNodes);
       first.replaceWith(div);
       changed.push(div);
@@ -143,4 +151,101 @@ export function changeList(target, kind, style, undo) {
   ed.dispatchEvent(new Event("input", { bubbles: true }));
   window.__fmtUndoArmed = Date.now();
   return true;
+}
+
+function finish(ed, range) {
+  clear();
+  ed.focus({ preventScroll: true });
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+  ed.dispatchEvent(new Event("input", { bubbles: true }));
+  window.__fmtUndoArmed = Date.now();
+}
+
+export function alignRows(value, undo) {
+  const selected = selectedRows(listTarget());
+  if (!selected?.hit.length) return false;
+  const { ed, range, hit } = selected;
+  const { startContainer: a, endContainer: b, startOffset: x, endOffset: y } = range;
+  undo();
+  for (const row of hit) {
+    let el = row.nodes[0];
+    if (!row.list && !row.block) {
+      el = document.createElement("div");
+      row.nodes[0].before(el);
+      el.append(...row.nodes);
+    }
+    el.style.textAlign = value;
+    if (row.list) {
+      el.style.listStylePosition = ["center","right"].includes(value) ? "inside" : "";
+      for (const p of el.querySelectorAll(":scope > div, :scope > p")) p.style.textAlign = value;
+    }
+  }
+  if (a !== ed && b !== ed) {
+    range.setStart(a, x);
+    range.setEnd(b, y);
+  }
+  finish(ed, range);
+  return true;
+}
+
+const blank = node => !node.querySelector("img,video,audio,table,svg,hr,ul,ol") &&
+  !node.textContent.replace(/[\s\u200b\ufeff]/g, "");
+
+export function listKey(e, key, undo) {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.shiftKey && key !== "Tab")) return;
+  const target = listTarget();
+  if (!target || target.ed !== e.target || !e.cancelable) return;
+  const selected = selectedRows(target);
+  if (!selected?.hit.length || !selected.hit.every(row => row.list)) return;
+  const { ed, range, hit } = selected;
+  const items = hit.map(row => row.nodes[0]);
+  const first = items[0], last = items.at(-1);
+  if (range.collapsed && !first.contains(range.startContainer)) return;
+  if (items.some(li => li.querySelector("ul,ol"))) return;
+  const margins = items.map(el => parseFloat(el.style.marginInlineStart) || 0);
+  const indent = delta => {
+    e.preventDefault();
+    undo();
+    items.forEach((el,i) => {
+      const n = Math.min(16, Math.max(0, margins[i] + delta * 2));
+      el.style.marginInlineStart = n ? n + "em" : "";
+    });
+    finish(ed, range);
+  };
+  if (key === "Tab") {
+    if (!e.shiftKey || margins.some(Boolean)) indent(e.shiftKey ? -1 : 1);
+    return;
+  }
+  const edgeEmpty = (li, start) => {
+    const r = document.createRange();
+    r.selectNodeContents(li);
+    const node = start ? range.startContainer : range.endContainer;
+    if (!li.contains(node)) return !range.collapsed;
+    if (start) r.setEnd(node, range.startOffset);
+    else r.setStart(node, range.endOffset);
+    return blank(r.cloneContents());
+  };
+  if (!range.collapsed) {
+    if (key === "Enter" || first.parentNode !== last.parentNode ||
+        !edgeEmpty(first,true) || !edgeEmpty(last,false)) return;
+  } else if (!blank(first) && (key !== "Backspace" || !edgeEmpty(first,true))) return;
+  e.preventDefault();
+  if (range.collapsed) {
+    if (margins[0]) return indent(-1);
+    if (!blank(first) || key === "Enter") return changeList(target, first.parentNode.localName, "none", undo);
+  }
+  undo();
+  const owner = first.parentNode;
+  const next = last.nextElementSibling, prev = first.previousElementSibling;
+  items.forEach(li => li.remove());
+  let dest = next || prev;
+  if (!dest) {
+    dest = document.createElement("div");
+    dest.append(document.createElement("br"));
+    owner.replaceWith(dest);
+  }
+  range.selectNodeContents(dest);
+  range.collapse(!prev || !!next);
+  finish(ed, range);
 }
