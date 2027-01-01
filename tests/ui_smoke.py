@@ -198,7 +198,7 @@ def main():
         c.ev("document.querySelector('.fmt-more-pop .fmt-btn[data-c=\"justifyCenter\"]').click()")
         time.sleep(0.2)
         html2 = c.ev("document.querySelector('.b-text[contenteditable]').innerHTML")
-        checks.append(("caret only -> align center whole block", "text-align: center" in html2, html2[:90]))
+        checks.append(("caret only -> align current paragraph", "text-align: center" in html2, html2[:90]))
         # 面板现在不会因命令自动收起：用完按 Esc 关闭，避免影响后续用例
         c.ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
 
@@ -457,6 +457,60 @@ def main():
             and all(x in fmt.get("labels", []) for x in ["删除线", "上标", "居中", "分散对齐", "日期时间", "文字色", "高亮"])
             and fmt.get("sizeSel") == 1 and fmt.get("inView") and fmt.get("stillOpen") and fmt.get("stillOpen2")
             and fmt.get("closed") and ("<s>" in fmt.get("after", "") or "line-through" in fmt.get("after", "")), fmt))
+
+        editing = json.loads(c.ev(r"""(() => {
+          const host = document.createElement('div');
+          host.innerHTML = '<div class="b-text" contenteditable="true"><ul><li>Alpha</li><li><br></li><li>Beta</li></ul></div><div class="b-text">Test<b>Find.86</b></div><table><tr><td>testfind.86</td></tr></table>';
+          document.querySelector('#blocks').append(host);
+          const ed = host.firstChild, sel = getSelection(), o = {};
+          const key = (key,ctrlKey=false,shiftKey=false) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key,ctrlKey,shiftKey,bubbles:true,cancelable:true}));
+          ed.focus();
+          sel.collapse(ed.querySelectorAll('li')[1],0);
+          key('Backspace');
+          o.empty = ed.querySelectorAll('li').length === 2;
+          const beta = ed.querySelector('li:last-child');
+          sel.collapse(beta.firstChild,0);
+          key('e',true);
+          o.align = beta.style.textAlign === 'center' && !ed.querySelector('li').style.textAlign;
+          key('Tab');
+          o.indent = beta.style.marginInlineStart === '2em';
+          key('Backspace');
+          o.outdent = !beta.style.marginInlineStart && beta.isConnected;
+          key('Backspace');
+          o.keep = ed.lastChild.nodeName === 'DIV' && ed.lastChild.textContent === 'Beta';
+          ed.innerHTML = '<ol><li>One</li><li>Two</li><li>Three</li></ol>';
+          const rows = ed.querySelectorAll('li');
+          sel.setBaseAndExtent(rows[0].firstChild,0,rows[1].firstChild,3);
+          key('Delete');
+          o.multi = ed.innerHTML === '<ol><li>Three</li></ol>';
+          ed.innerHTML = '<ul><li><br></li></ul>';
+          sel.collapse(ed.querySelector('li'),0);
+          key('Enter');
+          o.exit = !ed.querySelector('li');
+          const html = host.innerHTML;
+          key('f',true);
+          const input = document.querySelector('#page-find input');
+          if (input) {
+            input.value = 'testfind.86';
+            input.dispatchEvent(new Event('input'));
+            const count = () => input.nextElementSibling.textContent;
+            o.matches = count() === '1/2' && CSS.highlights.get('find-all').size === 2;
+            key('Enter'); o.next = count() === '2/2';
+            key('Enter',false,true); o.prev = count() === '1/2';
+            key('Escape');
+            o.restore = !document.querySelector('#page-find') && document.activeElement === ed && host.innerHTML === html;
+          } else o.matches = false;
+          host.remove();
+          const real = document.querySelector('.b-text[contenteditable]');
+          real.focus();
+          const text = document.createTreeWalker(real,NodeFilter.SHOW_TEXT).nextNode();
+          sel.collapse(text,1);
+          key('f',true);
+          key('Escape');
+          o.caret = document.activeElement === real && sel.anchorNode === text && sel.anchorOffset === 1;
+          return JSON.stringify(o);
+        })()"""))
+        checks.append(("List deletion, alignment, indentation and page find", all(editing.values()), editing))
 
         lists = json.loads(c.ev("""(async () => {
           const rf = await import('./js/richfmt.js');
@@ -1189,7 +1243,7 @@ def main():
           const sl = getSelection(); sl.removeAllRanges(); sl.addRange(rg);
           document.dispatchEvent(new Event('selectionchange'));
           await new Promise(r=>setTimeout(r,260));
-          const ink = document.querySelector('#fmt-row .fmt-btn[data-c="ink"]');
+          const ink = document.querySelector('#fmt-row [data-c="inkPalette"]');
           o.rowVisible = !!ink && !ink.disabled;
           ink.click();
           await new Promise(r=>setTimeout(r,120));
@@ -1214,13 +1268,14 @@ def main():
           await new Promise(r=>setTimeout(r,160));
           o.popClosed = !document.querySelector('.fmt-colorpop');
           const styled = ed.querySelector('span');
+          o.remembered = localStorage.getItem("inknote.lastInk") === "#123456";
           o.spanStyle = styled ? (styled.getAttribute('style') || '') : '';
           o.selText = String(getSelection());
           o.applied = /rgb\\s*\\(\\s*18,\\s*52,\\s*86\\s*\\)|#123456/i.test(o.spanStyle);
           return JSON.stringify(o);
         })()""", True))
         checks.append(("v1.3.64 RGB color picker: 40 swatches, RGB sliders/number/hex, apply #123456 to selection",
-            v64b.get("rowVisible") and v64b.get("hasPop") and v64b.get("swatches", 0) >= 40
+            v64b.get("remembered") and v64b.get("rowVisible") and v64b.get("hasPop") and v64b.get("swatches", 0) >= 40
             and v64b.get("ranges") == 3 and v64b.get("nums") == 3
             and v64b.get("hexAfter") == "#123456" and str(v64b.get("chipBg", "")).replace(" ", "").lower() in ("rgb(18,52,86)", "#123456")
             and v64b.get("slidersAfterHex") == "171,205,239"
@@ -2824,6 +2879,10 @@ window.__inkFrames = [];
           o.v83Sections = Array.from(list[0]?.querySelectorAll('.upd-sec h5') || []).map(x => x.textContent.trim()).join('|');
           o.scrollable = (document.querySelector('#modal-overlay .changelog-list')?.scrollHeight || 0) > 300;
           o.hasNotes = list.every(x => (x.querySelector('.upd-ver-body')?.textContent || '').length > 10);
+          const check = document.querySelector('#modal-foot [data-k="check-update"]');
+          o.hasCheck = check?.textContent === '检查更新';
+          check?.click();
+          o.checking = check?.disabled && check.textContent === '正在检查…';
           document.querySelector('#modal-foot [data-k="ok"]')?.click();
           await wait(100);
           o.closed = document.querySelector('#modal-overlay').hidden === true;
@@ -2838,8 +2897,9 @@ window.__inkFrames = [];
           return JSON.stringify(o);
         })()""", True))
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
-            v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容" and v82.get("clickable") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.85"
+            v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
+            and v82.get("hasCheck") is True and v82.get("checking") is True
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.86"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
             and v82.get("v83Sections") == "新功能|改进|修复"
