@@ -458,7 +458,7 @@ def main():
             and fmt.get("sizeSel") == 1 and fmt.get("inView") and fmt.get("stillOpen") and fmt.get("stillOpen2")
             and fmt.get("closed") and ("<s>" in fmt.get("after", "") or "line-through" in fmt.get("after", "")), fmt))
 
-        editing = json.loads(c.ev(r"""(() => {
+        editing = json.loads(c.ev(r"""(async () => {
           const host = document.createElement('div');
           host.innerHTML = '<div class="b-text" contenteditable="true"><ul><li>Alpha</li><li><br></li><li>Beta</li></ul></div><div class="b-text">Test<b>Find.86</b></div><table><tr><td>testfind.86</td></tr></table>';
           document.querySelector('#blocks').append(host);
@@ -483,6 +483,18 @@ def main():
           sel.setBaseAndExtent(rows[0].firstChild,0,rows[1].firstChild,3);
           key('Delete');
           o.multi = ed.innerHTML === '<ol><li>Three</li></ol>';
+          ed.innerHTML = '<ul><li> 前缀</li><li>甲<br>乙</li></ul>';
+          const spaced = ed.querySelector("li");
+          sel.collapse(spaced.firstChild,1);
+          key("Backspace");
+          o.space = spaced.isConnected && spaced.textContent === " 前缀";
+          const soft = ed.querySelector("li:last-child");
+          sel.collapse(soft.lastChild,0);
+          key("Backspace");
+          o.softBreak = soft.isConnected && soft.querySelector("br") !== null;
+          sel.setBaseAndExtent(spaced.firstChild,1,soft.lastChild,1);
+          key("Delete");
+          o.partial = spaced.isConnected && soft.isConnected;
           ed.innerHTML = '<ul><li><br></li></ul>';
           sel.collapse(ed.querySelector('li'),0);
           key('Enter');
@@ -496,10 +508,23 @@ def main():
             const count = () => input.nextElementSibling.textContent;
             o.matches = count() === '1/2' && CSS.highlights.get('find-all').size === 2;
             key('Enter'); o.next = count() === '2/2';
+            const added = document.createTextNode(' testfind.86');
+            host.children[1].append(added);
+            await new Promise(resolve => setTimeout(resolve, 230));
+            o.keepCurrent = count() === '3/3' && [...CSS.highlights.get('find-current')][0].startContainer.parentElement.tagName === 'TD';
+            added.remove();
+            await new Promise(resolve => setTimeout(resolve, 230));
             key('Enter',false,true); o.prev = count() === '1/2';
             key('Escape');
             o.restore = !document.querySelector('#page-find') && document.activeElement === ed && host.innerHTML === html;
           } else o.matches = false;
+          key('f',true);
+          const other = host.children[1];
+          other.contentEditable = "true";
+          other.focus();
+          sel.collapse(other.firstChild,2);
+          key("Escape");
+          o.findEsc = !document.querySelector('#page-find') && document.activeElement === other && sel.anchorOffset === 2;
           host.remove();
           const real = document.querySelector('.b-text[contenteditable]');
           real.focus();
@@ -509,7 +534,7 @@ def main():
           key('Escape');
           o.caret = document.activeElement === real && sel.anchorNode === text && sel.anchorOffset === 1;
           return JSON.stringify(o);
-        })()"""))
+        })()""", True))
         checks.append(("List deletion, alignment, indentation and page find", all(editing.values()), editing))
 
         lists = json.loads(c.ev("""(async () => {
@@ -2899,7 +2924,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
             and v82.get("hasCheck") is True and v82.get("checking") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.86"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.87"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
             and v82.get("v83Sections") == "新功能|改进|修复"
