@@ -252,7 +252,7 @@ function fromBuiltin() {
 
 /** 依次尝试多个更新源，返回首个成功结果；全部失败时用内置清单兜底。 */
 let lastUpdateError = null;
-export async function checkUpdateAny() {
+export async function checkUpdateAny(onUnavailable) {
   const urls = getUpdateUrls();
   lastUpdateError = null;
   for (const src of urls) {
@@ -272,16 +272,18 @@ export async function checkUpdateAny() {
     info.current = cur;
     return info;
   }
-  // 内置清单也不比当前新：视为"已是最新"（在线源暂时不可用，但不打扰用户）
+  onUnavailable?.();
   return null;
 }
 export function getLastUpdateError() { return lastUpdateError; }
 
-export async function checkForUpdate(manual = false) {
+export async function checkForUpdate(manual = false, isActive = () => true) {
   try {
-    const info = await checkUpdateAny();
+    let unavailable = false;
+    const info = await checkUpdateAny(() => { unavailable = true; });
     const ready = loadReady();
     const cur = await currentVersion();
+    if (!isActive()) return;
     if (ready?.path && versionNewer(ready.version, cur) && (!info || !versionNewer(info.version, ready.version))) {
       showReadyModal(ready); // 已有下载好的包：直接给安装入口，不重复下载
       return;
@@ -291,10 +293,11 @@ export async function checkForUpdate(manual = false) {
       else if (autoDownloadEnabled()) silentDownload(info);
       else showUpdateModal(info);
     } else if (manual) {
-      toast(`已是最新版本 v${cur}`, "ok");
+      if (unavailable) toast("无法连接更新服务器，请稍后重试", "err");
+      else toast(`已是最新版本 v${cur}`, "ok");
     }
   } catch (e) {
-    if (manual) toast(`检查更新失败：${e}`, "err");
+    if (manual && isActive()) toast(`检查更新失败：${e}`, "err");
   }
 }
 
