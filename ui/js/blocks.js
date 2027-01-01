@@ -621,8 +621,12 @@ export function maybeAutoTitle() {
   emit("structure");
 }
 
-const scheduleTextSync = debounce(() => {
+// 立即记录编辑，只有面板渲染与标题推断可以延后。
+function scheduleTextSync() {
   markDirty();
+  refreshTextUi();
+}
+const refreshTextUi = debounce(() => {
   if (S.panelOpen) renderPanel(); // 右侧面板收起时不必每次输入都重建标签/反链/统计 DOM
   maybeAutoTitle();
   growSheet();

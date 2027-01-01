@@ -1,3 +1,4 @@
+import { changeList, listTarget, styles } from "./lists.js";
 /* 富文本格式行：固定在顶部工具栏下方，只在选中文字时出现
    ------------------------------------------------------------------
    格式全部走 richfmt.js 的纯 DOM 引擎，不再使用 document.execCommand：
@@ -134,8 +135,8 @@ function editing() {
 }
 
 function activeEditor() {
-  const ed = rf.currentEditor();
-  if (ed && ed.isConnected) return ed;
+  const focus = document.activeElement?.closest(".b-text[contenteditable]");
+  if (focus) return focus;
   const sel = getSelection();
   if (sel.rangeCount && sel.anchorNode) {
     const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
@@ -384,7 +385,9 @@ const TPL = `
     <button class="fmt-btn" data-c="hilite" title="高亮颜色">${icon("hilite")}</button>
     <i class="fmt-sep"></i>
     <button class="fmt-btn" data-c="insertUnorderedList" title="项目符号">${icon("ul")}</button>
+    <button class="list-arrow" data-list="ul" title="项目符号样式" aria-label="项目符号样式" aria-haspopup="true">▾</button>
     <button class="fmt-btn" data-c="insertOrderedList" title="编号列表">${icon("ol")}</button>
+    <button class="list-arrow" data-list="ol" title="编号列表样式" aria-label="编号列表样式" aria-haspopup="true">▾</button>
     <button class="fmt-btn fmt-more-btn" data-c="__more" title="更多格式（字体 / 段落 / 插入）" aria-haspopup="true">⋯</button>
   `;
 
@@ -462,6 +465,8 @@ const MORE_TPL = `
             <option value="2.5">2.5 倍</option>
           </select>
         </label>
+        <button class="fmt-chip" data-list="ul">• 项目符号 ▾</button>
+        <button class="fmt-chip" data-list="ol">1. 编号 ▾</button>
         ${iconChip("__multilevel", "ul", "多级列表", "多级列表")}
         ${iconChip("outdent", "outdent", "减少缩进", "减少缩进")}
         ${iconChip("indent", "indent", "增加缩进", "增加缩进")}
@@ -501,9 +506,42 @@ function openMorePop(anchor) {
   // 面板保持打开：可连续点多个格式按钮 / 改多个下拉，点面板外、按 Esc 或再点「⋯」才收起
 }
 
+function openLists(anchor, kind) {
+  const target = listTarget();
+  if (!target) return toast("请先点进要编辑的段落");
+  const bounds = anchor.getBoundingClientRect();
+  closeMorePop();
+  closeColorPop();
+  const pop = morePop = document.createElement("div");
+  pop.className = "fmt-more-pop list-gallery";
+  const heading = document.createElement("strong");
+  heading.textContent = kind === "ul" ? "项目符号" : "编号";
+  pop.append(heading);
+  for (const [value, sample, label] of [...styles[kind], ["none", "—", "取消列表"]]) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.title = label;
+    const preview = document.createElement("b");
+    preview.textContent = sample;
+    option.append(preview, label);
+    option.onmousedown = e => e.preventDefault();
+    option.onclick = () => {
+      markFmtBusy();
+      closeMorePop();
+      changeList(target, kind, value, pushUndo);
+    };
+    pop.append(option);
+  }
+  placePop(pop, { getBoundingClientRect: () => bounds });
+}
+
 function bindBar(box) {
   if (!box || box.dataset.bound) return;
   box.dataset.bound = "1";
+  box.querySelectorAll("[data-list]").forEach(btn => {
+    btn.onmousedown = btn.onpointerdown = e => { e.preventDefault(); markFmtBusy(); };
+    btn.onclick = e => { e.stopPropagation(); openLists(btn, btn.dataset.list); };
+  });
   box.querySelectorAll(".fmt-btn").forEach((btn) => {
     // 触屏上 blur 由 pointerdown 触发，只挡 mousedown 不够；两种都挡住才能保住选区
     const keepFocus = (e) => { e.preventDefault(); markFmtBusy(); if (textSelected()) rf.capture(); };
@@ -512,6 +550,12 @@ function bindBar(box) {
     btn.onclick = (e) => {
       e.stopPropagation();
       const c = btn.dataset.c;
+      if (c === "insertUnorderedList" || c === "insertOrderedList") {
+        markFmtBusy();
+        if (!changeList(listTarget(), c === "insertOrderedList" ? "ol" : "ul", null, pushUndo))
+          toast("请先点进要编辑的段落");
+        return;
+      }
       if (c === "__more") {
         if (morePop) closeMorePop(); else openMorePop(btn);
         return;
@@ -640,7 +684,7 @@ function markBtns(box) {
 function setEnabled(on) {
   if (!row) return;
   row.classList.toggle("is-off", !on);
-  row.querySelectorAll(".fmt-btn").forEach((b) => { b.disabled = !on; b.style.pointerEvents = on ? "" : "none"; });
+  row.querySelectorAll(".fmt-btn, .list-arrow").forEach((b) => { b.disabled = !on; b.style.pointerEvents = on ? "" : "none"; });
   row.querySelectorAll(".fmt-sel").forEach((s2) => { s2.disabled = !on; s2.style.pointerEvents = on ? "" : "none"; });
   row.title = on ? "" : "选中一段文字后可用";
 }

@@ -139,8 +139,26 @@ import {
     B.applyZoom(S.zoom);
     syncTitle();
   });
+  const win = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (win && !/android/i.test(navigator.userAgent)) {
+    let closing = false;
+    win.onCloseRequested(async event => {
+      if (!S.dirty && !S.saving) return;
+      event.preventDefault();
+      if (closing) return;
+      closing = true;
+      try {
+        do { await saveNow(); } while (S.dirty);
+        await win.close();
+      } catch { /* save-error keeps the window open for retry */ }
+      finally { closing = false; }
+    }).catch(e => console.warn("close listener", e));
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && S.dirty) saveNow().catch(() => {});
+  });
   window.addEventListener("beforeunload", () => {
-    if (S.dirty) api.saveDb(JSON.stringify(S.db));
+    if (S.dirty && !S.saving) api.saveDb(JSON.stringify(S.db));
   });
 })();
 
@@ -1602,7 +1620,7 @@ function bindKeys() {
     }
     if (mod && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      saveNow().then(() => toast("已保存", "ok"));
+      saveNow().then(() => toast("已保存", "ok")).catch(() => {});
       return;
     }
     if (mod && e.key.toLowerCase() === "n") {

@@ -399,7 +399,7 @@ export function selectPage(pageId, opts = {}) {
   S.redo = [];
   editGroup = { key: "", at: 0 };
   emit("page", { pageId, opts });
-  scheduleSave();
+  markDirty();
 }
 
 export function selectSection(secId) {
@@ -826,32 +826,49 @@ export function duplicatePage(pageId) {
 
 /* ---------------- 保存 ---------------- */
 
+let editRevision = 0;
+let pendingSave;
 export function markDirty() {
+  editRevision++;
   S.dirty = true;
   emit("dirty", true);
   scheduleSave();
 }
 
-export const scheduleSave = debounce(() => saveNow(), 600);
+export const scheduleSave = debounce(() => {
+  if (S.dirty) saveNow().catch(() => {}); // save-error already surfaced
+}, 600);
 
-export async function saveNow() {
-  if (!S.db) return;
-  S.saving = true;
-  emit("saving", true);
-  const page = currentPage();
-  if (page) page.updated = now();
-  S.db.updatedAt = now();
-  try {
-    await api.saveDb(JSON.stringify(S.db));
-    S.dirty = false;
-    S.lastSaved = Date.now();
-    emit("saved", S.lastSaved);
-    if (page) maybeVersion(page);
-  } catch (e) {
+// Never acknowledge edits that were made while an earlier snapshot was writing.
+export function saveNow() {
+  if (!S.db) return Promise.resolve();
+  if (pendingSave) return pendingSave;
+  pendingSave = Promise.resolve().then(async () => {
+    S.saving = true;
+    emit("saving", true);
+    do {
+      const revision = editRevision;
+      const db = S.db;
+      const page = currentPage();
+      if (page) page.updated = now();
+      db.updatedAt = now();
+      await api.saveDb(JSON.stringify(db));
+      if (db !== S.db) return;
+      if (revision !== editRevision) continue;
+      S.dirty = false;
+      S.lastSaved = Date.now();
+      emit("saved", S.lastSaved);
+      if (page) maybeVersion(page);
+    } while (S.dirty);
+  }).catch(e => {
+    S.dirty = true;
     emit("save-error", String(e));
-  } finally {
+    throw e;
+  }).finally(() => {
+    pendingSave = null;
     S.saving = false;
-  }
+  });
+  return pendingSave;
 }
 
 const versionAt = {};
