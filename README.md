@@ -169,7 +169,7 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 - **v1.3.56 修复/新增**：修复未进编辑态首次拖选文字被整块拖动拦截（字号/格式按钮「没反应」根因），移动文字块改用 Alt+拖 / 左侧 ⠿；在线表格支持拖动调整列宽、行高（双击或「重置尺寸」恢复自动）。
 - **v1.3.55 新增**：**主题包 / 模板包**（见上表，示例见 `packs/`）；格式条字号控件加操作反馈（灰态点击提示、空块/失败提示、调整成功提示当前字号 px、快捷键 `Ctrl+]` / `Ctrl+[`）。
 - **v1.3.54 修复**：CSP 内联样式被 nonce 挡住导致的表格单元格底色/字号等样式丢失；格式条常驻「A− 缩小一号 / 字号大小 / A+ 放大一号」。
-- **工具链**：`cargo build --release` 构建桌面；`tools/release_gitee.py` 发布 Gitee（只保留最新 1 个 release，自动回写内置更新清单）；`tools/` 下另有图标、字体子集等辅助脚本。
+- **工具链**：`cargo build --release` 构建桌面；`tools/release_gitee.py` 发布 Gitee（校验源码标签，保留历史安装包，自动回写内置更新清单）；`tools/` 下另有图标、字体子集等辅助脚本。
 
 ## 八、开源与许可
 
@@ -179,9 +179,9 @@ cargo build --release        # 产物：src-tauri/target/release/inknote.exe
 
 - GitHub 开源仓库（源码、Issue、Pull Request）：<https://github.com/augustusu962995/moyun-notes>
 - 安装包下载：
-  - Gitee Releases（只保留最新版本，软件内置自动更新走这里的更新清单）：<https://gitee.com/one1eno/inknote/releases>
+  - Gitee Releases（客户端自动更新使用这里的安装包）：<https://gitee.com/one1eno/inknote/releases>
   - GitHub Releases：<https://github.com/augustusu962995/moyun-notes/releases>（`inknote-<版本>.exe` / `inknote-<版本>.apk`）
-- Gitee `one1eno/inknote` 是**纯发布仓库**（只存放更新清单 `update/latest.json` 与安装包附件，不含源码）；源码、Issue 与跨平台构建配置都在 GitHub。
+- GitHub 为主仓库。Gitee `one1eno/inknote` 的 `master` 负责更新清单和安装包分发，`main` 用于源码镜像。请在 GitHub 提交 Issue。
 
 ## 十、已知限制（如实说明）
 
