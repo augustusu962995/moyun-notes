@@ -144,3 +144,21 @@ test("duplicate IDs or hierarchy cycles fail before overwrite", async () => {
   const c = db("z"); c.pages.p.parentId = "p";
   await assert.rejects(merge(db("z"), c),/循环/);
 });
+
+test("同一冲突再次发生时，旧副本已被编辑也不会吞掉新稿；重试复用新副本", async () => {
+  const phone = await base(db("手机"), db("旧稿"));
+  const first = await merge(phone, db("电脑"));
+  const oldId = first.conflicts[0];
+  const cloud = structuredClone(first.db);
+  cloud.pages[oldId].blocks[0].html = "已整理副本";
+  cloud.pages.p.blocks[0].html = "电脑续写";
+  const next = await merge(phone, cloud);
+  assert.deepEqual(texts(next.db), ["已整理副本", "电脑续写", "手机"].sort());
+  assert.equal(next.conflicts.length, 1);
+  assert.notEqual(next.conflicts[0], oldId);
+  assert.equal(next.needsPush, true);
+  const retry = await merge(phone, next.db);
+  assert.deepEqual(retry.conflicts, []);
+  assert.deepEqual(texts(retry.db), texts(next.db));
+  assert.equal(retry.needsPush, false);
+});

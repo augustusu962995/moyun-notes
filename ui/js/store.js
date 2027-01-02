@@ -1032,158 +1032,44 @@ if (mql && !mql.__inkBound) {
 
 function seedDb() {
   const nbId = uid("nb");
-  const secMeet = uid("sec");
-  const secProj = uid("sec");
-  const pgWelcome = uid("pg");
-  const pgMeeting = uid("pg");
-  const pgPlan = uid("pg");
-
-  const demoRows = [
-    ["季度", "铜火锅", "电碳两用锅", "配件", "合计"],
-    ["Q1", "128400", "86200", "23100", ""],
-    ["Q2", "156800", "104500", "28900", ""],
-    ["Q3", "142300", "121900", "31400", ""],
-    ["Q4", "189600", "148700", "39800", ""],
-    ["合计", "", "", "", ""],
-  ];
-  const demoFormulas = {
-    "1:4": "=SUM(B2:D2)",
-    "2:4": "=SUM(B3:D3)",
-    "3:4": "=SUM(B4:D4)",
-    "4:4": "=SUM(B5:D5)",
-    "5:1": "=SUM(B2:B5)",
-    "5:2": "=SUM(C2:C5)",
-    "5:3": "=SUM(D2:D5)",
-    "5:4": "=SUM(E2:E5)",
-  };
-
-  const pages = {};
-  pages[pgWelcome] = {
-    id: pgWelcome,
+  const sectionId = uid("sec");
+  const pageId = uid("pg");
+  const now = Date.now();
+  const welcome = {
+    id: pageId,
     notebookId: nbId,
-    sectionId: secMeet,
-    title: "欢迎使用墨云笔记",
-    tags: ["入门", "重要"],
-    created: Date.now() - 86400000 * 3,
-    updated: Date.now() - 3600000,
+    sectionId,
+    title: "【示例】欢迎使用墨云笔记",
+    tags: [],
+    created: now,
+    updated: now,
     blocks: [
       {
         id: uid("b"),
         type: "text",
-        x: 0, y: 0, w: 700,
-        html:
-          "这是你的第一页。点页面空白处即可开始写字；文字、表格、图片和手写都放在同一页。",
-        size: 17,
-      },
-      {
-        id: uid("b"),
-        type: "text",
-        x: 0, y: 106, w: 690,
-        html:
-          "<b>常用操作</b><br>1. 左侧新建笔记本 → 分区 → 页面；<br>2. 把 Excel 文件拖进页面，会显示表格预览，可转为在线表格编辑；<br>3. Ctrl+Shift+F 全局搜索，单元格里的文字也能搜到。",
+        welcomeExample: true,
+        x: 0, y: 0, w: 560,
+        html: "这是墨云笔记自带的示例页，可以直接编辑或删除。<br><br>点这里改写这段文字，或选择「新建页面」从空白页开始。",
         size: 14,
-      },
-      {
-        id: uid("b"),
-        type: "todo",
-        x: 0, y: 236, w: 560,
-        items: [
-          { text: "拖一个 .xlsx 到页面，试试表格预览", done: false },
-          { text: "给页面打上 #重要 标签", done: false },
-          { text: "用 [[项目复盘]] 建立页面链接", done: false },
-        ],
-      },
-      {
-        id: uid("b"),
-        type: "table",
-        x: 0, y: 372, w: 700, h: 262,
-        name: "季度销售示例.xlsx",
-        mode: "embed",
-        source: { path: "", ext: "xlsx" },
-        sheets: [{ name: "销售", rows: demoRows, cols: 5 }],
-        active: 0,
-        density: "comfortable",
-        headerRow: true,
-        showRowNo: true,
-        formulas: demoFormulas,
-        truncated: false,
-      },
-      {
-        id: uid("b"),
-        type: "code",
-        x: 0, y: 660, w: 560,
-        lang: "快捷键",
-        code: "Ctrl + N   新建页面\nCtrl + T   插入本地表格\nCtrl + F   全局搜索\nCtrl + Shift + M   手写模式",
-      },
-    ],
-  };
-
-  pages[pgMeeting] = {
-    id: pgMeeting,
-    notebookId: nbId,
-    sectionId: secMeet,
-    title: "11 月经营例会",
-    tags: ["会议"],
-    created: Date.now() - 86400000 * 2,
-    updated: Date.now() - 7200000,
-    blocks: [
-      { id: uid("b"), type: "text", x: 0, y: 0, w: 700, html: "<b>时间</b>：11 月 28 日 10:00　<b>参与</b>：运营 / 客服 / 视觉", size: 14 },
-      {
-        id: uid("b"),
-        type: "todo",
-        x: 0, y: 52, w: 620,
-        items: [
-          { text: "主推三款锅的详情页换上新的场景图", done: true },
-          { text: "双店价格表统一，以副店数据为准", done: true },
-          { text: "48 小时内发货承诺写进详情首屏", done: false },
-          { text: "整理 12 月大促排期，提前锁定库存", done: false },
-        ],
-      },
-      { id: uid("b"), type: "text", x: 0, y: 216, w: 700, html: "<b>结论</b>：先把转化率拉起来，再谈投放。详情页的「锅体厚度 / 适用场景」需要一眼可见。", size: 14 },
-    ],
-  };
-
-  pages[pgPlan] = {
-    id: pgPlan,
-    notebookId: nbId,
-    sectionId: secProj,
-    title: "产品路线图",
-    tags: ["规划"],
-    created: Date.now() - 86400000,
-    updated: Date.now() - 1800000,
-    blocks: [
-      { id: uid("b"), type: "text", x: 0, y: 0, w: 700, html: "<b>Q4 目标</b>：把三款主推锅做成店铺搜索词的第一联想。", size: 15 },
-      {
-        id: uid("b"),
-        type: "todo",
-        x: 0, y: 62, w: 640,
-        items: [
-          { text: "黄铜一人一锅：主打「一人食也讲究」", done: false },
-          { text: "老北京紫铜加厚锅：主打「铜的厚度」", done: false },
-          { text: "插电电碳两用锅：主打「室内也能炭火感」", done: false },
-        ],
       },
     ],
   };
 
   return {
     version: 1,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
     notebooks: [
       {
         id: nbId,
-        name: "工作笔记",
+        name: "我的笔记",
         color: "#1f7a6f",
         collapsed: false,
-        sections: [
-          { id: secMeet, name: "入门与会议", pages: [pgWelcome, pgMeeting] },
-          { id: secProj, name: "项目 A", pages: [pgPlan] },
-        ],
+        sections: [{ id: sectionId, name: "随手记", pages: [pageId] }],
       },
     ],
-    pages,
+    pages: { [pageId]: welcome },
     trashed: [],
-    prefs: { theme: "light", lastPage: pgWelcome, defaults: { fontFamily: "SimSun", fontSize: 14, lineHeight: 1.6, bold: false }, defaultsV2: true },
+    prefs: { theme: "light", lastPage: pageId, defaults: { fontFamily: "SimSun", fontSize: 14, lineHeight: 1.6, bold: false }, defaultsV2: true },
   };
 }

@@ -175,7 +175,8 @@ function initFirstRun() {
     if (k === "import") importMenu();
     else if (k === "new") ui.createPageFlow?.();
     else if (k === "demo") {
-      const t = (currentPage()?.blocks || []).find((b) => b.type === "table" || b.type === "grid" || b.type === "combo");
+      const blocks = currentPage()?.blocks || [];
+      const t = blocks.find((b) => b.welcomeExample) || blocks.find((b) => b.type === "table" || b.type === "grid" || b.type === "combo");
       const el = t && document.querySelector(`.block[data-id="${t.id}"]`);
       if (el) {
         el.scrollIntoView({ block: "center", behavior: "smooth" });

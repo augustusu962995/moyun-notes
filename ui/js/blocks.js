@@ -2117,8 +2117,9 @@ export function bindCanvas() {
       const py = (e.clientY - rect.top) / S.zoom;
       // 点在已有块边缘附近（16px 内）：视为想选中它，而不是跳到空白处新建文字块
       let near = null, best = Infinity;
+      const nodes = indexCanvasBlocks();
       for (const blk of currentPage()?.blocks || []) {
-        const be = document.querySelector(`.block[data-id="${blk.id}"]`);
+        const be = nodes.get(String(blk.id));
         if (!be) continue;
         const bx = blk.x || 0, by = blk.y || 0, bw = be.offsetWidth || blk.w || 0, bh = be.offsetHeight || blk.h || 0;
         const pad = 16;
@@ -2650,12 +2651,23 @@ export function findBlock(id) {
 
 /* ---------------- 新增 / 删除块 ---------------- */
 
+// 各次测量只遍历一次画布，避免 N 个块分别检索整个文档。切页或重绘后不复用旧节点。
+function indexCanvasBlocks() {
+  const nodes = new Map();
+  for (const el of document.querySelectorAll("#blocks > .block[data-id]")) {
+    const id = el.dataset.id;
+    if (!nodes.has(id)) nodes.set(id, el);
+  }
+  return nodes;
+}
+
 export function nextSpot(h = 120) {
   const page = currentPage();
   const blocks = page?.blocks || [];
   let bottom = 0;
+  const nodes = indexCanvasBlocks();
   for (const b of blocks) {
-    const el = document.querySelector(`.block[data-id="${b.id}"]`);
+    const el = nodes.get(String(b.id));
     bottom = Math.max(bottom, (b.y || 0) + (el?.offsetHeight || b.h || 60));
   }
   return { x: 0, y: blocks.length ? bottom + 22 : 0 };
@@ -3132,8 +3144,9 @@ export function growSheet() {
     return;
   }
   let bottom = 0;
+  const nodes = indexCanvasBlocks();
   for (const b of page.blocks || []) {
-    const el = document.querySelector(`.block[data-id="${b.id}"]`);
+    const el = nodes.get(String(b.id));
     const h = Math.max(el?.offsetHeight || 0, el?.scrollHeight || 0, b.h || 0);
     bottom = Math.max(bottom, (b.y || 0) + h);
   }

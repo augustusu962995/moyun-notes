@@ -149,10 +149,19 @@ export async function mergeWorkspace(localInput, remoteInput, hash) {
   const conflicts = [];
   for (const [id, side] of copies) {
     const source = side.pages.get(id);
-    const copyId = "pg_conflict_" + side.states.get(id);
+    const stem = "pg_conflict_" + side.states.get(id);
+    const copy = { ...source, id: stem, parentId: null, children: [],
+      title: (source.title || "无标题页面") + "（同步冲突副本）" };
+    // 编号只能证明曾经创建过副本，不能证明用户没有继续编辑它。
+    // 逐个核对已占用的位置，沿用相同副本；旧副本已改时另存，不覆盖任一稿。
+    let copyId = stem, suffix = 1;
+    while (pages.has(copyId)) {
+      if (states.get(copyId) === await fingerprint({ ...copy, id: copyId })) break;
+      copyId = stem + "_" + (++suffix);
+    }
+    // 已删除的冲突副本保留删除记录，避免过期设备重试时将其复活。
     if (states.has(copyId)) continue;
-    pages.set(copyId, { ...source, id: copyId, parentId: null, children: [],
-      title: (source.title || "无标题页面") + "（同步冲突副本）" });
+    pages.set(copyId, { ...copy, id: copyId });
     conflicts.push(copyId);
   }
   const db = { ...remote, pages: Object.fromEntries(pages), prefs: local.prefs || {},

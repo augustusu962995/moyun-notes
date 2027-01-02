@@ -340,3 +340,49 @@ test("升级核对时云端版本改变，不能把新目录记进旧基线", as
   assert.equal(sync.pageBase.tree,undefined);
   assert.equal(uploads.length,0);
 });
+
+for (const provider of ["webdav", "cos"]) {
+  test(provider + " 两端离线同页改正文，联网先合并、重启补传、另一端拉取后不再生成副本", async t => {
+    t.mock.method(console, "error", () => {});
+    const notices = [];
+    const doc = globalThis.document;
+    globalThis.document = { ...doc, createElement: () => ({}), querySelector: sel =>
+      sel === "#toasts" ? { appendChild: el => notices.push(el.textContent) } : doc.querySelector(sel) };
+    t.after(() => { globalThis.document = doc; });
+    Object.assign(sync, {provider, bucket:"b", region:"r", id:"u", key:"dummy"});
+    const phone = structuredClone(S.db);
+    const body = text => [{id:"b", type:"text", html:text}];
+    phone.pages.p.blocks = body("手机");
+    S.db.pages.p.blocks = body("电脑");
+    markDirty();
+    await saveNow();
+    cloud = report(phone, "phone", 3);
+    await pushNow();
+    assert.equal(uploads.length, 0);
+    const check = db => {
+      assert.deepEqual(db.pages.p.blocks, body("手机"));
+      const ids = Object.keys(db.pages).filter(id => id !== "p");
+      assert.equal(ids.length, 1);
+      assert.deepEqual(db.pages[ids[0]].blocks, body("电脑"));
+      assert.ok(db.notebooks[0].sections[0].pages.includes(ids[0]));
+    };
+    check(disk);
+    assert.match(notices[0], /同步冲突副本/);
+    assert.equal(disk.prefs.sync.pendingUpload, true);
+    S.db = structuredClone(disk);
+    await pullCheck();
+    await tick(900);
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].args.baseHash, "phone");
+    check(JSON.parse(cloud.database));
+    Object.assign(phone.prefs.sync, {device:"B", baseHash:"phone", pageBase:await pageBase(phone,"phone"), pendingUpload:false});
+    S.db = phone;
+    await pullCheck();
+    check(disk);
+    await pullCheck();
+    await tick(900);
+    assert.equal(uploads.length, 1);
+    assert.equal(notices.length, 1);
+    assert.equal(disk.prefs.sync.pendingUpload, false);
+  });
+}

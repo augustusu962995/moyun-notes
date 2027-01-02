@@ -137,6 +137,14 @@ def main():
             raise RuntimeError("app did not boot (no .b-text editor)")
 
         checks = []
+        welcome = c.ev("""(async function(){
+          const {S} = await import('./js/store.js');
+          document.querySelector('[data-fr="demo"]').click();
+          return {pages: Object.keys(S.db.pages).length, title: S.db.pages[S.pageId].title,
+                  highlighted: !!document.querySelector('.block.is-welcome-hi .b-text[contenteditable]')};
+        })()""", True)
+        checks.append(("first launch: 查看示例 highlights the only editable welcome page",
+            welcome["pages"] == 1 and welcome["title"].startswith("【示例】") and welcome["highlighted"], welcome))
         EXPECTED_CMDS = [
             "__cut", "__copy", "__brush", "bold", "italic", "underline", "strikeThrough", "hilite", "ink",
             "__caseLower", "removeFormat", "superscript", "subscript", "__border", "insertUnorderedList",
@@ -918,12 +926,11 @@ def main():
           const S = store.S;
           const cur = S.sectionId;
           const curSec = store.getSection(cur);
-          const all = [];
-          for (const nb of S.db.notebooks) { const walk = (l) => (l||[]).forEach(s => { all.push({id:s.id, name:s.name, sec:s}); walk(s.children); }); walk(nb.sections); }
-          const other = all.find(x => x.id !== cur && /inbox|收件箱/i.test(x.name)) || all.find(x => x.id !== cur);
+          // Fresh workspaces have only one section. Create a separate fallback for this test.
+          const other = store.createSection(store.notebookOfSection(cur).id, '测试默认分区');
           const prevDef = S.db.prefs.defaultSectionId || '';
           S.db.prefs.defaultSectionId = other.id;
-          const curBefore = curSec.pages.length, otherBefore = other.sec.pages.length;
+          const curBefore = curSec.pages.length, otherBefore = other.pages.length;
           const curPageBefore = S.pageId;
           document.querySelector('#btn-new-page').click();
           await new Promise(r=>setTimeout(r,260));
@@ -931,7 +938,7 @@ def main():
           const o = {cur, other: other.id, curName: curSec.name, otherName: other.name,
                      createdSec: created && created.sectionId, createdTitle: created && created.title,
                      isTop: curSec.pages[0] === S.pageId, curDelta: curSec.pages.length - curBefore,
-                     otherDelta: other.sec.pages.length - otherBefore, sectionNow: S.sectionId,
+                     otherDelta: other.pages.length - otherBefore, sectionNow: S.sectionId,
                      pageChanged: S.pageId !== curPageBefore};
           // fallback: only when there is no valid current section
           const keep = S.sectionId;
@@ -2985,7 +2992,7 @@ window.__inkFrames = [];
         checks.append(("v1.3.82 version badge opens 更新内容: clickable top-right button, dialog lists versions newest first (all with notes), entries in 菜单/帮助/mobile 更多",
             v82.get("tag") == "BUTTON" and v82.get("title") == "查看更新内容和检查更新" and v82.get("clickable") is True
             and v82.get("hasCheck") is True and v82.get("checking") is True
-            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.91"
+            and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v" + json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8-sig"))["version"]
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
             and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-02"
             and v82.get("v83Sections") == "新功能|改进|修复"
