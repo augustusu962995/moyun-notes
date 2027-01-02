@@ -133,7 +133,9 @@ pub(super) fn current(dir: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 // 调用方持有 WRITER，并已验证待保存的内容。备份失败则不提交主文件。
-pub(super) fn commit(dir: &Path, data: &[u8], old: Option<&[u8]>, pull: bool) -> Result<String, String> {
+pub(super) fn commit(
+    dir: &Path, data: &[u8], old: Option<&[u8]>, pull: bool, changes: Vec<secrets::Change>,
+) -> Result<String, String> {
     let mut backup = String::new();
     if let Some(previous) = old {
         let mut v = parse(previous)?;
@@ -155,7 +157,9 @@ pub(super) fn commit(dir: &Path, data: &[u8], old: Option<&[u8]>, pull: bool) ->
         replace(&path, bytes).map_err(|e| format!("备份失败，已取消替换主文件。{e}"))?;
         backup = path.to_string_lossy().into_owned();
     }
-    replace(&dir.join(DB), data)?;
+    replace_with(&dir.join(DB), data, |from, to| {
+        secrets::publish(dir, changes, || fs::rename(from, to))
+    }).map_err(|e| format!("保存主文件失败：{e}"))?;
     // 主文件提交成功后再轮转，保留独立的拉取前快照和用户自行放入的其他文件。
     if !pull && old.is_some() {
         if let Ok(mut files) = snapshots(dir, true) {
@@ -263,7 +267,7 @@ mod tests {
         fs::write(&path, ORIGINAL).unwrap();
         fs::remove_dir(w.0.join("backups")).unwrap();
         fs::write(w.0.join("backups"), "blocked").unwrap();
-        assert!(commit(&w.0, NEXT_DB.as_bytes(), Some(ORIGINAL.as_bytes()), false).is_err());
+        assert!(commit(&w.0, NEXT_DB.as_bytes(), Some(ORIGINAL.as_bytes()), false, vec![]).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), ORIGINAL);
     }
 

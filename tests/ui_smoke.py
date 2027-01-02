@@ -2987,7 +2987,7 @@ window.__inkFrames = [];
             and v82.get("hasCheck") is True and v82.get("checking") is True
             and v82.get("modalTitle") == "更新内容" and v82.get("count", 0) >= 30 and v82.get("first") == "v1.3.90"
             and v82.get("hasRecent") is True and v82.get("hasTitles") is True and v82.get("hasNotes") is True and v82.get("scrollable") is True
-            and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-01"
+            and v82.get("allDated") is True and v82.get("firstDate") == "2027-01-02"
             and v82.get("v83Sections") == "新功能|改进|修复"
             and v82.get("closed") is True and v82.get("allHas") is True and v82.get("helpHas") is True, v82))
 

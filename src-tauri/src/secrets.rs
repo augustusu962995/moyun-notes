@@ -5,10 +5,10 @@
 //! - **其他平台（含 Android / Linux / macOS 兜底）**：写入应用私有目录 `secrets.json`
 //!   （仅本应用数据目录可读；Android 上即应用沙箱，其它应用无法访问）。
 //!
-//! `store::save` 落盘前调用 [`scrub`]：把敏感字段从 JSON 中摘出写入凭据库；
+//! `store::save` 落盘前调用 [`extract`]：把敏感字段从 JSON 中摘出写入凭据库；
 //! `store::load` 读盘后调用 [`hydrate`]：把凭据库里的值填回内存 JSON，
 //! 前端代码无需改动即可继续使用 `prefs.ai.apiKey` 等字段。
-//! 若凭据库不可用（极端环境），[`scrub`] 会把字段原样保留在 JSON 中，保证不丢数据。
+//! 写入后回读核对，失败则阻止本次保存，不将密钥退回到笔记文件。
 
 use std::path::Path;
 
@@ -64,11 +64,6 @@ pub fn hydrate_value<F: FnMut(&'static str) -> Option<String>>(v: &mut serde_jso
     }
 }
 
-/// 某条凭据写回 JSON 时对应的 (配置块, 字段名)
-fn field_of(id: &str) -> Option<(&'static str, &'static str)> {
-    FIELDS.iter().find(|(_, _, i)| *i == id).map(|(s, f, _)| (*s, *f))
-}
-
 /// 解析后的 JSON 是否仍含明文敏感字段（供 store::load 复用同一次解析结果）
 pub fn value_has_plaintext_secret(v: &serde_json::Value) -> bool {
     let Some(prefs) = v.get("prefs").and_then(|p| p.as_object()) else {
@@ -93,72 +88,57 @@ pub fn has_plaintext_secret(json: &str) -> bool {
 
 /// 供 store::load 一次解析时直接读取系统凭据库
 pub fn backend_get(id: &str, dir: &Path) -> Option<String> {
-    backend::get(id, dir)
+    backend::read(id, dir).ok().flatten()
 }
 
-/// 落盘前：摘出敏感字段写入凭据库，返回不含明文密钥的 JSON 字符串。
-/// 若某条凭据写入失败，则把它保留在返回的 JSON 中（宁可不加密也不能丢 Key）。
-pub fn scrub(json: &str, dir: &Path) -> String {
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return json.to_string();
-    };
-    let mut ops: Vec<(&'static str, Option<String>)> = Vec::new();
-    scrub_value(&mut v, |id, val| {
-        ops.push((id, val.map(|s| s.to_string())));
-    });
-    for (id, val) in ops {
-        let res = match &val {
-            Some(s) => backend::set(id, s, dir),
-            None => backend::delete(id, dir),
-        };
-        if res.is_err() {
-            // 兜底：写凭据库失败时把原值放回 JSON，避免数据丢失
-            if let (Some(s), Some((section, field))) = (val, field_of(id)) {
-                if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-                    if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
-                        obj.insert(field.to_string(), serde_json::Value::String(s));
-                    }
-                }
-            }
-        }
-    }
-    serde_json::to_string(&v).unwrap_or_else(|_| json.to_string())
+pub(crate) type Change = (&'static str, Option<String>);
+
+pub(crate) fn extract(v: &mut serde_json::Value) -> Vec<Change> {
+    let mut ops = Vec::new();
+    scrub_value(v, |id, value| ops.push((id, value.map(str::to_owned))));
+    ops
 }
 
-/// 对已解析的 JSON 值摘出敏感字段（写入凭据库）；返回是否真的改动过。
-/// 供 store 的单次解析保存路径复用，避免「校验 → scrub」重复解析大 JSON。
-pub fn scrub_parsed(v: &mut serde_json::Value, dir: &Path) -> bool {
-    let mut touched = false;
-    if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-        for (section, field, _) in FIELDS {
-            if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
-                if obj.contains_key(field) {
-                    touched = true;
-                }
+fn write_checked(dir: &Path, id: &str, value: Option<&str>) -> Result<(), String> {
+    match value {
+        Some(v) => backend::set(id, v, dir)?,
+        None => backend::delete(id, dir)?,
+    }
+    if backend::read(id, dir)?.as_deref() != value {
+        return Err("本机凭据写入后无法核对，请检查凭据存储并重试".into());
+    }
+    Ok(())
+}
+
+// 在主文件临时副本和备份都已写好后执行。调用方持有写锁。
+// 仅在主文件尚未替换时回退，避免目录同步失败导致新配置配上旧凭据。
+pub(crate) fn publish(
+    dir: &Path, changes: Vec<Change>, rename: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut undo: Vec<Change> = Vec::new();
+    let result = (|| {
+        for (id, value) in changes {
+            let old = backend::read(id, dir).map_err(std::io::Error::other)?;
+            if old != value {
+                undo.push((id, old));
+                write_checked(dir, id, value.as_deref()).map_err(std::io::Error::other)?;
             }
         }
-    }
-    if !touched {
-        return false;
-    }
-    let mut ops: Vec<(&'static str, Option<String>)> = Vec::new();
-    scrub_value(v, |id, val| ops.push((id, val.map(|s| s.to_string()))));
-    for (id, val) in ops {
-        let res = match &val {
-            Some(s) => backend::set(id, s, dir),
-            None => backend::delete(id, dir),
-        };
-        if res.is_err() {
-            if let (Some(s), Some((section, field))) = (val, field_of(id)) {
-                if let Some(prefs) = v.get_mut("prefs").and_then(|p| p.as_object_mut()) {
-                    if let Some(obj) = prefs.get_mut(section).and_then(|x| x.as_object_mut()) {
-                        obj.insert(field.to_string(), serde_json::Value::String(s));
-                    }
-                }
+        rename()
+    })();
+    if let Err(err) = result {
+        let mut failed = false;
+        for (id, old) in undo.into_iter().rev() {
+            if backend::read(id, dir).ok().as_ref() != Some(&old) {
+                failed |= write_checked(dir, id, old.as_deref()).is_err();
             }
         }
+        if failed {
+            return Err(std::io::Error::other("保存失败，未能完整恢复旧凭据，请核对本机设置"));
+        }
+        return Err(err);
     }
-    true
+    Ok(())
 }
 
 /// 便宜的明文密钥预筛（不做 JSON 解析）：字段名与配置块名同时出现才可能需要 scrub。
@@ -176,7 +156,7 @@ pub fn hydrate(json: &str, dir: &Path) -> String {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else {
         return json.to_string();
     };
-    hydrate_value(&mut v, |id| backend::get(id, dir));
+    hydrate_value(&mut v, |id| backend::read(id, dir).ok().flatten());
     serde_json::to_string(&v).unwrap_or_else(|_| json.to_string())
 }
 
@@ -232,12 +212,19 @@ mod backend {
         wide(&format!("com.inknote.app/{id}"))
     }
 
-    pub fn get(id: &str, _dir: &Path) -> Option<String> {
+    pub fn read(id: &str, _dir: &Path) -> Result<Option<String>, String> {
         let t = target(id);
         let mut pcred: *mut CREDENTIALW = ptr::null_mut();
         unsafe {
-            if CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) == 0 || pcred.is_null() {
-                return None;
+            if CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) == 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                    return Ok(None);
+                }
+                return Err(format!("读取系统凭据失败：{e}"));
+            }
+            if pcred.is_null() {
+                return Err("系统凭据返回无效".into());
             }
             let cred = &*pcred;
             let blob = if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
@@ -245,9 +232,9 @@ mod backend {
             } else {
                 std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
             };
-            let out = String::from_utf8_lossy(blob).to_string();
+            let out = String::from_utf8(blob.to_vec());
             CredFree(pcred as *const c_void);
-            Some(out)
+            out.map(Some).map_err(|_| "系统凭据格式无效".to_owned())
         }
     }
 
@@ -298,12 +285,12 @@ mod backend {
         dir.join("secrets.json")
     }
 
-    fn read_map(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
-        std::fs::read_to_string(file(dir))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default()
+    fn read_map(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        match std::fs::read(file(dir)) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| "本机凭据文件损坏，已停止覆盖".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(format!("无法读取本机凭据文件：{e}")),
+        }
     }
 
     fn write_map(dir: &Path, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
@@ -313,15 +300,16 @@ mod backend {
         crate::store::disk::replace(&file(dir), &text)
     }
 
-    pub fn get(id: &str, dir: &Path) -> Option<String> {
-        read_map(dir)
-            .get(id)
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
+    pub fn read(id: &str, dir: &Path) -> Result<Option<String>, String> {
+        match read_map(dir)?.get(id) {
+            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err("本机凭据格式无效".into()),
+            None => Ok(None),
+        }
     }
 
     pub fn set(id: &str, val: &str, dir: &Path) -> Result<(), String> {
-        let mut m = read_map(dir);
+        let mut m = read_map(dir)?;
         if m.get(id).and_then(|v| v.as_str()) == Some(val) {
             return Ok(());
         }
@@ -330,7 +318,7 @@ mod backend {
     }
 
     pub fn delete(id: &str, dir: &Path) -> Result<(), String> {
-        let mut m = read_map(dir);
+        let mut m = read_map(dir)?;
         if m.remove(id).is_some() {
             write_map(dir, &m)?;
         }
@@ -354,12 +342,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut db = json!({"prefs":{"sync":{"provider":"webdav","enabled":true,
             "davUser":"test","davKey":"mock-dav","e2eeOn":true,"e2eePass":"mock-pass"}}});
-        assert!(scrub_parsed(&mut db, &dir));
+        publish(&dir, extract(&mut db), || Ok(())).unwrap();
         assert!(db["prefs"]["sync"].get("davKey").is_none());
         assert_eq!(db["prefs"]["sync"]["enabled"], true);
         hydrate_value(&mut db, |id| backend_get(id, &dir));
         assert_eq!(db["prefs"]["sync"]["davKey"], "mock-dav");
         assert_eq!(db["prefs"]["sync"]["e2eePass"], "mock-pass");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rename_failure_restores_replaced_deleted_and_new_credentials() {
+        let dir = std::env::temp_dir().join(format!("inknote-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prior = json!({"prefs":{"sync":{"davKey":"old","key":"keep"}}});
+        publish(&dir, extract(&mut prior), || Ok(())).unwrap();
+        let mut db = json!({"prefs":{"sync":{"davKey":"new","key":"","e2eePass":"temporary"}}});
+        assert!(publish(&dir, extract(&mut db), || Err(std::io::Error::other("rename"))).is_err());
+        assert!(!value_has_plaintext_secret(&db));
+        assert_eq!(backend_get("sync.davKey", &dir).as_deref(), Some("old"));
+        assert_eq!(backend_get("sync.secretKey", &dir).as_deref(), Some("keep"));
+        assert_eq!(backend_get("sync.e2eePass", &dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn corrupt_vault_is_never_overwritten_or_copied_to_notes() {
+        let dir = std::env::temp_dir().join(format!("inknote-corrupt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secrets.json");
+        std::fs::write(&file, b"{").unwrap();
+        let mut db = json!({"prefs":{"sync":{"davKey":"mock-secret"}}});
+        let error = publish(&dir, extract(&mut db), || panic!("unexpected publish")).unwrap_err();
+        assert!(!error.to_string().contains("mock-secret"));
+        assert!(!value_has_plaintext_secret(&db));
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
         let _ = std::fs::remove_dir_all(dir);
     }
 

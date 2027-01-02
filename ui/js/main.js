@@ -1,4 +1,5 @@
 import { rememberPurge } from "./sync-merge.js";
+import { bindCloseGuard } from "./close-guard.js";
 import { openWorkspace } from "./startup.js";
 import { openFind, closeFind } from "./find.js";
 /* 应用入口：工具栏、搜索、模板、导入导出、快捷键、拖放 */
@@ -144,18 +145,7 @@ import {
   });
   const win = window.__TAURI__?.window?.getCurrentWindow?.();
   if (win && !/android/i.test(navigator.userAgent)) {
-    let closing = false;
-    win.onCloseRequested(async event => {
-      if (!S.dirty && !S.saving) return;
-      event.preventDefault();
-      if (closing) return;
-      closing = true;
-      try {
-        do { await saveNow(); } while (S.dirty);
-        await win.close();
-      } catch { /* save-error keeps the window open for retry */ }
-      finally { closing = false; }
-    }).catch(e => console.warn("close listener", e));
+    bindCloseGuard(win).catch(e => console.warn("close listener", e));
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && S.dirty) saveNow().catch(() => {});

@@ -323,3 +323,199 @@ test("离线后切回前台立即重新核对，已暂停时不触发", async ()
   await timers.get(60000)();
   assert.deepEqual(calls,["webdav_check"]);
 });
+
+const { bindCloseGuard } = await import("../ui/js/close-guard.js");
+const { markDirty, scheduleSave } = await import("../ui/js/store.js");
+const { saveSyncMeta, pushNow } = await import("../ui/js/sync.js");
+function desktop() {
+  let handle;
+  const win = {
+    closes:0, prevented:0,
+    onCloseRequested(fn) { handle = fn; return Promise.resolve(); },
+    request() { return handle({preventDefault:()=>win.prevented++}); },
+    async close() { win.closes++; },
+  };
+  bindCloseGuard(win);
+  return win;
+}
+const settle = () => new Promise(resolve=>setImmediate(resolve));
+
+test("点连接后收起设置窗口，验证完成后仍保存并可重启", async () => {
+  form();
+  let done;
+  native = (cmd,args) => cmd==="webdav_test" ? new Promise(resolve=>{done=resolve;}) : bridge(cmd,args);
+  const pending = click("connect");
+  closeModal();
+  await settle();
+  done("ok");
+  await pending;
+  assert.equal(disk.prefs.sync.enabled,true);
+  await restart();
+  assert.deepEqual(calls,["webdav_check"]);
+});
+
+test("设置验证途中退出桌面，等待写入和读回，连续关闭只执行一次", async () => {
+  form();
+  const win = desktop();
+  let verified, loaded;
+  native = (cmd,args) => {
+    if (cmd==="webdav_test") return new Promise(resolve=>{verified=resolve;});
+    if (cmd==="load_db") return new Promise(resolve=>{loaded=()=>resolve(bridge(cmd,args));});
+    return bridge(cmd,args);
+  };
+  const connect = click("connect");
+  const close = win.request();
+  await win.request();
+  assert.equal(win.prevented,2);
+  assert.equal(win.closes,0);
+  verified("ok");
+  await settle();
+  assert.equal(disk.prefs.sync.enabled,true);
+  assert.equal(win.closes,0);
+  loaded();
+  await Promise.all([connect,close]);
+  assert.equal(win.closes,1);
+});
+
+test("桌面退出只等连接保存，不等后续云端下载", async () => {
+  form();
+  const win = desktop();
+  let finishCheck;
+  native = (cmd,args) => cmd==="webdav_check"
+    ? new Promise(resolve=>{finishCheck=resolve;}) : bridge(cmd,args);
+  const pending = click("connect");
+  const closing = win.request();
+  await settle();
+  assert.equal(win.closes,1);
+  closeModal();
+  await settle();
+  finishCheck(null);
+  await Promise.all([pending,closing]);
+});
+
+test("等待同步设置落盘时编辑正文，退出前最后一稿仍保存", async () => {
+  form();
+  const win = desktop();
+  let resume;
+  native = (cmd,args) => {
+    if (cmd==="save_db" && !resume) return new Promise(resolve=>{resume=()=>resolve(bridge(cmd,args));});
+    return bridge(cmd,args);
+  };
+  const meta = saveSyncMeta();
+  await settle();
+  const close = win.request();
+  S.db.pages.latest = {title:"退出前输入"};
+  markDirty();
+  resume();
+  await Promise.all([close,meta]);
+  scheduleSave.flush();
+  assert.equal(disk.pages.latest.title,"退出前输入");
+  assert.equal(win.closes,1);
+  assert.equal(S.dirty,false);
+});
+
+test("返回写入成功但凭据读回为空，阻止误报和退出，恢复后再自动核对", async () => {
+  form();
+  const win = desktop();
+  let blocked = true;
+  native = (cmd,args) => cmd==="load_db" && blocked ? JSON.stringify(disk) : bridge(cmd,args);
+  const pending = click("connect");
+  await Promise.all([pending,win.request()]);
+  assert.equal(win.closes,0);
+  assert.equal(win.prevented,1);
+  assert.match(select("#sync-status").textContent,/未能确认/);
+  assert.equal(calls.includes("webdav_check"),false);
+  assert.equal(await pushNow(),false);
+  blocked = false;
+  await pullCheck();
+  assert.equal(calls.filter(c=>c==="webdav_check").length,1);
+});
+
+test("暂停同步时立即退出，写盘失败保留窗口并提示", async () => {
+  form();
+  await click("connect");
+  const win = desktop();
+  native = (cmd,args) => {
+    if (cmd==="save_db") throw Error("disk full");
+    return bridge(cmd,args);
+  };
+  await Promise.all([toggle(false),win.request()]);
+  assert.equal(win.closes,0);
+  assert.match(select("#sync-status").textContent,/保存失败/);
+});
+
+test("重新打开弹窗后新请求优先，旧的测试回调不能改回上个账号", async () => {
+  form();
+  let finish;
+  native = (cmd,args) => {
+    if (cmd==="webdav_test" && !finish) return new Promise(resolve=>{finish=resolve;});
+    return bridge(cmd,args);
+  };
+  const old = click("connect");
+  closeModal();
+  await settle();
+  elements = new Map();
+  form();
+  select("#sync-dav-user").value = "new";
+  await click("connect");
+  finish("ok");
+  await old;
+  assert.equal(disk.prefs.sync.davUser,"new");
+  assert.equal(sync().davUser,"new");
+});
+
+test("仅测试连接不阻塞退出、不写入设置", async () => {
+  form();
+  const win = desktop();
+  let finish;
+  native = () => new Promise(resolve=>{finish=resolve;});
+  const testing = click("test");
+  await win.request();
+  assert.equal(win.prevented,0);
+  finish("ok");
+  await testing;
+  assert.equal(disk.prefs.sync,undefined);
+});
+
+test("写入中的账号不允许提前推送或拉取，回读后恢复", async () => {
+  form();
+  let finish;
+  native = (cmd,args) => cmd === "save_db"
+    ? new Promise(resolve=>{finish=()=>resolve(bridge(cmd,args));}) : bridge(cmd,args);
+  const job = click("connect");
+  await settle();
+  assert.equal(await pushNow(),false);
+  await pullCheck();
+  assert.equal(calls.includes("webdav_check"),false);
+  assert.equal(calls.includes("load_db"),false);
+  finish();
+  await job;
+  assert.equal(calls.includes("webdav_check"),true);
+});
+
+test("配对解密期间关闭再打开设置，不把旧凭据填到新窗口", async () => {
+  const { createPairing, packPairing } = await import("../ui/js/pairing.js");
+  const pair = await createPairing({v:1,provider:"webdav",davUrl:"https://example.invalid/dav/",
+    davUser:"mock-mail",davKey:"dummy",e2eeOn:true,e2eePass:"fake-pass"});
+  openSyncModal();
+  select("#pair-all-in").value = packPairing(pair.code,pair.blob);
+  const job = click("pair-import");
+  closeModal();
+  elements = new Map();
+  openSyncModal();
+  await job;
+  assert.equal(select("#sync-dav-key").value,"");
+  assert.equal(select("#sync-e2ee-pass").value,"");
+  assert.equal(calls.includes("save_db"),false);
+});
+
+test("加密密码首尾空格按本机存储规则处理", async () => {
+  form();
+  select("#e2ee-on").checked = true;
+  select("#sync-e2ee-pass").value = "  mock-pass  ";
+  await click("connect");
+  assert.equal(vault.e2eePass,"mock-pass");
+  await restart();
+  assert.equal(sync().e2eePass,"mock-pass");
+  assert.deepEqual(calls,["webdav_check"]);
+});
