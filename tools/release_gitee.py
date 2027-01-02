@@ -17,7 +17,7 @@ OWNER = "one1eno"
 REPO = "inknote"          # 清单仓库（客户端固定从这里读 update/latest.json）
 DIST_REPO = "inknote"  # 安装包与清单同放主库：旧版本已清理、1GB 配额已释放，2026-12-09 起合并回单仓库
 TAG_PREFIX = "v"
-KEEP_RELEASES = 1   # 每个仓库只保留最新 1 个版本，其余 release 全部删除（含附件）
+# 历史版本与历史安装包全部保留，不自动删除任何旧 release
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DIR = os.environ.get("INKNOTE_DIST_REPO", "D:/inknote-release")
 EXE_SRC = r"D:/迅雷下载/墨云笔记.exe"
@@ -71,38 +71,6 @@ def api(path, token, method="GET", data=None, files=None):
         return {"raw": txt[:400]}
 
 
-def version_key(tag):
-    """把 v1.3.35 这样的 tag 转成可比较的数字元组，非数字段按 0 处理。"""
-    nums = re.findall(r"\d+", tag or "")
-    return tuple(int(n) for n in nums) if nums else (0,)
-
-
-def prune_releases(repo, token, keep=KEEP_RELEASES):
-    """只保留版本号最高的 keep 个 release，删除其余（自动连带删除附件）。
-    对清单仓库和分发仓库都生效；发布完成后自动调用。"""
-    try:
-        rels = api(f"/repos/{OWNER}/{repo}/releases?per_page=100", token)
-    except Exception as e:
-        print("⚠ 读取 release 列表失败，跳过清理：", str(e)[:160])
-        return
-    if not isinstance(rels, list):
-        print("⚠ release 列表格式异常，跳过清理")
-        return
-    ordered = sorted(rels, key=lambda r: version_key(r.get("tag_name")))
-    to_delete = ordered[:-keep] if len(ordered) > keep else []
-    if not to_delete:
-        print(f"✔ {repo}  release 数 {len(ordered)} ≤ {keep}，无需清理")
-        return
-    for r in to_delete:
-        tag, rid = r.get("tag_name"), r.get("id")
-        try:
-            api(f"/repos/{OWNER}/{repo}/releases/{rid}", token, "DELETE")
-            print(f"  🗑 已删除 {repo} {tag} (id={rid})")
-        except Exception as e:
-            print(f"  ⚠ 删除 {repo} {tag} 失败：{str(e)[:120]}")
-    print(f"✔ {repo} 已清理，保留最近 {keep} 个版本")
-
-
 def git(args, cwd=REPO_DIR):
     r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -123,6 +91,27 @@ def _files(version, exe_size, exe_sha):
     return files
 
 
+def list_attach_files(repo, rid, token):
+    try:
+        arr = api(f"/repos/{OWNER}/{repo}/releases/{rid}/attach_files", token)
+        return arr if isinstance(arr, list) else []
+    except Exception as e:
+        print("⚠ 读取已有附件列表失败：", str(e)[:140])
+        return []
+
+
+def remote_sha256(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "InkNote-Release/1.0"})
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=180) as r:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
@@ -136,11 +125,25 @@ def main():
     tag = TAG_PREFIX + a.version
     def source_git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
-    if (source_git("branch", "--show-current") != "main"
-            or source_git("status", "--porcelain")
-            or source_git("rev-parse", "refs/tags/" + tag + "^{commit}") != source_git("rev-parse", "HEAD")):
+    def ref_commit(ref):
+        try:
+            return source_git("rev-parse", "--verify", ref + "^{commit}")
+        except Exception:
+            return ""
+    head = ref_commit("HEAD")
+    tag_commit = ref_commit("refs/tags/" + tag)
+    if not tag_commit:
         print("请先在干净的 main 分支创建对应源码标签", tag)
         return 1
+    if source_git("branch", "--show-current") != "main" or source_git("status", "--porcelain"):
+        print("请先提交 main 上的改动，保持工作区干净后再发布")
+        return 1
+    # 已有标签绝不移动：允许标签指向当前 HEAD 或 HEAD 的祖先（构建提交可在已有标签之后）
+    if tag_commit != head:
+        r = subprocess.run(["git", "merge-base", "--is-ancestor", tag_commit, head], cwd=ROOT)
+        if r.returncode != 0:
+            print("标签", tag, "不在当前 main 历史中，停止发布")
+            return 1
     token = a.token
     if not token:
         tf = os.path.join(ROOT, "tools", ".gitee_token")
@@ -171,6 +174,11 @@ def main():
         if existing:
             rel = existing
             print("复用已有 release:", tag, "id=", rel.get("id"))
+            cur_body = (rel.get("body") or "").replace("\r\n", "\n").strip()
+            if cur_body != a.notes.strip() or rel.get("name") != f"墨云笔记 {tag}":
+                api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rel.get('id')}", token, "PATCH",
+                    {"name": f"墨云笔记 {tag}", "body": a.notes})
+                print("已更新 release 名称/更新说明")
         else:
             rel = api(f"/repos/{OWNER}/{DIST_REPO}/releases", token, "POST",
                       {"tag_name": tag, "name": f"墨云笔记 {tag}", "body": a.notes, "target_commitish": "master"})
@@ -179,13 +187,29 @@ def main():
             print("创建 release 失败：", str(rel)[:300])
             return 1
         print("release id:", rid)
-        have_assets = {x.get("name") for x in (rel.get("assets") or [])}
+        # 附件按内容校验：同名附件先比对 SHA-256，一致跳过；不一致则替换该同名附件（不动其他版本和历史附件）
+        existing_assets = {x.get("name"): x for x in list_attach_files(DIST_REPO, rid, token) if x.get("name")}
 
         def upload(name, content):
-            """上传附件；已存在同名附件则跳过（支持中断后重跑）"""
-            if name in have_assets:
-                print("附件已存在，跳过：", name)
-                return True
+            local_sha = hashlib.sha256(content).hexdigest()
+            old = existing_assets.get(name)
+            if old:
+                url = old.get("browser_download_url") or ""
+                try:
+                    remote_sha = remote_sha256(url) if url else ""
+                except Exception as e:
+                    print("读取已有附件失败：", name, str(e)[:140])
+                    remote_sha = ""
+                if remote_sha == local_sha:
+                    print("附件内容一致，跳过：", name)
+                    return url
+                aid = old.get("id")
+                if not aid:
+                    print("已有同名附件但无法获取 ID，停止以免覆盖失败：", name)
+                    return None
+                print("已有同名附件内容不一致，替换为本次构建：", name, aid)
+                api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files/{aid}", token, "DELETE")
+                existing_assets.pop(name, None)
             for attempt in range(3):
                 try:
                     up = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
@@ -212,6 +236,9 @@ def main():
             else:
                 print("APK 上传失败：清单未更新；修好网络后重跑本命令即可（会跳过已上传的 exe）")
                 return 1
+        else:
+            print("找不到 APK，仅 Windows 清单不会生成；请确认 APK 路径：", APK_SRC)
+            return 1
 
     # 清单（客户端走 contents API 读这个文件）
     os.makedirs(os.path.join(REPO_DIR, "update"), exist_ok=True)
