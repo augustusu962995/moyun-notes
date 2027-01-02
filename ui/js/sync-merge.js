@@ -1,3 +1,5 @@
+import { readTree, rebuildTree, requireCompatibleLegacyTree } from "./sync-tree.js";
+
 // 三方比较用上次实际传输的页面指纹，不使用设备时钟、字数或块数。
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const record = x => !!x && typeof x === "object" && !Array.isArray(x);
@@ -62,12 +64,12 @@ async function index(db) {
   }
   for (const id of Object.keys(db.purgedPages || {})) states.set(id, PURGED);
   await Promise.all([...pages].map(async ([id, p]) => states.set(id, await fingerprint(p))));
-  return { pages, trash, states, purged: db.purgedPages || {} };
+  return { pages, trash, states, purged: db.purgedPages || {}, tree: readTree(db, pages) };
 }
 
 export async function pageBase(db, hash) {
-  const { states } = await index(db);
-  return { hash, pages: Object.fromEntries(states) };
+  const { states, tree } = await index(db);
+  return { hash, pages: Object.fromEntries(states), tree: tree.snapshot };
 }
 
 // 合并回收站，防止同一页面同时出现在正文和回收站。整本恢复仍沿用原数据结构。
@@ -89,89 +91,27 @@ function mergeTrash(local, remote, states) {
   return entries;
 }
 
-function rebuildTree(db, local) {
-  const pages = db.pages, sections = new Map(), books = new Map();
-  const deletedBooks = new Set(db.trashed.filter(e => e.kind === "notebook").map(e => e.notebook.id));
-  db.notebooks = db.notebooks.filter(nb => !deletedBooks.has(nb.id));
-  function addSections(list, nb) {
-    for (const s of list || []) {
-      if (sections.has(s.id)) throw Error("分区编号重复，已暂停合并");
-      sections.set(s.id, { s, nb });
-      addSections(s.children, nb);
-    }
-  }
-  for (const nb of db.notebooks) {
-    books.set(nb.id, nb);
-    addSections(nb.sections, nb);
-  }
-  // 只补回仍有页面的本机分支，保留嵌套分区。
-  const needed = new Set(Object.values(pages).map(p => p.sectionId));
-  function supplement(list, dest, nb) {
-    for (const s of list || []) {
-      const existing = sections.get(s.id);
-      const target = existing?.s || { ...s, children: [] };
-      supplement(s.children, target.children ||= [], nb);
-      if (!existing && (needed.has(s.id) || target.children.length)) {
-        dest.push(target);
-        sections.set(s.id, { s: target, nb });
-      }
-    }
-  }
-  for (const source of local.notebooks) {
-    if (deletedBooks.has(source.id)) continue;
-    const nb = books.get(source.id) || { ...source, sections: [] };
-    supplement(source.sections, nb.sections ||= [], nb);
-    if (!books.has(nb.id) && nb.sections.length) {
-      db.notebooks.push(nb);
-      books.set(nb.id, nb);
-    }
-  }
-  // 原分区被删除时，冲突副本必须仍能在侧栏找到。
-  function fallback() {
-    if (!sections.has("sec_sync_recovered")) {
-      let nb = books.get("nb_sync_recovered");
-      if (!nb) {
-        nb = { id: "nb_sync_recovered", name: "同步恢复", sections: [] };
-        db.notebooks.push(nb);
-        books.set(nb.id, nb);
-      }
-      const s = { id: "sec_sync_recovered", name: "待核对", pages: [], children: [] };
-      nb.sections.push(s);
-      sections.set(s.id, { s, nb });
-    }
-    return sections.get("sec_sync_recovered");
-  }
-  for (const p of Object.values(pages)) {
-    const { s, nb } = sections.get(p.sectionId) || fallback();
-    p.sectionId = s.id;
-    p.notebookId = nb.id;
-    if (!own(pages, p.parentId) || pages[p.parentId].sectionId !== s.id) p.parentId = null;
-  }
-  const lists = new Map();
-  for (const { s } of sections.values()) {
-    lists.set(s, new Set((s.pages || []).filter(k => own(pages, k) && !pages[k].parentId && pages[k].sectionId === s.id)));
-  }
-  for (const p of Object.values(pages)) {
-    const ancestors = new Set([p.id]);
-    for (let id = p.parentId; id; id = pages[id]?.parentId) {
-      if (ancestors.has(id)) throw Error("合并后页面层级循环，已保留原文件");
-      ancestors.add(id);
-    }
-    lists.set(p, new Set((p.children || []).filter(id => own(pages, id) && pages[id].parentId === p.id)));
-  }
-  for (const p of Object.values(pages)) {
-    const parent = p.parentId ? pages[p.parentId] : sections.get(p.sectionId).s;
-    lists.get(parent).add(p.id);
-  }
-  for (const { s } of sections.values()) s.pages = [...lists.get(s)];
-  for (const p of Object.values(pages)) p.children = [...lists.get(p)];
+// 把发生移动的页面临时放回上次的位置，再比较正文。位置和正文分别变更时能一起保留。
+async function mergeMovedPage(x, y, place, prior) {
+  const [notebookId, sectionId, parentId] = place;
+  if (x.notebookId === y.notebookId && x.sectionId === y.sectionId &&
+      (x.parentId ?? null) === (y.parentId ?? null)) return null;
+  const reset = page => ({ ...page, notebookId, sectionId, parentId });
+  const moved = p => p.sectionId !== sectionId || (p.parentId ?? null) !== parentId;
+  if (moved(x) && moved(y) &&
+      (x.sectionId !== y.sectionId || (x.parentId ?? null) !== (y.parentId ?? null))) return null;
+  const [a,b] = await Promise.all([fingerprint(reset(x)), fingerprint(reset(y))]);
+  if (a !== b && a !== prior && b !== prior) return null;
+  const location = moved(x) ? x : y;
+  return { ...(a === prior ? y : x), sectionId:location.sectionId, parentId:location.parentId ?? null };
 }
 
 export async function mergeWorkspace(localInput, remoteInput, hash) {
   const local = clone(localInput), remote = clone(remoteInput);
   const [a, b] = await Promise.all([index(local), index(remote)]);
   const cfg = local.prefs?.sync || {};
-  const base = cfg.baseHash && cfg.pageBase?.hash === cfg.baseHash ? cfg.pageBase.pages || {} : {};
+  const previous = cfg.baseHash && cfg.pageBase?.hash === cfg.baseHash ? cfg.pageBase : null;
+  const base = previous?.pages || {};
   const ids = [...new Set([...a.states.keys(), ...b.states.keys()])].sort();
   const states = new Map(), pages = new Map(), copies = [];
   for (const id of ids) {
@@ -191,6 +131,15 @@ export async function mergeWorkspace(localInput, remoteInput, hash) {
       const previous = removed ? await fingerprint(removed) : winner.purged[id];
       if (previous !== live.states.get(id)) copies.push([id, live]);
     } else {
+      const place = previous?.tree?.places?.[id];
+      if (Array.isArray(place) && prior && !gone(prior)) {
+        const merged = await mergeMovedPage(a.pages.get(id), b.pages.get(id), place, prior);
+        if (merged) {
+          pages.set(id, merged);
+          states.set(id, await fingerprint(merged));
+          continue;
+        }
+      }
       // 双方都改动，或首次配对无共同版本。保留完整页面，不混拼块。
       copies.push([id, a]);
     }
@@ -211,10 +160,15 @@ export async function mergeWorkspace(localInput, remoteInput, hash) {
   const purged = ids.filter(id => states.get(id) === PURGED);
   if (purged.length) db.purgedPages = Object.fromEntries(purged.map(id => [id, b.purged[id] || a.purged[id]]));
   else delete db.purgedPages;
-  rebuildTree(db, local);
+  if (previous && !previous.tree && cfg.pendingUpload && previous.hash !== hash) {
+    // 旧基线没有目录记录，两边都变过时无法判断同一条目的名称或顺序应以哪边为准。
+    requireCompatibleLegacyTree(a.tree.snapshot, b.tree.snapshot);
+  }
+  rebuildTree(db, a.tree, b.tree, previous?.tree);
   db.prefs.sync ||= {};
-  db.prefs.sync.pageBase = { hash, pages: Object.fromEntries(b.states) };
+  db.prefs.sync.pageBase = { hash, pages: Object.fromEntries(b.states), tree: b.tree.snapshot };
   db.prefs.sync.baseHash = hash;
-  const needsPush = conflicts.length > 0 || ids.some(id => states.get(id) !== b.states.get(id));
+  const needsPush = conflicts.length > 0 || ids.some(id => states.get(id) !== b.states.get(id))
+    || JSON.stringify(canonical(readTree(db, pages).snapshot)) !== JSON.stringify(canonical(b.tree.snapshot));
   return { db, conflicts, needsPush };
 }
