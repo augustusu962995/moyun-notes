@@ -177,4 +177,5 @@ function schedule() {
 export function initMirror() {
   if (!api.isTauri) return;
   on("saved", schedule);
+  on("sync-applied", schedule);
 }

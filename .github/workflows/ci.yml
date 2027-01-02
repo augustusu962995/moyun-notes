@@ -32,7 +32,7 @@ jobs:
           exit $fail
 
       - name: Save queue regression tests
-        run: node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs
+        run: node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs tests/offline_sync.mjs
 
       - name: Python syntax check
         shell: bash
