@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.91",
-  notes: "v1.3.91\n\n### 新功能\n- 退出时如果等待超过三秒，会显示等待提示。系统拒绝关窗时可查看提示并重试。\n\n### 修复\n- 修复 Windows 点击关闭按钮后窗口仍然停留的问题。退出前等待笔记和云同步设置保存，写入失败时保留窗口并提示重试。\n- 修复已下载旧安装包时无法发现后续更新的问题。安装前先保存正在编辑的内容。\n\n### 改进\n- 检查更新时核对两个官方入口。网络异常和安装包校验冲突会分别提示。\n- 手动与后台下载共用同一份安装包，避免重复下载。安装失败后可以重试。",
-  publishedAt: 1798884913224,
+  version: "1.3.92",
+  notes: "v1.3.92\n\n### 新功能\n- 首次使用时提供一页可直接编辑或删除的欢迎示例，明确标注「示例」。不再预填会议记录、产品计划等内容，已有笔记不变。\n\n### 改进\n- 自由画布上的长笔记减少重复查找，重新计算页面高度、添加内容和点击空白处时更流畅。\n\n### 修复\n- 手机和电脑离线编辑同一页后，若原冲突副本已被修改，同步会保留整理过的副本和另一份稿件；相同内容再次同步时不重复创建副本。",
+  publishedAt: 1798889767676,
   files: {
     windows:     {
-      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.91/inknote-1.3.91.exe",
-      size: 17420288,
-      sha256: "e2cf3ff6cdecfbbb91e88af3a449ad0e3ccbda4de573523b39e16df5cda15a08",
+      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.92/inknote-1.3.92.exe",
+      size: 17416192,
+      sha256: "81a09d77f05bfb9b6e68c694ff553a25a3b24805c572d4639042242aa2696e88",
     },
     android:     {
-      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.91/inknote-1.3.91.apk",
-      size: 27720780,
-      sha256: "4990bf2b9badf5fa942a98231987fc0ca8bcc2cbcd51f29b8fefbeb496f02a3b",
+      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.92/inknote-1.3.92.apk",
+      size: 27719244,
+      sha256: "ffb01b55b2cb81db6ce649b947cd74ac2b7cd17c55101d453d09ff86fff84c93",
     }
   },
 };
