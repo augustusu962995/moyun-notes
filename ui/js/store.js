@@ -402,7 +402,7 @@ export function selectPage(pageId, opts = {}) {
   S.redo = [];
   editGroup = { key: "", at: 0 };
   emit("page", { pageId, opts });
-  markDirty();
+  markLocalDirty(); // 上次浏览位置属于本机偏好。
 }
 
 export function selectSection(secId) {
@@ -837,7 +837,18 @@ export function duplicatePage(pageId) {
 
 let editRevision = 0;
 let pendingSave;
+// 编辑序号用于保护上传期间发生的新修改。待上传标记与笔记在同一次写入中落盘。
+let contentRevision = 0;
+export const syncRevision = () => contentRevision;
+
 export function markDirty() {
+  contentRevision++;
+  const sync = S.db?.prefs?.sync;
+  if (sync?.enabled) sync.pendingUpload = true;
+  markLocalDirty();
+}
+
+function markLocalDirty() {
   editRevision++;
   S.dirty = true;
   emit("dirty", true);

@@ -90,7 +90,7 @@ import {
     if (upgraded) {
       await saveNow();                    // 先把修复落盘
       if (S.db?.prefs?.sync?.enabled) {
-        try { await pushNow(); } catch {}  // 立即推上云，避免 pull 拉到旧版
+        try { await pushNow({ automatic: true }); } catch {}  // 立即推上云，避免 pull 拉到旧版
       }
     }
   } finally {
