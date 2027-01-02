@@ -1,5 +1,6 @@
 /* 云同步：腾讯云 COS / 坚果云 WebDAV —— 设置界面 + 保存后自动上传 + 定时拉取 */
 import { $, $$, esc, toast, uid, openModal, closeModal, fmtTime } from "./util.js";
+import { holdForClose } from "./close-guard.js";
 import { mergeWorkspace, pageBase } from "./sync-merge.js";
 import { S, saveNow, on, emit, syncRevision } from "./store.js";
 import * as api from "./api.js";
@@ -129,7 +130,11 @@ function needMsg(s = cfg()) {
 // 与常规保存共用 api.saveDb 的串行写入队列，不发 saved 事件。
 const metaFailures = new WeakSet();
 let activeMerge = null;
-export async function saveSyncMeta() {
+export function saveSyncMeta() {
+  return holdForClose(writeSyncMeta());
+}
+
+async function writeSyncMeta() {
   // 合并期间设置窗口也可能请求保存。等内存指向最终结果后，再序列化当前库。
   if (activeMerge) await activeMerge.catch(() => {});
   const s = cfg();
@@ -185,7 +190,7 @@ export function applyPull(report, pushAfter = false, manual = false) {
   const s = cfg(), c = apiCfg(), enabled = s.enabled;
   const valid = () => s === cfg() && s.enabled === enabled && JSON.stringify(c) === JSON.stringify(apiCfg());
   activeMerge = commitPull(report, pushAfter, manual, valid).finally(() => { activeMerge = null; });
-  return activeMerge;
+  return holdForClose(activeMerge);
 }
 
 async function commitPull(report, pushAfter, manual, valid) {
@@ -283,7 +288,7 @@ export function pushNow({ automatic = false } = {}) {
 async function pushOnce(automatic) {
   const s = cfg();
   const c = apiCfg();
-  if (!s?.enabled || !c) return false;
+  if (!s?.enabled || !c || unverified.has(s)) return false;
   syncUi("syncing", "同步中…", "正在检查云端并上传本次修改");
   try {
     // 安全闸（内容哈希乐观锁）：云端当前内容指纹 != 本地上次同步的基线，
@@ -412,6 +417,12 @@ export function pullCheck() {
   const s = cfg(), c = apiCfg();
   if (!s?.enabled) return Promise.resolve();
   if (!c) return restoreCredentials(s);
+  if (writingConnection.has(s)) return Promise.resolve();
+  if (unverified.has(s)) {
+    return verifySavedConnection(s, JSON.stringify(c), true).then(ok => {
+      if (ok && sameTarget(s, c)) return pullCheck();
+    });
+  }
   if (checking && checking.s === s && sameTarget(s, checking.c)) return checking.promise;
   const job = { s, c };
   job.promise = enqueue(() => sameTarget(s, c) && checkOnce(s, c)).finally(() => {
@@ -594,10 +605,33 @@ export function syncUi(kind, label, detail = "", action = "", modalBad = false) 
   return changed;
 }
 
+// 对话框关闭不撤销已确认的连接。新连接、暂停、清除操作才使旧请求失效。
+let attempt = 0;
+const unverified = new WeakSet();
+const writingConnection = new WeakMap();
+async function verifySavedConnection(s, expected, enabled) {
+  if (!api.isTauri) { unverified.delete(s); return true; }
+  const device = s.device, target = endpoint(s);
+  let stored;
+  try { stored = JSON.parse(await api.loadDb())?.prefs?.sync; } catch {}
+  if (cfg() !== s || s.enabled !== enabled || endpoint(s) !== target
+      || JSON.stringify(apiCfg(s)) !== expected) return false;
+  if (stored && stored.device === device && stored.enabled === enabled
+      && endpoint(stored) === target && (!enabled || JSON.stringify(apiCfg(stored)) === expected)) {
+    unverified.delete(s);
+    return true;
+  }
+  unverified.add(s);
+  syncUi("error", "未能确认同步设置", enabled
+    ? "本机未能读回已保存的账号或凭据，请检查本机存储。稍后将重新核对。"
+    : "未能确认暂停状态已保存，请检查本机存储后重试。", "open", true);
+  return false;
+}
+
 export function openSyncModal() {
   const s = cfg();
   const webdav = s.provider === "webdav";
-  let attempt = 0;
+  let dismissed = false;
   const closed = openModal({
     title: "云同步设置",
     wide: true,
@@ -759,7 +793,7 @@ export function openSyncModal() {
         const el = body.querySelector("#sync-hero-state");
         if (!el) return;
         const cur = cfg();
-        const on = !!(cur?.enabled && apiCfg());
+        const on = !!(cur?.enabled && apiCfg() && !unverified.has(cur));
         const pn = cur?.provider === "webdav" ? "坚果云 WebDAV" : "腾讯云 COS";
         el.innerHTML = on
           ? `<span class="sync-state is-on">已开启自动同步</span><span class="sync-state-sub">${esc(pn)}${cur.lastPush ? " · 上次上传 " + esc(fmtTime(cur.lastPush)) : ""}</span>`
@@ -781,7 +815,10 @@ export function openSyncModal() {
         resetAutoPullGuard();
         syncUi("off", "已暂停同步", "已停止自动同步，连接配置仍保留");
         refreshHero();
-        await saveSyncMeta();
+        return holdForClose((async () => {
+          if (!await saveSyncMeta()) return false;
+          return verifySavedConnection(s, JSON.stringify(apiCfg(s)), false);
+        })());
       };
       body.querySelector('[data-k="quick-pair"]').onclick = () => {
         pairBox.hidden = false;
@@ -900,7 +937,7 @@ export function openSyncModal() {
         if (!code || !blob) { setStatus("请先粘贴配对文本（或展开下方手动输入配对码与配对串）", true); return; }
         try {
           const p = await openPairing(code, blob);
-          if (attempt !== importId || cfg() !== s) return;
+          if (attempt !== importId || cfg() !== s || dismissed || body.querySelector("#sync-enabled") !== enabledBox) return;
           if (!p || p.v !== 1) throw new Error("配对数据格式不对");
           provider = p.provider === "cos" ? "cos" : "webdav";
           body.querySelector("#sync-bucket").value = p.bucket || "";
@@ -915,10 +952,14 @@ export function openSyncModal() {
           const e2eeInp = body.querySelector("#sync-e2ee-pass");
           if (e2eeInp) e2eeInp.value = p.e2eePass || "";
           toggleFields();
-          if (await connect(true)) {
+          if (await connect(true) && !dismissed && body.querySelector("#sync-enabled") === enabledBox) {
             for (const selector of ["#pair-all-in","#pair-blob-in","#pair-code-in"]) body.querySelector(selector).value = "";
           }
-        } catch (e) { setStatus(`导入失败：${e?.message || e}`, true); }
+        } catch (e) {
+          if (attempt === importId && !dismissed && body.querySelector("#sync-enabled") === enabledBox) {
+            setStatus(`导入失败：${e?.message || e}`, true);
+          }
+        }
       };
       body.querySelector('[data-k="doctor"]').onclick = () => { runDoctor(); };
 
@@ -981,7 +1022,18 @@ export function openSyncModal() {
         closeModal();
         checkForUpdate(true); // 未配置更新源时会弹出设置
       };
-      async function connect(pairing = false, testOnly = false) {
+      function connect(pairing = false, testOnly = false) {
+        const job = validateConnection(pairing, testOnly);
+        if (testOnly) return job;
+        return holdForClose(job).then(async ok => {
+          if (!ok || cfg() !== s || !s.enabled) return false;
+          await pullCheck();
+          if (!dismissed && body.querySelector("#sync-enabled") === enabledBox) refreshCompare();
+          return true;
+        });
+      }
+
+      async function validateConnection(pairing, testOnly) {
         const id = ++attempt;
         const candidate = readForm(s, pairing);
         const c = candidate && apiCfg(candidate);
@@ -991,24 +1043,43 @@ export function openSyncModal() {
           advBox.open = true;
           return;
         }
-        const active = () => id === attempt && cfg() === s && body.querySelector("#sync-enabled") === enabledBox;
+        const active = () => id === attempt && cfg() === s;
+        const visible = () => !dismissed && body.querySelector("#sync-enabled") === enabledBox;
         const original = JSON.stringify(apiCfg());
         setStatus(testOnly ? "正在测试连接…" : "正在验证并保存连接…");
         try {
           await cloudTest(c);
           if (!active() || original !== JSON.stringify(apiCfg())) return;
-          const latest = readForm(s, pairing);
+          // 使用点击时的连接参数；不要从重新打开的弹窗读取另一份表单。
+          const latest = visible() ? readForm(s, pairing) : {...s};
+          if (!visible()) {
+            const fields = candidate.provider === "webdav" ? ["davUrl","davUser","davKey"] : ["bucket","region","id","key"];
+            if (pairing) fields.push("davUrl","davUser","davKey","bucket","region","id","key");
+            for (const field of [...fields, "provider", "e2eeOn", "e2eePass"]) {
+              if (Object.hasOwn(candidate, field)) latest[field] = candidate[field];
+            }
+          }
           if (!latest || JSON.stringify(apiCfg(latest)) !== JSON.stringify(c)) {
             setStatus("参数已变化，请重新连接", true);
             return;
           }
           if (testOnly) {
+            if (!visible()) return;
             setStatus("连接测试成功。设置未更改，点击「连接并自动同步」可保存并在下次启动时自动连接。");
             return;
           }
           latest.enabled = true;
           latest.device ||= uid("dev");
-          if (!await commitForm(latest, pairing) || !active()) return;
+          if (!await commitForm(latest, pairing)) return false;
+          if (!active()) return;
+          if (!await verifySavedConnection(s, JSON.stringify(c), true)) {
+            if (visible()) refreshHero();
+            return false;
+          }
+          if (!active()) return;
+          resetAutoPullGuard();
+          syncUi("syncing", "连接已保存", "正在核对云端，下次打开会自动连接");
+          if (!visible()) return true;
           enabledBox.checked = true;
           refreshHero();
           for (const [key, field] of [["key","sync-key"],["davKey","sync-dav-key"],["e2eePass","sync-e2ee-pass"]]) {
@@ -1019,15 +1090,13 @@ export function openSyncModal() {
             const badge = body.querySelector('[data-key-badge="' + key + '"]');
             if (badge) badge.textContent = "本机已保存";
           }
-          resetAutoPullGuard();
-          syncUi("syncing", "连接已保存", "正在核对云端，下次打开会自动连接");
-          await pullCheck();
-          if (active()) refreshCompare();
-          return active();
+          return true;
         } catch (e) {
-          if (active()) setStatus("连接未完成，" + String(e?.message || e), true);
+          if (active() && visible()) setStatus("连接未完成，" + String(e?.message || e), true);
+          else if (active() && !testOnly) syncUi("error", "连接未保存", "验证未通过，请检查网络和账号后重试。", "open", true);
+          return false;
         } finally {
-          if (active()) enabledBox.checked = !!s.enabled;
+          if (active() && visible()) enabledBox.checked = !!s.enabled;
         }
       }
       body.querySelector('[data-k="connect"]').onclick = () => connect();
@@ -1097,7 +1166,7 @@ export function openSyncModal() {
         }
         const e2eeOnEl = body.querySelector("#e2ee-on");
         if (e2eeOnEl) s2.e2eeOn = e2eeOnEl.checked;
-        const newPass = body.querySelector("#sync-e2ee-pass").value;
+        const newPass = body.querySelector("#sync-e2ee-pass").value.trim();
         if (newPass || pairing) s2.e2eePass = newPass; // 留空 = 不修改已保存的同步密码
         s2.enabled = body.querySelector("#sync-enabled").checked;
         return s2;
@@ -1110,17 +1179,28 @@ export function openSyncModal() {
           resetTarget(next);
           delete s.pageBase;
         }
+        const write = {};
+        const wasUnverified = unverified.has(s);
+        writingConnection.set(s, write);
+        unverified.add(s);
         Object.assign(s, next);
         if (!s.enabled) clearTimeout(pushTimer);
-        if (await saveSyncMeta()) return true;
+        const saved = await saveSyncMeta();
+        if (writingConnection.get(s) !== write) return false;
+        writingConnection.delete(s);
+        if (saved) return true;
         // 保存失败时恢复原配置，保留写入期间的编辑标记。
-        if (s === cfg() && endpoint(s) === endpoint(next) && s.enabled === next.enabled) {
+        if (s === cfg() && endpoint(s) === endpoint(next) && s.enabled === next.enabled
+            && JSON.stringify(apiCfg(s)) === JSON.stringify(apiCfg(next))) {
+          if (!wasUnverified) unverified.delete(s);
           const pending = s.pendingUpload;
           for (const k of Object.keys(next)) if (!Object.hasOwn(old, k)) delete s[k];
           Object.assign(s, old);
           if (pending) s.pendingUpload = true;
-          enabledBox.checked = !!s.enabled;
-          refreshHero();
+          if (!dismissed && body.querySelector("#sync-enabled") === enabledBox) {
+            enabledBox.checked = !!s.enabled;
+            refreshHero();
+          }
         }
         return false;
       }
@@ -1136,7 +1216,7 @@ export function openSyncModal() {
       }
     },
   });
-  closed.then(() => { ++attempt; });
+  closed.then(() => { dismissed = true; });
 }
 
 export function initSync() {

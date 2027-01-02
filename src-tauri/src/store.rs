@@ -275,16 +275,16 @@ fn migrate_data_url_field(v: &mut serde_json::Value, dir: &Path, moved: &mut usi
 /// 桌面保存和启动迁移共用落盘路径。调用方持有写锁。
 fn persist(dir: &Path, v: &mut serde_json::Value, original: Option<&str>, old: Option<&[u8]>, pull: bool) -> Result<(), String> {
     disk::validate(v)?;
-    let touched = secrets::scrub_parsed(v, dir);
+    let changes = secrets::extract(v);
     let clean;
-    let bytes = match (touched, original) {
+    let bytes = match (!changes.is_empty(), original) {
         (false, Some(raw)) => raw.as_bytes(),
         _ => {
             clean = serde_json::to_vec(v).map_err(|e| format!("序列化失败：{e}"))?;
             clean.as_slice()
         }
     };
-    disk::commit(dir, bytes, old, pull).map(|_| ())
+    disk::commit(dir, bytes, old, pull, changes).map(|_| ())
 }
 
 pub fn save_parsed(dir: &Path, v: &mut serde_json::Value, original: Option<&str>, pull: bool) -> Result<(), String> {
