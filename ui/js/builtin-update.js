@@ -6,19 +6,19 @@
    发布脚本 tools/release_gitee.py 会在发版时自动更新本文件。            */
 
 export const BUILTIN_MANIFEST = {
-  version: "1.3.84",
-  notes: "v1.3.84\n\n### 新功能\n- 手机搜索浮层新增「×」关闭按钮；桌面键盘提示在手机上换成「点 × 或按返回键关闭」。\n\n### 改进\n- 同步拉取改为原地替换并刷新界面，不再整页重载；两台设备待机时不再反复闪启动屏，也不打断正在输入的文字。\n- 设备私有设置（主题、启动页、隐藏笔记本、模板包、AI 与同步凭据等）不再参与上云内容与云端指纹，两台设备设置不同也不会反复互相拉取。\n\n### 修复\n- 手机打开搜索浮层后按系统返回键优先关闭浮层，不再直接退出应用；切换视图或打开弹窗时也会收起搜索浮层。",
-  publishedAt: 1797862998485,
+  version: "1.3.91",
+  notes: "v1.3.91\n\n### 新功能\n- 退出时如果等待超过三秒，会显示等待提示。系统拒绝关窗时可查看提示并重试。\n\n### 修复\n- 修复 Windows 点击关闭按钮后窗口仍然停留的问题。退出前等待笔记和云同步设置保存，写入失败时保留窗口并提示重试。\n- 修复已下载旧安装包时无法发现后续更新的问题。安装前先保存正在编辑的内容。\n\n### 改进\n- 检查更新时核对两个官方入口。网络异常和安装包校验冲突会分别提示。\n- 手动与后台下载共用同一份安装包，避免重复下载。安装失败后可以重试。",
+  publishedAt: 1798884913224,
   files: {
     windows:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.84/inknote-1.3.84.exe",
-      size: 17331200,
-      sha256: "1f950aa48206a19afa0479e777446d0c2ab22095f1d11a01457bf89284eefd09",
+      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.91/inknote-1.3.91.exe",
+      size: 17420288,
+      sha256: "e2cf3ff6cdecfbbb91e88af3a449ad0e3ccbda4de573523b39e16df5cda15a08",
     },
     android:     {
-      url: "https://gitee.com/one1eno/inknote/releases/download/v1.3.84/inknote-1.3.84.apk",
-      size: 27579020,
-      sha256: "1287b94b1db8a9478ab5ba93de2bd52256c436ce3102ff5b86fd9cfbe7cb7403",
+      url: "https://github.com/augustusu962995/moyun-notes/releases/download/v1.3.91/inknote-1.3.91.apk",
+      size: 27720780,
+      sha256: "4990bf2b9badf5fa942a98231987fc0ca8bcc2cbcd51f29b8fefbeb496f02a3b",
     }
   },
 };

@@ -82,6 +82,9 @@ test("手动检查区分两个入口均无新版、部分失败和完全离线",
   replies.set(api,fail);
   await U.checkForUpdate(true);
   replies.set(raw,fail);
+  // 两个入口都离线时，只有本地已是内置版本，才应提示无法连接。
+  const { BUILTIN_MANIFEST } = await import("../ui/js/builtin-update.js");
+  current = BUILTIN_MANIFEST.version;
   await U.checkForUpdate(true);
   assert.match(notices[0],/1.3.89，暂未发现/);
   assert.match(notices[1],/部分更新源/);
@@ -92,6 +95,12 @@ test("完全离线时本机版本未知，不展示可能过期的内置包",asy
   assert.equal(await U.checkUpdateAny(),null);
   current="1.3.70";
   assert.equal((await U.checkUpdateAny()).fromBuiltin,true);
+  const { BUILTIN_MANIFEST } = await import("../ui/js/builtin-update.js");
+  current="1.3.89";
+  const offline = await U.checkUpdateAny();
+  assert.equal(offline.fromBuiltin,true);
+  assert.equal(offline.version,BUILTIN_MANIFEST.version);
+  assert.deepEqual(offline.file,BUILTIN_MANIFEST.files.windows);
 });
 
 const readyKey = "inknote.updateReady";
