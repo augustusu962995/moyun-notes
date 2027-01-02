@@ -32,7 +32,7 @@ jobs:
           exit $fail
 
       - name: Save queue regression tests
-        run: node --test tests/save_queue.mjs
+        run: node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs
 
       - name: Python syntax check
         shell: bash
@@ -72,6 +72,8 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Cargo check (library)
         run: cargo check --lib --manifest-path src-tauri/Cargo.toml
+      - name: Storage failure and recovery tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib store::disk::tests
 
   # macOS / Linux 桌面安装包：每次推送 main 自动构建并上传 Artifact（未签名；正式签名/公证需另配证书 Secrets）
   desktop-bundles:
@@ -99,7 +101,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
-      - name: Build desktop bundles (shared crate: 系统 OCR 仅 Windows，其它平台编译为非 Windows 提示版)
+      - name: "Build desktop bundles (shared crate: 系统 OCR 仅 Windows，其它平台编译为非 Windows 提示版)"
         run: tauri build --bundles "${{ matrix.bundles }}"
       - name: Upload bundles
         uses: actions/upload-artifact@v4

@@ -64,13 +64,18 @@ fn load_db(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn save_db(app: AppHandle, json: String) -> Result<serde_json::Value, String> {
+fn recover_db(app: AppHandle, token: Option<String>) -> Result<store::disk::Recovery, String> {
+    store::disk::recover(&data_dir(&app)?, token.as_deref())
+}
+
+#[tauri::command]
+async fn save_db(app: AppHandle, json: String, sync_pull: Option<bool>) -> Result<serde_json::Value, String> {
     let dir = data_dir(&app)?;
     store::ensure_layout(&dir)?;
     // 校验与密钥摘除共用同一次解析；不含密钥字段时直接写原始 JSON（大文件保存不再重复 parse/stringify）
     let mut v: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| format!("数据格式非法: {e}"))?;
-    store::save_parsed(&dir, &mut v, Some(&json))?;
+    store::save_parsed(&dir, &mut v, Some(&json), sync_pull.unwrap_or(false))?;
     Ok(serde_json::json!({ "saved_at": chrono::Local::now().timestamp_millis() }))
 }
 
@@ -87,7 +92,6 @@ async fn write_mirror(app: AppHandle, files: Vec<MirrorFile>) -> Result<usize, S
     let dir = data_dir(&app)?;
     let items: Vec<(String, String)> = files
         .into_iter()
-        .take(20_000)
         .map(|f| (f.path, f.content))
         .collect();
     store::write_mirror(&dir, &items)
@@ -99,7 +103,6 @@ async fn write_mirror_patch(app: AppHandle, files: Vec<MirrorFile>) -> Result<us
     let dir = data_dir(&app)?;
     let items: Vec<(String, String)> = files
         .into_iter()
-        .take(2_000)
         .map(|f| (f.path, f.content))
         .collect();
     store::write_mirror_patch(&dir, &items)
@@ -191,7 +194,7 @@ fn sanitize_file_name(name: &str) -> String {
 #[tauri::command]
 fn prepare_external(app: AppHandle, block_id: String, asset: String, name: String) -> Result<String, String> {
     let dir = data_dir(&app)?;
-    let src = dir.join("assets").join(&asset);
+    let src = store::asset_path(&dir, &asset)?;
     if !src.exists() {
         return Err("找不到这张表的内嵌原件".into());
     }
@@ -199,7 +202,8 @@ fn prepare_external(app: AppHandle, block_id: String, asset: String, name: Strin
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let out_dir = dir.join("external").join(if safe_id.is_empty() { "t".into() } else { safe_id });
+    let out_dir = dir.join("external").join(if safe_id.is_empty() { "t".into() } else { safe_id })
+        .join(&store::content_hash(asset.as_bytes())[..16]);
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建目录失败: {e}"))?;
     let fname = sanitize_file_name(&name);
     let fname = if fname.is_empty() { "table.xlsx".to_string() } else { fname };
@@ -227,19 +231,21 @@ fn prepare_external_from(_app: AppHandle, block_id: String, src: String, name: S
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// 外部编辑保存后，把最新内容回写到内嵌原件，保证下次打开还是最新的
+/// 外部编辑产生新附件，其他页面和历史版本继续引用原件。
 #[tauri::command]
-fn copy_into_asset(app: AppHandle, asset: String, from: String) -> Result<(), String> {
+fn copy_into_asset(app: AppHandle, asset: String, from: String) -> Result<String, String> {
     let dir = data_dir(&app)?;
-    let dest = dir.join("assets").join(&asset);
-    std::fs::copy(&from, &dest).map_err(|e| format!("回写内嵌原件失败: {e}"))?;
-    Ok(())
+    let original = store::asset_path(&dir, &asset)?;
+    let ext = original.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let bytes = std::fs::read(&from).map_err(|e| format!("读取编辑副本失败：{e}"))?;
+    if bytes.is_empty() { return Err("编辑副本为空，已保留原附件".into()); }
+    store::put_asset(&dir, &bytes, ext)
 }
 
 #[tauri::command]
 fn asset_path(app: AppHandle, asset: String) -> Result<String, String> {
     let dir = data_dir(&app)?;
-    let path = dir.join("assets").join(&asset);
+    let path = store::asset_path(&dir, &asset)?;
     if !path.exists() {
         return Err(format!("找不到内嵌文件：{asset}"));
     }
@@ -463,7 +469,7 @@ fn import_asset_bytes(app: AppHandle, name: String, b64: String) -> Result<Asset
 #[tauri::command]
 fn asset_data(app: AppHandle, asset: String) -> Result<String, String> {
     let dir = data_dir(&app)?;
-    let path = dir.join("assets").join(&asset);
+    let path = store::asset_path(&dir, &asset)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("附件读取失败: {e}"))?;
     let ext = path
         .extension()
@@ -560,7 +566,7 @@ fn cos_pull(dir: String, cfg: SyncCfg, rev: i64, assets: Vec<String>, updated_at
     // pullCheck 每次启动都判定"云端被别设备改过" → 拉取 → reload → 死循环（手机表现为无限跳回欢迎页）。
     let m = match cos::check_remote(&c)? {
         Some(m) => m,
-        None => cos::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
+        None => cos::Manifest { rev, device: String::new(), updated_at, assets, asset_hashes: Default::default(), db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
     };
     cos::pull_workspace(&c, std::path::Path::new(&dir), &m, &cfg.passphrase)
 }
@@ -614,7 +620,7 @@ fn webdav_pull(dir: String, cfg: WebDavSyncCfg, rev: i64, assets: Vec<String>, u
     // 同 cos_pull：取云端真实 manifest（含 hash），否则 baseHash 回填不上 → pull/reload 死循环
     let m = match webdav::check_remote(&c)? {
         Some(m) => m,
-        None => webdav::Manifest { rev, device: String::new(), updated_at, assets, db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
+        None => webdav::Manifest { rev, device: String::new(), updated_at, assets, asset_hashes: Default::default(), db_bytes: 0, hash: String::new(), enc: String::new(), salt: String::new(), pass_check: String::new() },
     };
     webdav::pull_workspace(&c, std::path::Path::new(&dir), &m, &cfg.passphrase)
 }
@@ -1125,6 +1131,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ws_info,
             load_db,
+            recover_db,
             save_db,
             write_mirror,
             write_mirror_patch,

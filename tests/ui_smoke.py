@@ -1800,7 +1800,7 @@ def main():
           const md = E.pageToMarkdown(page);
           const html = E.pageToHtml(page);
           o.mdFlat = md.includes('〔子表：孙表X〕');
-          o.htmlNested = /<(?:td|th)>[\s\S]*?<table>[\s\S]*?<\/table>[\s\S]*?<\/(?:td|th)>/.test(html) && html.includes('孙表X');
+          o.htmlNested = /<(?:td|th)>[\\s\\S]*?<table>[\\s\\S]*?<\\/table>[\\s\\S]*?<\\/(?:td|th)>/.test(html) && html.includes('孙表X');
           host.remove();
           return JSON.stringify(o);
         })()""", True))
@@ -2597,7 +2597,7 @@ window.__inkFrames = [];
           o.title = document.querySelector('#modal-title')?.textContent || '';
           if (det) det.open = true;
           await wait(80);
-          const txt = det ? det.textContent.replace(/\s+/g, ' ') : '';
+          const txt = det ? det.textContent.replace(/\\s+/g, ' ') : '';
           o.hasJianguoyun = txt.includes('坚果云');
           o.hasAppPassword = txt.includes('应用密码') && txt.includes('不是登录密码');
           o.hasDavFree = txt.includes('1 GB') && txt.includes('3 GB') && txt.includes('199.90');
@@ -2762,7 +2762,7 @@ window.__inkFrames = [];
           const html = up.updateNotesHtml(pack.versions);
           o.sections = (html.match(/class="upd-ver"/g) || []).length;
           o.has78 = html.includes('v1.3.78') && html.includes('v1.3.71') && html.includes('v1.3.73');
-          o.hasDates = html.includes('upd-ver-date') && /2026-12-\d{2}/.test(html);
+          o.hasDates = html.includes('upd-ver-date') && /2026-12-\\d{2}/.test(html);
           o.allNotes = pack.versions.every(v => (v.notes || '').length > 10);
           const one = up.collectUpdateNotes('1.3.77', '1.3.78');
           o.oneSpan = one.span;
@@ -3180,9 +3180,9 @@ window.__inkFrames54 = [];
           const savedPages = JSON.stringify(st.S.db.pages || {});
           const savedCfg = JSON.stringify(st.S.db.prefs?.sync || {});
           const localTheme = st.S.db.prefs?.theme || '';
-          // 模拟内存里 S.db 落后于磁盘（刚拉取完 Rust 写盘的新结果）
+          // 模拟下载了有页面的快照，本机内存缺少这些页面
           st.S.db.pages = {};
-          await SY.applyPull(999, 'testhash84', '测试合并完成', false);
+          await SY.applyPull({ rev: 999, hash: 'testhash84', database: JSON.stringify(disk) });
           await wait(120);
           o.quiet = !document.querySelector('#toasts').textContent.includes('测试合并完成');
           o.markerAlive = window.__syncNoReloadMarker === 'alive';

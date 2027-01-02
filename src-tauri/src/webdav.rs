@@ -10,7 +10,6 @@
 //! 因此直接复用 cos::Manifest / PushReport / PullReport，前端只需切换 provider。
 
 use base64::Engine;
-use std::io::Read;
 use std::path::Path;
 use serde::Deserialize;
 
@@ -125,14 +124,7 @@ fn get_object(cfg: &WebDavCfg, key: &str) -> Result<Option<Vec<u8>>, String> {
         .set("Authorization", &cfg.auth())
         .call()
     {
-        Ok(r) => {
-            let mut buf = Vec::new();
-            r.into_reader()
-                .take(64 * 1024 * 1024)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("读取响应失败: {e}"))?;
-            Ok(Some(buf))
-        }
+        Ok(r) => crate::store::attachments::response(r).map(Some),
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(err_msg(e)),
     }
@@ -184,6 +176,7 @@ pub fn push_workspace(
         return Err("本地没有找到笔记数据（inknote.json）".into());
     }
     let db = std::fs::read(&db_path).map_err(|e| format!("读取本地数据失败: {e}"))?;
+    crate::store::disk::parse(&db).map_err(|e| format!("已停止上传。{e}"))?;
 
     // 残缺闸 + 内容哈希乐观锁（与 COS 一致，防别的设备新内容被覆盖）
     let remote = check_remote(cfg)?;
@@ -194,7 +187,7 @@ pub fn push_workspace(
                 db.len(), remote.db_bytes
             ));
         }
-        if !remote.hash.is_empty() && !base_hash.is_empty() && remote.hash != base_hash {
+        if !remote.hash.is_empty() && remote.hash != base_hash {
             return Err(format!(
                 "云端已被其它设备更新（指纹 {}），已阻止覆盖；请先「立即下载」合并后再上传",
                 &remote.hash[..remote.hash.len().min(12)]
@@ -209,49 +202,26 @@ pub fn push_workspace(
     let r_check = remote.as_ref().map(|r| r.pass_check.as_str()).unwrap_or("");
     let r_bytes = remote.as_ref().map(|r| r.db_bytes).unwrap_or(0);
     let r_hash = remote.as_ref().map(|r| r.hash.as_str()).unwrap_or("");
-    let migrating_to_enc = !passphrase.trim().is_empty() && r_enc.is_empty();
     let sealed = crate::e2ee::seal_for_push(&db_out, passphrase, r_enc, r_salt, r_check, r_bytes, base_hash, r_hash)?;
+    let uploaded = crate::store::attachments::upload(
+        dir, remote.as_ref(), since_millis, &sealed,
+        |path, bytes| put_object(cfg, path, bytes),
+    )?;
 
-    // 收集附件（按修改时间增量）；首次切换到端到端加密时全部重新上传为密文
-    let mut assets: Vec<String> = Vec::new();
-    let mut uploaded = 0usize;
-    let asset_dir = dir.join("assets");
-    if let Ok(rd) = std::fs::read_dir(&asset_dir) {
-        let mut files: Vec<_> = rd
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-            .collect();
-        files.sort_by_key(|e| e.file_name());
-        for e in files {
-            let name = e.file_name().to_string_lossy().to_string();
-            let mtime = e
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            assets.push(name.clone());
-            if mtime > since_millis - 5000 || migrating_to_enc {
-                let data = std::fs::read(e.path()).map_err(|er| format!("读取附件 {name} 失败: {er}"))?;
-                let payload = match &sealed.key {
-                    Some(k) => crate::e2ee::encrypt(k, &data)?,
-                    None => data,
-                };
-                put_object(cfg, &format!("inknote/assets/{name}"), &payload)?;
-                uploaded += 1;
-            }
-        }
+    // 附件传输可能很慢，主文件发布前再次确认没有其他设备提交。
+    let latest = check_remote(cfg)?;
+    let identity = |m: &Manifest| (m.rev, m.updated_at, m.hash.clone(), m.device.clone());
+    if latest.as_ref().map(identity) != remote.as_ref().map(identity) {
+        return Err("上传期间云端发生变化，请先合并新版本".into());
     }
 
-    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
-
-    let rev = prev_rev + 1;
+    let rev = prev_rev.max(remote.as_ref().map_or(0, |m| m.rev)) + 1;
     let manifest = Manifest {
         rev,
         device,
         updated_at: chrono::Utc::now().timestamp_millis(),
-        assets,
+        assets: uploaded.names,
+        asset_hashes: uploaded.hashes,
         db_bytes: sealed.blob.len() as i64,
         hash: sealed.hash.clone(),
         enc: sealed.enc,
@@ -259,61 +229,37 @@ pub fn push_workspace(
         pass_check: sealed.pass_check,
     };
     let body = serde_json::to_vec(&manifest).map_err(|e| format!("序列化 manifest 失败: {e}"))?;
+    crate::store::attachments::check_size(body.len() as u64)?;
+    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
     put_object(cfg, "inknote/manifest.json", &body)?;
 
     Ok(PushReport {
         rev,
         hash: sealed.hash,
-        uploaded_assets: uploaded,
+        uploaded_assets: uploaded.count,
         db_bytes: db_out.len(),
+        database: String::from_utf8(db_out).map_err(|e| e.to_string())?,
     })
 }
 
-/// 拉取：先备份本地，再写入云端数据与缺失附件
+/// 下载完整快照及附件。前端与最新内存版本合并后，通过 save_db 一次提交。
 pub fn pull_workspace(cfg: &WebDavCfg, dir: &Path, manifest: &Manifest, passphrase: &str) -> Result<PullReport, String> {
-    let db_path = dir.join("inknote.json");
-    let mut backup = String::new();
-    if db_path.exists() {
-        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let b = dir.join(format!("inknote-local-{ts}.json"));
-        std::fs::copy(&db_path, &b).map_err(|e| format!("备份本地数据失败: {e}"))?;
-        backup = b.to_string_lossy().to_string();
-    }
     let raw = get_object(cfg, "inknote/inknote.json")?.ok_or("云端没有主数据文件")?;
+    if !manifest.hash.is_empty() && crate::store::content_hash(&raw) != manifest.hash {
+        return Err("云端清单与下载内容不一致，请稍后重试".into());
+    }
     // 云端为端到端加密时先在本机解密；密码不对/未填会在改动本地数据之前报错返回
     let (db, enc_key) = crate::e2ee::open_pulled(&raw, &manifest.enc, &manifest.salt, &manifest.pass_check, passphrase)?;
-    // 按页面合并：两端各自写过的内容都不丢（修复整份覆盖导致的多设备丢笔记）
-    let merged = if db_path.exists() {
-        let local_bytes = std::fs::read(&db_path).unwrap_or_default();
-        crate::store::merge_on_pull(&local_bytes, &db)
-    } else {
-        db.clone()
-    };
-    std::fs::write(&db_path, &merged).map_err(|e| format!("写入本地数据失败: {e}"))?;
-
-    let asset_dir = dir.join("assets");
-    std::fs::create_dir_all(&asset_dir).map_err(|e| format!("创建附件目录失败: {e}"))?;
-    let mut got = 0usize;
-    for name in &manifest.assets {
-        let p = asset_dir.join(name);
-        if !p.exists() {
-            if let Some(data) = get_object(cfg, &format!("inknote/assets/{name}"))? {
-                let plain = match &enc_key {
-                    Some(k) if crate::e2ee::is_encrypted(&data) => {
-                        crate::e2ee::decrypt(k, &data).map_err(|e| format!("解密附件 {name} 失败: {e}"))?
-                    }
-                    _ => data, // 明文附件（未开启加密或迁移前的历史附件）
-                };
-                std::fs::write(&p, &plain).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
-                got += 1;
-            }
-        }
-    }
+    crate::store::disk::parse(&db)?;
+    let got = crate::store::attachments::download(
+        dir, manifest, enc_key.as_ref(), |path| get_object(cfg, path),
+    )?;
+    let database = String::from_utf8(db).map_err(|e| e.to_string())?;
     let _ = ensure_dirs(cfg);
     Ok(PullReport {
         rev: manifest.rev,
         assets: got,
-        backup,
+        database,
         hash: manifest.hash.clone(),
     })
 }
@@ -416,6 +362,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_asset_does_not_publish_the_downloaded_database() {
+        let (url, store) = mock_dav();
+        let a = tmp_dir("missing-source");
+        let b = tmp_dir("missing-destination");
+        let old = r#"{"notebooks":[],"pages":{}}"#;
+        let new = r#"{"notebooks":[],"pages":{"p":{"id":"p","blocks":[]}}}"#;
+        std::fs::write(a.join("inknote.json"), new).unwrap();
+        std::fs::write(a.join("assets/image.png"), b"image").unwrap();
+        std::fs::write(b.join("inknote.json"), old).unwrap();
+        push_workspace(&dav(&url), &a, "source".into(), 0, 0, "", "").unwrap();
+        let manifest = check_remote(&dav(&url)).unwrap().unwrap();
+        store.lock().unwrap().remove("inknote/assets/image.png");
+        assert!(pull_workspace(&dav(&url), &b, &manifest, "").is_err());
+        assert_eq!(std::fs::read_to_string(b.join("inknote.json")).unwrap(), old);
+        assert!(!b.join("assets/image.png").exists());
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+    }
+
+    #[test]
     fn e2ee_push_pull_two_devices_roundtrip() {
         let (url, store) = mock_dav();
         let a = tmp_dir("a");
@@ -435,7 +401,9 @@ mod tests {
             let exp: serde_json::Value = serde_json::from_str(expect).unwrap();
             assert_eq!(got, exp, "本地 JSON 内容应与预期等价");
         };
-        pull_workspace(&dav(&url), &b, &m1, "").unwrap();
+        let first = pull_workspace(&dav(&url), &b, &m1, "").unwrap();
+        assert!(!b.join("inknote.json").exists(), "未完成前端合并前，不提交主文件");
+        crate::store::save(&b, &first.database).unwrap();
         json_eq(&b.join("inknote.json"), db_a);
         assert_eq!(std::fs::read(b.join("assets/apic.png")).unwrap(), b"TOP-SECRET-ASSET");
 
@@ -466,23 +434,24 @@ mod tests {
         json_eq(&b.join("inknote.json"), db_a);
 
         // 5) B 填对密码拉取：解密 + 合并成功，附件也解密回明文
+        std::fs::remove_file(b.join("assets/apic.png")).unwrap();
         let r3 = pull_workspace(&dav(&url), &b, &m2, "correct-pass").unwrap();
+        assert_eq!(r3.assets, 1);
         assert_eq!(r3.hash, m2.hash);
-        let db_b = std::fs::read_to_string(b.join("inknote.json")).unwrap();
+        let db_b = r3.database;
         assert!(db_b.contains("TOP-SECRET-CONTENT"));
         assert_eq!(std::fs::read(b.join("assets/apic.png")).unwrap(), b"TOP-SECRET-ASSET");
 
         // 6) B 改内容后带密码推送（复用 salt / 校验值），A 再拉取能解出新内容
-        // 合并规则取「更丰富」的块，所以 B 的新内容写得比旧内容长，才能验证云端新版本被合并进来
-        let db_b2 = db_b.replace("TOP-SECRET-CONTENT", "B新增的内容：这是设备B解锁加密云端后写入并重新加密上传的一段更长的文字");
+        let db_b2 = db_b.replace("TOP-SECRET-CONTENT", "精简稿");
         std::fs::write(b.join("inknote.json"), &db_b2).unwrap();
         let r4 = push_workspace(&dav(&url), &b, "devB".into(), r3.rev, 0, &r3.hash, "correct-pass").unwrap();
         let m4 = check_remote(&dav(&url)).unwrap().unwrap();
         assert_eq!(m4.salt, m2.salt, "已加密云端必须复用 salt");
         assert_eq!(m4.pass_check, m2.pass_check);
-        pull_workspace(&dav(&url), &a, &m4, "correct-pass").unwrap();
-        let db_a2 = std::fs::read_to_string(a.join("inknote.json")).unwrap();
-        assert!(db_a2.contains("设备B解锁加密云端后写入"), "A 应能解密并合并 B 推送的新内容");
+        let db_a2 = pull_workspace(&dav(&url), &a, &m4, "correct-pass").unwrap().database;
+        json_eq(&a.join("inknote.json"), db_a);
+        assert!(db_a2.contains("精简稿"), "A 应能解密 B 推送的短版内容");
 
         // 7) 错误密码推送 / 明文推送覆盖加密云端：都必须被拒绝
         let perr = push_workspace(&dav(&url), &b, "devB".into(), r4.rev, 0, &r4.hash, "wrong-pass").unwrap_err();

@@ -36,14 +36,17 @@ export function emit(evt, payload) {
 
 export async function init() {
   S.ws = await api.wsInfo();
-  let raw = await api.loadDb();
-  let db = null;
+  const raw = await api.loadDb();
+  // 只有后端明确报告工作区尚未创建时才生成示例。空笔记本列表也可能有回收站数据。
+  let db;
   try {
-    db = JSON.parse(raw);
+    db = raw === "null" ? seedDb() : JSON.parse(raw);
   } catch {
-    db = null;
+    throw new Error("笔记文件无法解析，已暂停保存");
   }
-  if (!db || !db.notebooks || !db.notebooks.length) db = seedDb();
+  if (!Array.isArray(db?.notebooks) || !db.pages || typeof db.pages !== "object") {
+    throw new Error("笔记数据结构不完整，已暂停保存");
+  }
   S.db = migrate(db);
   applyTheme(S.db.prefs.theme || "light");
   // 毛玻璃：默认开；检测到无硬件 GPU（软件渲染 / 远程桌面 / 虚拟机）时默认关闭，
@@ -523,7 +526,7 @@ export function trashNotebook(nbId) {
   if (!nb) return null;
   const pages = {};
   for (const sec of allSectionsOf(nb)) {
-    for (const pid of sec.pages) {
+    for (const pid of collectSectionPages({ ...sec, children: [] })) {
       const p = S.db.pages[pid];
       if (p) { pages[pid] = p; delete S.db.pages[pid]; }
     }
@@ -583,9 +586,15 @@ export function allSectionsOf(nb) {
 }
 
 export function collectSectionPages(sec) {
-  const out = [...(sec.pages || [])];
-  for (const child of sec.children || []) out.push(...collectSectionPages(child));
-  return out;
+  const out = new Set();
+  const add = id => {
+    if (out.has(id)) return;
+    out.add(id);
+    for (const child of getPage(id)?.children || []) add(child);
+  };
+  for (const id of sec.pages || []) add(id);
+  for (const child of sec.children || []) for (const id of collectSectionPages(child)) add(id);
+  return [...out];
 }
 
 export function removeSectionDeep(secId) {
@@ -797,7 +806,7 @@ export function restorePage(trashIdx) {
 }
 
 function ensureSectionFor(page) {
-  const nb = getNotebook(page.notebookId) || S.db.notebooks[0];
+  const nb = getNotebook(page.notebookId) || S.db.notebooks[0] || createNotebook("已恢复");
   let sec = nb.sections.find((s) => s.id === page.sectionId);
   if (!sec) {
     sec = { id: page.sectionId || uid("sec"), name: "已恢复", pages: [] };
