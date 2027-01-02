@@ -1,6 +1,7 @@
 /* 应用内更新：检查 → 提示 → 带进度条下载 → 校验 → 换装重启 */
 import { $, esc, toast, openModal, closeModal } from "./util.js";
 import { S } from "./store.js";
+import { flushLocalWrites, hasPendingWrites } from "./close-guard.js";
 import * as api from "./api.js";
 import { BUILTIN_MANIFEST } from "./builtin-update.js";
 import { CHANGELOG } from "./changelog.js";
@@ -59,13 +60,19 @@ const isAndroid = /android/i.test(navigator.userAgent);
 /* 已下载待安装的包 / 安装失败记录：持久化，避免用户取消安装后无限重弹下载框 */
 const READY_KEY = "inknote.updateReady";
 const FAIL_KEY = "inknote.updateFailed";
-let readyShown = false;
+let readyShown = "";
+let memoryReady;
 
 function loadReady() {
+  if (memoryReady !== undefined) return memoryReady;
   try { return JSON.parse(localStorage.getItem(READY_KEY) || "null"); } catch { return null; }
 }
 function saveReady(v) {
-  try { v ? localStorage.setItem(READY_KEY, JSON.stringify(v)) : localStorage.removeItem(READY_KEY); } catch {}
+  try {
+    if (v) localStorage.setItem(READY_KEY, JSON.stringify(v));
+    else localStorage.removeItem(READY_KEY);
+    memoryReady = undefined;
+  } catch { memoryReady = v; }
 }
 function loadFail() {
   try { return localStorage.getItem(FAIL_KEY) || ""; } catch { return ""; }
@@ -75,7 +82,8 @@ function saveFail(v) {
 }
 
 const AUTO_DL_KEY = "inknote.autoDownloadUpdate";
-let silentDownloading = "";
+let activeDownload = null;
+let installing = false;
 
 /** 自动静默下载更新包开关（本机私有，默认开启） */
 export function autoDownloadEnabled() {
@@ -85,55 +93,112 @@ export function setAutoDownload(on) {
   try { localStorage.setItem(AUTO_DL_KEY, on ? "1" : "0"); } catch {}
 }
 
-/** 后台静默下载并校验：不弹进度窗，完成后给红点与轻提示，用户自行决定何时安装 */
+// 两个平台各自复用一个下载路径。不同版本不能同时写入，同一包共享一次下载。
+function matchesFile(ready, info) {
+  return ready?.version === info.version && ready.size === info.file.size
+    && ready.sha256 === info.file.sha256.toLowerCase();
+}
+
+function downloadPackage(info) {
+  if (installing) throw new Error("正在安装更新，请稍后重试");
+  if (activeDownload) {
+    if (matchesFile(activeDownload, info)) return activeDownload.promise;
+    throw new Error("另一个更新包正在下载，请稍后重试");
+  }
+  const previous = loadReady();
+  if (previous?.path && matchesFile(previous, info)) return Promise.resolve(previous);
+  if (previous?.version && versionNewer(previous.version, info.version)) {
+    throw new Error("已有更高版本，请重新检查更新");
+  }
+  const {url, size, sha256} = info.file;
+  const meta = {version: info.version, size, sha256: sha256.toLowerCase()};
+  // 覆盖固定路径前先撤销旧记录，失败时也不能用旧版本号安装新文件。
+  saveReady(null);
+  const promise = api.downloadUpdate(url, size, sha256).then(path => {
+    if (!path) throw new Error("未取得安装包路径");
+    if (activeDownload?.conflict) throw new Error("安装包校验信息冲突，请重新检查更新");
+    const ready = {...meta, path};
+    saveReady(ready);
+    return ready;
+  }).finally(() => { activeDownload = null; });
+  activeDownload = {...meta, promise};
+  return promise;
+}
+
 export async function silentDownload(info) {
-  if (!info?.file?.url || silentDownloading === info.version) return false;
-  silentDownloading = info.version;
+  if (!info?.file?.url || activeDownload || installing) return false;
   try {
-    const path = await api.downloadUpdate(info.file.url, info.file.size, info.file.sha256);
-    pendingInstall = path;
-    saveReady({ version: info.version, path });
-    const btn = document.querySelector("#update-btn");
-    if (btn) btn.classList.add("has-update");
+    await downloadPackage(info);
+    document.querySelector("#update-btn")?.classList.add("has-update");
+    readyShown = info.version;
     toast(`新版本 v${info.version} 已下载，可在「菜单 → 检查更新」里安装`, "ok");
     return true;
   } catch {
-    return false; // 静默下载失败不打扰，手动检查仍可重试
-  } finally {
-    silentDownloading = "";
-  }
-}
-
-let progUnlisten = null;
-let pendingInstall = null; // 已下载待安装的更新文件路径
-let autoRunning = false;
-
-/** 调起安装；失败时记住版本号，自动更新不再反复打扰 */
-async function installReady(ready) {
-  try {
-    if (isAndroid) toast("正在调起安装界面，请允许「安装未知应用」", "ok");
-    else toast("正在重启安装新版本…", "ok");
-    await api.applyUpdate(ready.path);
-    return true;
-  } catch (e) {
-    saveFail(ready.version);
-    toast(`安装失败：${e}`, "err");
     return false;
   }
 }
 
-/** 工具栏 ⟳ 点击：有已下载的包就直接安装，否则检查更新 */
-export async function updateButtonClick() {
+let autoRunning = false;
+
+function usableReady(cur, info = null) {
   const ready = loadReady();
-  if (ready?.path) {
-    await installReady(ready);
+  if (!cur || !ready?.path) return null;
+  if (!versionNewer(ready.version, cur) || (info && info.version === ready.version && !matchesFile(ready, info))) {
+    saveReady(null);
+    return null;
+  }
+  return ready;
+}
+
+function samePackage(a, b) {
+  return !!a && a.path === b.path && a.version === b.version
+    && a.sha256 === b.sha256 && a.size === b.size;
+}
+
+async function installReady(ready) {
+  if (installing) return false;
+  installing = true;
+  try {
+    if (S.migrating) {
+      toast("正在迁移笔记，请完成后再安装", "err");
+      return false;
+    }
+    // 立即捕获正在进行的保存，不能先等待版本查询，否则可能漏掉失败的设置写入。
+    if (hasPendingWrites()) toast("正在保存笔记和同步设置…");
+    let cur = "";
+    const versionCheck = currentVersion().then(v => { cur = v; });
+    if (!await flushLocalWrites(versionCheck) || S.migrating) {
+      toast("未能确认笔记或同步设置已保存，已暂停安装。请检查保存状态后重试", "err");
+      return false;
+    }
+    const latest = usableReady(cur);
+    if (activeDownload || !samePackage(latest, ready)) {
+      toast("无法确认待安装版本，请重新检查更新", "err");
+      return false;
+    }
+    if (isAndroid) toast("正在调起安装界面，请允许「安装未知应用」", "ok");
+    else toast("正在重启安装新版本…", "ok");
+    await api.applyUpdate(ready.path);
+    saveFail(null);
+    return true;
+  } catch (e) {
+    saveReady(null);
+    saveFail(ready.version);
+    toast(`安装失败，请重新检查并下载更新：${e}`, "err");
+    return false;
+  } finally {
+    installing = false;
+  }
+}
+
+export async function updateButtonClick() {
+  if (activeDownload) {
+    toast("更新包正在下载，请稍候");
     return;
   }
-  if (pendingInstall) {
-    await installReady({ version: "", path: pendingInstall });
-    return;
-  }
-  checkForUpdate(true);
+  const ready = loadReady();
+  if (ready?.path) return installReady(ready);
+  return checkForUpdate(true);
 }
 
 /** 启动时/定时的自动更新：检查 → 开启静默下载时后台下载校验（不弹窗），完成后提示安装；
@@ -142,23 +207,18 @@ export async function autoUpdate() {
   if (autoRunning) return;
   autoRunning = true;
   try {
-    // 已经有下载好的包：不再重复弹下载框，直接给安装入口（每个会话只提示一次）
-    const ready = loadReady();
-    if (ready?.path && ready.version) {
-      const cur = await currentVersion();
-      if (versionNewer(ready.version, cur)) {
-        // 已有下载好的包：只给红点与一次轻提示，不弹窗打断
-        const btn = document.querySelector("#update-btn");
-        if (btn) btn.classList.add("has-update");
-        if (!readyShown) {
-          readyShown = true;
-          toast(`新版本 v${ready.version} 已下载，可在「菜单 → 检查更新」里安装`, "ok");
-        }
-        return;
-      }
-      saveReady(null); // 已经装上了，清掉
-    }
     const info = await checkUpdateAny();
+    const cur = await currentVersion();
+    if (!cur || installing || activeDownload) return;
+    const ready = usableReady(cur, info);
+    if (ready && (!info || !versionNewer(info.version, ready.version))) {
+      document.querySelector("#update-btn")?.classList.add("has-update");
+      if (readyShown !== ready.version) {
+        readyShown = ready.version;
+        toast(`新版本 v${ready.version} 已下载，可在「菜单 → 检查更新」里安装`, "ok");
+      }
+      return;
+    }
     if (!info) return; // 已是最新
     let skipped = "";
     try { skipped = localStorage.getItem("inknote.updateSkipped") || ""; } catch {}
@@ -250,27 +310,61 @@ function fromBuiltin() {
   return { version: m.version, notes: m.notes || "", file, current: "", fromBuiltin: true };
 }
 
-/** 依次尝试多个更新源，返回首个成功结果；全部失败时用内置清单兜底。 */
+// 两个官方入口可能在不同时间刷新。原生层返回 null 只代表该入口没有新版。
 let lastUpdateError = null;
-export async function checkUpdateAny(onUnavailable) {
+const pendingChecks = new Map();
+function querySource(src) {
+  if (pendingChecks.has(src)) return pendingChecks.get(src);
+  let timer;
+  const operation = Promise.race([
+    api.checkUpdate(src),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("更新源响应超时")), 12000);
+    }),
+  ]).then(info => {
+    if (info === null) return null;
+    if (!info?.version || !info.file?.url || !Number.isSafeInteger(info.file.size)
+        || info.file.size <= 0 || !/^[a-f0-9]{64}$/i.test(info.file.sha256 || "")) {
+      throw new Error("更新清单缺少有效的安装包信息");
+    }
+    return info;
+  }).finally(() => {
+    clearTimeout(timer);
+    pendingChecks.delete(src);
+  });
+  pendingChecks.set(src, operation);
+  return operation;
+}
+
+export async function checkUpdateAny(onUnavailable, onPartial) {
   const urls = getUpdateUrls();
   lastUpdateError = null;
-  for (const src of urls) {
-    try {
-      const info = await api.checkUpdate(src);
-      return info; // null = 源可用但已是最新版本
-    } catch (e) {
-      lastUpdateError = e;
-      // 继续尝试下一个源
-    }
+  // 自定义清单可以固定发布渠道，只有读取失败才转到官方渠道。
+  if (!DEFAULT_UPDATE_URLS.includes(urls[0])) {
+    try { return await querySource(urls.shift()); }
+    catch (e) { lastUpdateError = e; }
   }
-  // 所有在线源都失败：用内置清单判断是否有新版本
+  const results = await Promise.allSettled(urls.map(querySource));
+  const valid = results.filter(r => r.status === "fulfilled");
+  const errors = results.filter(r => r.status === "rejected");
+  if (errors.length) lastUpdateError = errors[0].reason;
+  if (valid.length) {
+    const offers = valid.map(r => r.value).filter(Boolean);
+    const best = offers.reduce((a, b) => !a || versionNewer(b.version, a.version) ? b : a, null);
+    if (best && offers.some(x => x.version === best.version &&
+        (x.file.size !== best.file.size || x.file.sha256.toLowerCase() !== best.file.sha256.toLowerCase()))) {
+      if (loadReady()?.version === best.version) saveReady(null);
+      if (activeDownload?.version === best.version) activeDownload.conflict = true;
+      lastUpdateError = new Error("同一版本的安装包校验信息不一致，已停止更新，请稍后重试");
+      throw lastUpdateError;
+    }
+    if (!best && errors.length) onPartial?.();
+    return best;
+  }
   const cur = await currentVersion();
   const m = BUILTIN_MANIFEST;
-  if (m?.version && versionNewer(m.version, cur)) {
-    const info = fromBuiltin();
-    info.current = cur;
-    return info;
+  if (cur && m?.version && versionNewer(m.version, cur) && fromBuiltin().file) {
+    return { ...fromBuiltin(), current: cur };
   }
   onUnavailable?.();
   return null;
@@ -279,22 +373,24 @@ export function getLastUpdateError() { return lastUpdateError; }
 
 export async function checkForUpdate(manual = false, isActive = () => true) {
   try {
-    let unavailable = false;
-    const info = await checkUpdateAny(() => { unavailable = true; });
-    const ready = loadReady();
+    let unavailable = false, partial = false;
+    const info = await checkUpdateAny(() => { unavailable = true; }, () => { partial = true; });
     const cur = await currentVersion();
     if (!isActive()) return;
+    const ready = usableReady(cur, info);
     if (ready?.path && versionNewer(ready.version, cur) && (!info || !versionNewer(info.version, ready.version))) {
       showReadyModal(ready); // 已有下载好的包：直接给安装入口，不重复下载
       return;
     }
-    if (info) {
+    if (info && cur) {
       if (manual) showUpdateModal(info);
       else if (autoDownloadEnabled()) silentDownload(info);
       else showUpdateModal(info);
     } else if (manual) {
       if (unavailable) toast("无法连接更新服务器，请稍后重试", "err");
-      else toast(`已是最新版本 v${cur}`, "ok");
+      else if (partial) toast("部分更新源无法连接，其余来源暂未发现新版");
+      else if (!cur) toast("无法读取本机版本，请稍后重试", "err");
+      else toast(`当前版本 v${cur}，暂未发现新版`, "ok");
     }
   } catch (e) {
     if (manual && isActive()) toast(`检查更新失败：${e}`, "err");
@@ -330,18 +426,20 @@ function showUpdateModal(info) {
       };
       foot.querySelector('[data-k="dl"]').onclick = async () => {
         const dlBtn = foot.querySelector("#upd-dl");
+        if (dlBtn.disabled) return;
         dlBtn.disabled = true;
         dlBtn.textContent = "下载中…";
         body.querySelector("#upd-progress").hidden = false;
-        if (progUnlisten) Promise.resolve(progUnlisten).then((f) => f && f());
-        progUnlisten = api.onUpdateProgress(({ received, total, percent }) => {
+        const visible = () => foot.querySelector("#upd-dl") === dlBtn && !$("#modal-overlay").hidden;
+        const listener = Promise.resolve().then(() => api.onUpdateProgress(({ received, total, percent }) => {
+          if (!visible()) return;
           body.querySelector("#upd-fill").style.width = `${percent}%`;
           body.querySelector("#upd-label").textContent =
             `${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB · ${percent}%`;
-        });
+        })).catch(() => null);
         try {
-          const path = await api.downloadUpdate(info.file.url, info.file.size, info.file.sha256);
-          if (progUnlisten) { Promise.resolve(progUnlisten).then((f) => f && f()); progUnlisten = null; }
+          const ready = await downloadPackage(info);
+          if (!visible()) return;
           body.querySelector("#upd-fill").style.width = "100%";
           body.querySelector("#upd-label").textContent = "下载完成，已通过校验 ✔";
           dlBtn.hidden = true;
@@ -351,17 +449,21 @@ function showUpdateModal(info) {
           go.onclick = async () => {
             go.disabled = true;
             go.textContent = "正在安装…";
-            pendingInstall = path;
-            if (isAndroid) saveReady({ version: info.version, path });
-            const ok = await installReady({ version: info.version, path });
-            if (isAndroid) {
-              if (ok) toast("已调起系统安装，请在弹出的页面确认安装", "ok");
+            const ok = await installReady(ready);
+            if (!visible()) return;
+            if (isAndroid && ok) {
+              toast("已调起系统安装，请在弹出的页面确认安装", "ok");
               closeModal();
             }
             // 桌面端会在这里退出并用新版本重启
-            if (!ok) {
+            if (!ok && samePackage(loadReady(), ready)) {
               go.disabled = false;
-              go.textContent = isAndroid ? "安装更新包" : "立即重启安装";
+              go.textContent = "重试安装";
+            } else if (!ok) {
+              go.remove();
+              dlBtn.hidden = false;
+              dlBtn.disabled = false;
+              dlBtn.textContent = "重新下载";
             }
           };
           foot.querySelector('[data-k="skip"]').before(go);
@@ -374,10 +476,12 @@ function showUpdateModal(info) {
             body.querySelector(".upd-body").appendChild(hint);
           }
         } catch (e) {
-          if (progUnlisten) { Promise.resolve(progUnlisten).then((f) => f && f()); progUnlisten = null; }
+          if (!visible()) return;
           body.querySelector("#upd-label").textContent = `下载失败：${e}`;
           dlBtn.disabled = false;
           dlBtn.textContent = "重试下载";
+        } finally {
+          listener.then(stop => stop?.()).catch(() => {});
         }
       };
     },
@@ -403,10 +507,15 @@ function showReadyModal(ready) {
         go.disabled = true;
         go.textContent = "正在安装…";
         const ok = await installReady(ready);
+        if (foot.querySelector('[data-k="go"]') !== go || $("#modal-overlay").hidden) return;
         if (ok) closeModal();
-        else {
+        else if (samePackage(loadReady(), ready)) {
           go.disabled = false;
-          go.textContent = "安装更新包";
+          go.textContent = "重试安装";
+        } else {
+          go.disabled = false;
+          go.textContent = "重新检查更新";
+          go.onclick = () => { closeModal(); checkForUpdate(true); };
         }
       };
     },
@@ -423,7 +532,7 @@ export function openUpdateSourceModal() {
         <label class="sync-enable"><input type="checkbox" id="upd-auto-dl" ${autoDownloadEnabled() ? "checked" : ""}> 自动静默下载更新包（后台下载并校验，不弹窗打断；完成后在「菜单 → 检查更新」里安装）</label>
         <label>自定义更新清单地址（可选，latest.json 链接）
           <input id="upd-url" value="${esc(localStorage.getItem(URL_KEY) || "")}" placeholder="${esc(DEFAULT_UPDATE_URL)}" />
-          <div class="sync-meta" style="margin-top:4px">留空 = 使用内置官方源（推荐）。内置多个源互为备份，某个被限流会自动换下一个。</div>
+          <div class="sync-meta" style="margin-top:4px">留空 = 使用内置官方源（推荐）。同时核对两个官方入口，优先显示较新的版本。</div>
         </label>
         <div class="sync-row">
           <button class="btn" data-k="save">保存并检查</button>
@@ -438,7 +547,7 @@ export function openUpdateSourceModal() {
         setUpdateUrl(u);
         setAutoDownload(body.querySelector("#upd-auto-dl").checked);
         closeModal();
-        autoUpdate();           // 按当前开关执行静默下载或弹窗检查
+        checkForUpdate(true);   // 用户主动检查时反馈结果，包括离线或没有新版
       };
     },
   });

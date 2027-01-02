@@ -145,7 +145,10 @@ import {
   });
   const win = window.__TAURI__?.window?.getCurrentWindow?.();
   if (win && !/android/i.test(navigator.userAgent)) {
-    bindCloseGuard(win).catch(e => console.warn("close listener", e));
+    bindCloseGuard(win, message => toast(message, "err")).catch(e => {
+      console.warn("close listener", e);
+      toast("退出保护未启动，关闭前请先手动保存", "err");
+    });
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && S.dirty) saveNow().catch(() => {});

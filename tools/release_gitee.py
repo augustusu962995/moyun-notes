@@ -20,8 +20,8 @@ TAG_PREFIX = "v"
 # 历史版本与历史安装包全部保留，不自动删除任何旧 release
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DIR = os.environ.get("INKNOTE_DIST_REPO", "D:/inknote-release")
-EXE_SRC = r"D:/迅雷下载/墨云笔记.exe"
-APK_SRC = r"D:/迅雷下载/墨云笔记-安卓版.apk"
+EXE_SRC = os.environ.get("INKNOTE_EXE", r"D:/迅雷下载/墨云笔记.exe")
+APK_SRC = os.environ.get("INKNOTE_APK", r"D:/迅雷下载/墨云笔记-安卓版.apk")
 API = "https://gitee.com/api/v5"
 
 
@@ -138,12 +138,20 @@ def main():
     if source_git("branch", "--show-current") != "main" or source_git("status", "--porcelain"):
         print("请先提交 main 上的改动，保持工作区干净后再发布")
         return 1
-    # 已有标签绝不移动：允许标签指向当前 HEAD 或 HEAD 的祖先（构建提交可在已有标签之后）
     if tag_commit != head:
-        r = subprocess.run(["git", "merge-base", "--is-ancestor", tag_commit, head], cwd=ROOT)
-        if r.returncode != 0:
-            print("标签", tag, "不在当前 main 历史中，停止发布")
+        print("源码标签与构建提交不一致，停止发布。请保留旧标签并核对版本。")
+        return 1
+    with open(os.path.join(ROOT, "src-tauri", "tauri.conf.json"), encoding="utf-8") as conf:
+        if json.load(conf)["version"] != a.version:
+            print("配置与发布版本不符")
             return 1
+    if not all(os.path.isfile(f) and os.path.getsize(f) for f in (EXE_SRC, APK_SRC)):
+        print("缺少 Windows 或 Android 安装包，发布已停止")
+        return 1
+    if (subprocess.check_output(["git", "branch", "--show-current"], cwd=REPO_DIR).strip() != b"master"
+            or subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO_DIR).strip()):
+        print("请核对独立发布目录，应为干净的 master 分支")
+        return 1
     token = a.token
     if not token:
         tf = os.path.join(ROOT, "tools", ".gitee_token")
@@ -187,7 +195,7 @@ def main():
             print("创建 release 失败：", str(rel)[:300])
             return 1
         print("release id:", rid)
-        # 附件按内容校验：同名附件先比对 SHA-256，一致跳过；不一致则替换该同名附件（不动其他版本和历史附件）
+        # 附件按内容校验：同名附件先比对 SHA-256，一致跳过；不一致则停止，避免破坏已有下载链接
         existing_assets = {x.get("name"): x for x in list_attach_files(DIST_REPO, rid, token) if x.get("name")}
 
         def upload(name, content):
@@ -203,13 +211,8 @@ def main():
                 if remote_sha == local_sha:
                     print("附件内容一致，跳过：", name)
                     return url
-                aid = old.get("id")
-                if not aid:
-                    print("已有同名附件但无法获取 ID，停止以免覆盖失败：", name)
-                    return None
-                print("已有同名附件内容不一致，替换为本次构建：", name, aid)
-                api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files/{aid}", token, "DELETE")
-                existing_assets.pop(name, None)
+                print("同名附件校验失败，保留已有附件并停止发布：", name)
+                return None
             for attempt in range(3):
                 try:
                     up = api(f"/repos/{OWNER}/{DIST_REPO}/releases/{rid}/attach_files", token, "POST",
@@ -243,6 +246,17 @@ def main():
     # 清单（客户端走 contents API 读这个文件）
     os.makedirs(os.path.join(REPO_DIR, "update"), exist_ok=True)
     files = _files(a.version, size, digest)
+    if set(files) != {"windows", "android"}:
+        print("缺少平台附件，清单未更新")
+        return 1
+    for platform, entry in files.items():
+        try:
+            if remote_sha256(entry["url"]) != entry["sha256"]:
+                print(platform, "实际下载内容校验失败，清单未更新")
+                return 1
+        except Exception:
+            print(platform, "无法匿名下载安装包，清单未更新")
+            return 1
     manifest = {
         "version": a.version,
         "notes": a.notes,
@@ -252,8 +266,9 @@ def main():
     io.open(os.path.join(REPO_DIR, "update", "latest.json"), "w", encoding="utf-8", newline="\n").write(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     )
-    git(["add", "-A"])
-    git(["commit", "-m", f"release {a.version}"])
+    if not git(["add", "--", "update/latest.json"]) or not git(
+            ["commit", "-m", f"release {a.version}", "--", "update/latest.json"]):
+        return 1
     if not git(["push", "origin", "master"]):
         print("推送清单失败")
         return 1
@@ -291,21 +306,23 @@ def main():
     except Exception as e:
         print("⚠ 内置版本记录生成失败：", str(e)[:160])
 
-    # 校验：匿名读清单 + 匿名下载附件头
-    time.sleep(2)
-    chk = api(f"/repos/{OWNER}/{REPO}/contents/update/latest.json?ref=master".replace("&ref", "?ref"), "")
-    try:
-        m = json.loads(base64.b64decode(chk["content"]).decode())
-        print(f"✔ 匿名可读清单：v{m['version']}  {m['files']['windows']['url']}")
-    except Exception as e:
-        print("⚠ 清单回读失败（可能仓库未公开）：", str(chk)[:160], e)
-    try:
-        req = urllib.request.Request(exe_url, headers={"User-Agent": "InkNote-Release/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            print(f"✔ 附件可下载：{r.status}  {r.headers.get('Content-Length')} 字节")
-    except Exception as e:
-        print("⚠ 附件回读失败：", str(e)[:160])
-    return 0
+    # 在发布后核对旧客户端使用的两个入口。缓存尚未刷新时不报告成功。
+    for attempt in range(3):
+        try:
+            time.sleep(2 + 2 * attempt)
+            chk = api(f"/repos/{OWNER}/{REPO}/contents/update/latest.json?ref=master", "")
+            via_api = json.loads(base64.b64decode(chk["content"]))
+            req = urllib.request.Request(f"https://gitee.com/{OWNER}/{REPO}/raw/master/update/latest.json",
+                                         headers={"User-Agent": "InkNote-Release/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as response:
+                via_raw = json.load(response)
+            if via_api == manifest and via_raw == manifest:
+                print("两个入口均已确认新清单", tag)
+                return 0
+        except Exception:
+            pass
+    print("清单已推送，但未能确认两个入口均已更新，请检查缓存及网络")
+    return 1
 
 
 if __name__ == "__main__":

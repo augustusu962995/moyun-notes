@@ -742,8 +742,11 @@ fn ai_transcribe(cfg: system_ext::AiConfig, data_url: String, filename: String, 
 }
 
 #[tauri::command]
-fn check_update(source: String) -> Result<Option<updater::UpdateInfo>, String> {
-    updater::check(&source)
+async fn check_update(source: String) -> Result<Option<updater::UpdateInfo>, String> {
+    // 网络请求使用阻塞线程池，避免两个清单请求占用窗口事件线程。
+    tauri::async_runtime::spawn_blocking(move || updater::check(&source))
+        .await
+        .map_err(|_| "更新检查任务中断".to_string())?
 }
 
 #[tauri::command]

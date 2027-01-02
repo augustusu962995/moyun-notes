@@ -333,7 +333,7 @@ function desktop() {
     closes:0, prevented:0,
     onCloseRequested(fn) { handle = fn; return Promise.resolve(); },
     request() { return handle({preventDefault:()=>win.prevented++}); },
-    async close() { win.closes++; },
+    async destroy() { win.closes++; },
   };
   bindCloseGuard(win);
   return win;
@@ -471,7 +471,8 @@ test("仅测试连接不阻塞退出、不写入设置", async () => {
   native = () => new Promise(resolve=>{finish=resolve;});
   const testing = click("test");
   await win.request();
-  assert.equal(win.prevented,0);
+  assert.equal(win.prevented,1);
+  assert.equal(win.closes,1);
   finish("ok");
   await testing;
   assert.equal(disk.prefs.sync,undefined);
@@ -518,4 +519,113 @@ test("加密密码首尾空格按本机存储规则处理", async () => {
   await restart();
   assert.equal(sync().e2eePass,"mock-pass");
   assert.deepEqual(calls,["webdav_check"]);
+});
+
+// 以真实主窗口权限驱动模拟。此前的 desktop() 只统计 close 调用，
+// 没有覆盖 Tauri 2 在事件未被取消时还要执行 destroy 的行为。
+async function tauriCloseWindow(notify) {
+  S.db.prefs.sync = {enabled:false};
+  const {readFile} = await import("node:fs/promises");
+  const read = async path => JSON.parse(await readFile(new URL("../src-tauri/" + path, import.meta.url),"utf8"));
+  const conf = await read("tauri.conf.json");
+  const cap = await read("capabilities/default.json");
+  assert.ok(conf.app.windows.some(w => w.label === "main"));
+  assert.ok(cap.windows.includes("main"));
+  const permissions = new Set(cap.permissions.map(p => typeof p === "string" ? p : p.identifier));
+  function requirePermission(name) {
+    const id = "core:window:allow-" + name;
+    assert.ok(permissions.has(id), "主窗口缺少 " + id);
+    assert.ok(!permissions.has("core:window:deny-" + name));
+  }
+  requirePermission("close");
+  requirePermission("destroy");
+  let handler;
+  const actions = [];
+  const win = {
+    actions,
+    async onCloseRequested(fn) { handler=fn; },
+    async request() {
+      let prevented=false;
+      await handler({preventDefault(){prevented=true;}});
+      if (!prevented) {
+        requirePermission("destroy");
+        actions.push("destroy");
+      }
+    },
+    async destroy() {
+      requirePermission("destroy");
+      actions.push("destroy");
+    },
+    async close() {
+      requirePermission("close");
+      actions.push("close");
+      assert.ok(actions.length < 4, "反复请求关闭");
+      await win.request();
+    }
+  };
+  await bindCloseGuard(win, notify);
+  return win;
+}
+
+test("Tauri 主窗口无待写入内容时正常销毁", async ()=>{
+  const win=await tauriCloseWindow();
+  await win.request();
+  assert.deepEqual(win.actions,["destroy"]);
+});
+
+test("Tauri 退出时保留最后一稿，连续关闭只销毁一次", async ()=>{
+  const win=await tauriCloseWindow();
+  let finish;
+  native=(cmd,args)=>cmd==="save_db"
+    ? new Promise(resolve=>{finish=()=>resolve(bridge(cmd,args));}) : bridge(cmd,args);
+  S.db.pages.last={title:"最后一稿"};
+  markDirty();
+  const closing=win.request();
+  await settle();
+  await win.request();
+  assert.deepEqual(win.actions,[]);
+  finish();
+  await closing;
+  assert.equal(disk.pages.last.title,"最后一稿");
+  assert.deepEqual(win.actions,["destroy"]);
+});
+
+test("Tauri 写盘失败不销毁窗口，修复后再次退出成功", async ()=>{
+  const win=await tauriCloseWindow();
+  native=(cmd,args)=>{
+    if (cmd==="save_db") throw Error("模拟写入失败");
+    return bridge(cmd,args);
+  };
+  markDirty();
+  await win.request();
+  assert.deepEqual(win.actions,[]);
+  assert.equal(S.dirty,true);
+  native=bridge;
+  await win.request();
+  assert.deepEqual(win.actions,["destroy"]);
+});
+
+test("系统拒绝销毁时提示错误，随后可再次退出", async t=>{
+  const notices=[];
+  const win=await tauriCloseWindow(msg=>notices.push(msg));
+  const destroy=win.destroy;
+  t.mock.method(console,"warn",()=>{});
+  win.destroy=async()=>{throw Error("denied");};
+  await win.request();
+  assert.match(notices[0],/关闭失败/);
+  assert.deepEqual(win.actions,[]);
+  win.destroy=destroy;
+  await win.request();
+  assert.deepEqual(win.actions,["destroy"]);
+});
+
+test("原生销毁尚未返回时重复关窗也只调用一次",async ()=>{
+  const win=await tauriCloseWindow();
+  let finish;
+  win.destroy=()=>new Promise(resolve=>{win.actions.push("destroy");finish=resolve;});
+  const first=win.request();
+  await win.request();
+  finish();
+  await first;
+  assert.deepEqual(win.actions,["destroy"]);
 });

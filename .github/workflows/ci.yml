@@ -32,7 +32,7 @@ jobs:
           exit $fail
 
       - name: Save queue regression tests
-        run: node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs tests/offline_sync.mjs tests/tree_sync.mjs tests/reconnect.mjs
+        run: node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs tests/offline_sync.mjs tests/tree_sync.mjs tests/reconnect.mjs tests/update_sources.mjs
 
       - name: Python syntax check
         shell: bash
@@ -55,6 +55,26 @@ jobs:
         run: |
           python -m pip install --quiet websocket-client
           python tests/ui_smoke.py
+
+  windows-exit:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows candidate
+        working-directory: src-tauri
+        run: cargo build --locked --release --features tauri/custom-protocol --bin inknote
+      - name: Test native main window close
+        shell: pwsh
+        env:
+          INKNOTE_TEST_RUNNER: ${{ runner.environment }}
+        run: ./tests/windows_exit.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inknote-windows-exit-tested
+          path: src-tauri/target/release/inknote.exe
+          if-no-files-found: error
 
   cross-check:
     strategy:

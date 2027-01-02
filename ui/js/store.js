@@ -841,6 +841,8 @@ export function duplicatePage(pageId) {
 
 let editRevision = 0;
 let pendingSave;
+// saveNow 在下一微任务才设置 S.saving，安装或关闭请求也要覆盖这段间隙。
+export const hasPendingSave = () => !!(pendingSave || S.dirty || S.saving);
 // 编辑序号用于保护上传期间发生的新修改。待上传标记与笔记在同一次写入中落盘。
 let contentRevision = 0;
 export const syncRevision = () => contentRevision;
