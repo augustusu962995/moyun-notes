@@ -1,0 +1,38 @@
+# Keep this separate: a malformed ci.yml cannot run its own checks.
+name: Workflow syntax
+
+on:
+  push:
+    paths: ['.github/workflows/**']
+  pull_request:
+    paths: ['.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  yaml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.3
+      - name: Check workflow YAML
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          for path in sorted(Path(".github/workflows").glob("*.y*ml")):
+              print(f"Checking {path}")
+              with path.open(encoding="utf-8") as stream:
+                  # BaseLoader keeps the GitHub trigger key "on" as a string.
+                  flow = yaml.load(stream, Loader=yaml.BaseLoader)
+              if not isinstance(flow, dict) or "on" not in flow or not flow.get("jobs"):
+                  raise SystemExit(f"{path} must define triggers and jobs")
+          PY

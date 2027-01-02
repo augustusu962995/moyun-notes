@@ -4,7 +4,7 @@ import { S, currentPage, markDirty, pushUndo, saveNow } from "./store.js";
 import { $, $$, icon, esc, clamp, toast, showMenu, promptModal, normDateText } from "./util.js";
 import * as api from "./api.js";
 import { addBlock, renderCanvas, assetUrl } from "./blocks.js";
-import { startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
+import { saveEditedAsset, startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
 
 const selMap = new Map(); // blockId -> {r1,c1,r2,c2}
 const pager = new Map(); // blockId -> page index
@@ -723,10 +723,10 @@ async function openInOffice(b, host) {
     await saveNow();
     await api.openExternal(path);
     b.extPath = path;
-    startWatch(b.id, path, async (changed) => {
+    startWatch(b.id, path, async (changed, active) => {
       const data = await api.importTable(changed);
       if (!data?.sheets?.length) return false;
-      if (b.source?.asset) api.copyIntoAsset(b.source.asset, changed).catch(() => {});
+      if (!await saveEditedAsset(b, changed, active)) return false;
       const activeName = b.sheets[b.active]?.name;
       b.sheets = data.sheets;
       const idx = data.sheets.findIndex((s) => s.name === activeName);
@@ -882,6 +882,7 @@ async function refreshTable(b, host) {
       data = await api.importTable(picked);
     }
     if (!data || !data.sheets?.length) return toast("没有读到表格数据", "err");
+    stopWatch(b.id);
     pushUndo();
     b.sheets = data.sheets;
     b.name = data.name || b.name;
@@ -968,6 +969,7 @@ export async function reparseEmbeddedTable(b) {
       toast("没有读到表格数据", "err");
       return false;
     }
+    stopWatch(b.id);
     pushUndo();
     b.sheets = data.sheets;
     b.name = data.name || b.name;

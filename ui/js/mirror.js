@@ -14,7 +14,7 @@ import { S, on } from "./store.js";
 import { pageToMarkdown } from "./exporters.js";
 import * as api from "./api.js";
 
-const WIN_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const WIN_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 
 const README = "这是墨云笔记自动生成的 Markdown 可读镜像（只读，每次保存后整体覆盖）。\n" +
   "结构：<笔记本>/<分区>/<页面>.md；同名 .ink.json 保留完整块结构（坐标、表格样式等）。\n" +
@@ -28,11 +28,11 @@ export function safeName(s, fallback = "未命名") {
     .trim();
   if (!t) t = fallback;
   if (WIN_RESERVED.test(t)) t = "_" + t;
-  if (t.length > 60) t = t.slice(0, 60);
+  t = t.slice(0, 60).replace(/[\uD800-\uDBFF]$/, "").replace(/[. ]+$/g, "") || fallback;
   return t;
 }
 
-function uniqueName(used, name, ext) {
+function uniqueName(used, name, ext = "") {
   let n = name;
   let i = 2;
   while (used.has((n + ext).toLowerCase())) n = `${name} (${i++})`;
@@ -48,10 +48,8 @@ function isoTime(p) {
   }
 }
 
-/** 单个页面 → 镜像文件（.md + .ink.json）；used 用于同分区内重名去重 */
-function mirrorFilesForPage(p, dir, nbName, secName, used, includeJson = true) {
+function mirrorFilesForPage({ p, dir, nbName, secName, name }) {
   const out = [];
-  const name = uniqueName(used, safeName(p.title, "无标题页面"), ".md");
   const fm = [
     "---",
     `id: ${JSON.stringify(p.id || "")}`,
@@ -66,137 +64,88 @@ function mirrorFilesForPage(p, dir, nbName, secName, used, includeJson = true) {
     .filter((x) => x !== null)
     .join("\n");
   out.push({ path: `${dir}/${name}`, content: fm + "\n" + pageToMarkdown(p) + "\n" });
-  if (includeJson) {
+  {
     const heavy = (p.blocks || []).some((b) => (b.html || "").length > 80000 || (b.dataUrl || "").length > 80000);
     out.push({ path: `${dir}/${name.replace(/\.md$/, ".ink.json")}`, content: heavy ? JSON.stringify(p) : JSON.stringify(p, null, 2) });
   }
   return out;
 }
 
-/** 构建完整镜像文件列表：path 相对 mirror/vault/，只用 `/` 分隔，不含 .. 或盘符 */
-export function buildMirrorFiles(db) {
-  const files = [];
-  const pages = db?.pages || {};
-  const walk = (sections, baseParts, nbName, visited) => {
+// 全量和增量共用路径分配。Windows 文件名不区分大小写，目录与文件共用命名空间。
+function mirrorPlan(db) {
+  const plan = [], seenSections = new Set(), seenPages = new Set();
+  const books = new Set(["readme.txt"]);
+  function walk(sections, base, nbName, names) {
     for (const sec of sections || []) {
-      if (!sec || visited.has(sec.id)) continue;
-      visited.add(sec.id);
-      const parts = [...baseParts, safeName(sec.name, "未命名分区")];
-      const dir = parts.join("/");
+      if (!sec || seenSections.has(sec)) continue;
+      seenSections.add(sec);
+      const dir = base + "/" + uniqueName(names, safeName(sec.name, "未命名分区"));
       const used = new Set();
-      for (const pid of sec.pages || []) {
-        const p = pages[pid];
-        if (!p || p.deletedAt) continue;
-        files.push(...mirrorFilesForPage(p, dir, nbName, sec.name || "", used));
-      }
-      walk(sec.children, parts, nbName, visited);
-    }
-  };
-  for (const nb of db?.notebooks || []) {
-    const nbName = nb.name || "未命名笔记本";
-    walk(nb.sections, [safeName(nbName, "未命名笔记本")], nbName, new Set());
-  }
-  files.push({ path: "README.txt", content: README });
-  return files;
-}
-
-/** 结构签名：笔记本/分区名称、页面集合与顺序、所属分区、页面标题及重名去重都影响镜像路径/文件名。
- *  任何一项变化 → 走一次全量重建（顺便清理已删除页面的旧镜像文件）。 */
-function structureSignature(db) {
-  const parts = [];
-  const visited = new Set();
-  const walk = (sections, nbName, pathParts) => {
-    for (const sec of sections || []) {
-      if (!sec || visited.has(sec.id)) continue;
-      visited.add(sec.id);
-      parts.push(`S:${nbName}|${pathParts.join("/")}|${sec.id}:${sec.name || ""}`);
-      const used = new Set();
-      for (const pid of sec.pages || []) {
-        const p = db.pages?.[pid];
-        if (!p || p.deletedAt) continue;
+      const stack = [...(sec.pages || [])].reverse();
+      while (stack.length) {
+        const id = stack.pop();
+        const p = db.pages?.[id];
+        if (!p || p.deletedAt || seenPages.has(id)) continue;
+        seenPages.add(id);
         const name = uniqueName(used, safeName(p.title, "无标题页面"), ".md");
-        parts.push(`P:${sec.id}:${p.id}:${name}`);
+        used.add(name.replace(/\.md$/, ".ink.json").toLowerCase());
+        plan.push({ p, dir, name, nbName, secName: sec.name || "" });
+        for (let i = (p.children?.length ?? 0) - 1; i >= 0; --i) stack.push(p.children[i]);
       }
-      walk(sec.children, nbName, [...pathParts, safeName(sec.name, "未命名分区")]);
+      walk(sec.children, dir, nbName, used);
     }
-  };
-  for (const nb of db?.notebooks || []) {
-    const nbName = nb.name || "未命名笔记本";
-    walk(nb.sections, nbName, [safeName(nbName, "未命名笔记本")]);
   }
-  return parts.join("\n");
+  for (const nb of db?.notebooks || []) {
+    const title = nb.name || "未命名笔记本";
+    walk(nb.sections, uniqueName(books, safeName(title)), title, new Set());
+  }
+  return plan;
 }
 
-/** 页面内容指纹（用于判断是否需要重写该页镜像） */
+export function buildMirrorFiles(db, plan = mirrorPlan(db)) {
+  return [...plan.flatMap(mirrorFilesForPage), { path: "README.txt", content: README }];
+}
+
+// 只保留变更检测指纹，避免在内存里长久保存一份完整的笔记副本。
 function pageStamp(p) {
-  let len = 0;
-  for (const b of p.blocks || []) len += (b.html || "").length + (b.code || "").length + (b.dataUrl || "").length + 8;
-  return `${p.updated || 0}|${(p.blocks || []).length}|${len}`;
+  const text = JSON.stringify(p);
+  let a = 2166136261, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b, 33) ^ c;
+  }
+  return text.length + "/" + a + "/" + b;
 }
 
 let timer = null;
 let idleHandle = null;
 let structSig = "";
-let written = new Map(); // pageId → pageStamp
+let written = new Map();
 let writing = false;
 let pending = false;
 
-/** 常规保存：只重写内容有变化页面的镜像文件（增量写入，不重建整个 vault） */
-function buildPatchFiles(db) {
-  const pages = db.pages || {};
-  const files = [];
-  const updated = [];
-  const visited = new Set();
-  const walk = (sections, nbName, baseParts) => {
-    for (const sec of sections || []) {
-      if (!sec || visited.has(sec.id)) continue;
-      visited.add(sec.id);
-      const dir = [...baseParts, safeName(sec.name, "未命名分区")].join("/");
-      const used = new Set();
-      for (const pid of sec.pages || []) {
-        const p = pages[pid];
-        if (!p || p.deletedAt) continue;
-        const stamp = pageStamp(p);
-        const dirty = written.get(p.id) !== stamp;
-        if (dirty) {
-          files.push(...mirrorFilesForPage(p, dir, nbName, sec.name || "", used));
-          updated.push([p.id, stamp]);
-        } else {
-          // 未变化的页面也要占用文件名，保持与全量构建一致的重名编号
-          uniqueName(used, safeName(p.title, "无标题页面"), ".md");
-        }
-      }
-      walk(sec.children, nbName, [...baseParts, safeName(sec.name, "未命名分区")]);
-    }
-  };
-  for (const nb of db?.notebooks || []) {
-    const nbName = nb.name || "未命名笔记本";
-    walk(nb.sections, nbName, [safeName(nbName, "未命名笔记本")]);
-  }
-  return { files, updated };
-}
-
-async function writeMirror() {
+export async function writeMirror() {
   if (!api.isTauri || !S?.db) return;
   if (writing) { pending = true; return; }
   writing = true;
   try {
-    const db = S.db;
-    const sig = structureSignature(db);
-    if (sig !== structSig || !written.size) {
-      // 首次 / 结构或标题变化：全量重建（清理删除页的旧镜像）
-      const all = buildMirrorFiles(db);
-      await api.writeMirror(all);
-      structSig = sig;
-      written = new Map();
-      for (const p of Object.values(db.pages || {})) if (p && !p.deletedAt) written.set(p.id, pageStamp(p));
+    const plan = mirrorPlan(S.db);
+    const sig = JSON.stringify(plan.map(({p, dir, name, nbName, secName}) => [p.id, dir, name, nbName, secName]));
+    // 调用桥接层之前记录快照，写入期间的编辑由下一轮处理。
+    const stamps = new Map(plan.map(({p}) => [p.id, pageStamp(p)]));
+    if (sig !== structSig) {
+      const files = buildMirrorFiles(S.db, plan);
+      if (await api.writeMirror(files) !== files.length) throw Error("镜像文件数不完整");
     } else {
-      const { files, updated } = buildPatchFiles(db);
-      if (files.length) {
-        await api.writeMirrorPatch(files);
-        for (const [id, stamp] of updated) written.set(id, stamp);
+      const files = plan.filter(({p}) => written.get(p.id) !== stamps.get(p.id)).flatMap(mirrorFilesForPage);
+      for (let i = 0; i < files.length; i += 2000) {
+        const batch = files.slice(i, i + 2000);
+        if (await api.writeMirrorPatch(batch) !== batch.length) throw Error("增量镜像文件数不完整");
       }
     }
+    structSig = sig;
+    written = stamps;
   } catch (e) {
     try {
       console.warn("mirror skipped:", e?.message || e);

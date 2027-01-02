@@ -1,3 +1,5 @@
+import { rememberPurge } from "./sync-merge.js";
+import { openWorkspace } from "./startup.js";
 import { openFind, closeFind } from "./find.js";
 /* 应用入口：工具栏、搜索、模板、导入导出、快捷键、拖放 */
 
@@ -5,7 +7,7 @@ import { openFind, closeFind } from "./find.js";
 document.documentElement.dataset.platform = /android/i.test(navigator.userAgent) ? "android" : "desktop";
 
 import {
-  S, init, allPages, currentPage, currentSection, createPage, selectPage, createNotebook, createSection, saveNow,
+  S, allPages, currentPage, currentSection, createPage, selectPage, createNotebook, createSection, saveNow,
   markDirty, undo, redo, pushUndo, on, touchPage, getSection, applyTheme, restorePage, restoreNotebook,
 } from "./store.js";
 import * as api from "./api.js";
@@ -43,7 +45,7 @@ import {
 
 (async function boot() {
   initMirror(); // 先挂 saved 监听：首次保存也会生成 Markdown 可读镜像
-  await init();
+  if (!await openWorkspace()) return;
   // 手机端：在首次绘制、启动屏淡出之前就落到启动视图（默认隐私首页），
   // 否则启动屏淡出的瞬间会露出编辑器里的空白块 / 上一页内容
   applyInitialView();
@@ -871,9 +873,13 @@ function openTrash() {
       body.querySelectorAll("[data-purge]").forEach((b) => {
         b.onclick = async () => {
           const idx = Number(b.dataset.purge);
+          const db = S.db, entry = list[idx];
           const ok = await confirmModal("彻底删除", "此操作不可撤销，确定要永久删除这个页面吗？", "永久删除", true);
           if (!ok) return;
-          S.db.trashed.splice(idx, 1);
+          try { await rememberPurge(db, entry); }
+          catch (e) { toast(String(e), "err"); return; }
+          if (db !== S.db || !db.trashed.includes(entry)) { toast("回收站已更新，请重新核对", "err"); return; }
+          db.trashed.splice(db.trashed.indexOf(entry), 1);
           markDirty();
           closeModal();
           openTrash();

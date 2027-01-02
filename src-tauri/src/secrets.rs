@@ -187,7 +187,7 @@ pub fn scrub_backup_files(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(&bdir) else { return };
     for ent in rd.flatten() {
         let p = ent.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+        if !p.file_name().and_then(|n| n.to_str()).is_some_and(crate::store::disk::rolling_name) {
             continue;
         }
         let Ok(txt) = std::fs::read_to_string(&p) else { continue };
@@ -204,7 +204,7 @@ pub fn scrub_backup_files(dir: &Path) {
         }
         if changed {
             if let Ok(clean) = serde_json::to_string(&v) {
-                let _ = std::fs::write(&p, clean);
+                let _ = crate::store::disk::replace(&p, clean.as_bytes());
             }
         }
     }

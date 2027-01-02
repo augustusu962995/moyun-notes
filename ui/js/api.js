@@ -28,11 +28,24 @@ export async function wsInfo() {
 
 export async function loadDb() {
   if (isTauri) return invoke("load_db");
-  return localStorage.getItem(LS_KEY) || "null";
+  const raw = localStorage.getItem(LS_KEY);
+  if (raw === null) return "null";
+  if (raw.trim() === "null") throw new Error("本地笔记数据为空，已暂停保存");
+  return raw;
 }
 
-export async function saveDb(json) {
-  if (isTauri) return invoke("save_db", { json });
+export async function recoverDb(token = null) {
+  if (!isTauri) throw new Error("浏览器预览模式无法读取桌面备份");
+  return invoke("recover_db", { token });
+}
+
+let writeQueue = Promise.resolve();
+export async function saveDb(json, syncPull = false) {
+  if (isTauri) {
+    const write = writeQueue.then(() => invoke("save_db", { json, syncPull }));
+    writeQueue = write.catch(() => {});
+    return write;
+  }
   localStorage.setItem(LS_KEY, json);
   return { saved_at: Date.now() };
 }

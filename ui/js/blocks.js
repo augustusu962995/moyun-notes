@@ -6,7 +6,7 @@ import * as api from "./api.js";
 import * as rf from "./richfmt.js";
 import { renderTableBlock, renderChartSvg, tableSelectedRange, reparseEmbeddedTable, tableBlockFromData } from "./table.js";
 import { renderGridBlock, gridCommand, makeGrid } from "./grid.js";
-import { startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
+import { saveEditedAsset, startWatch, stopWatch, isWatching, resolveOpenPath } from "./external.js";
 import { renderPageList, renderPanel } from "./ui.js";
 import * as Ink from "./ink.js";
 import { renderTagBar, bindTagBar, openTagPicker } from "./tags.js";
@@ -1661,8 +1661,7 @@ function renderDoc(b) {
     el.querySelector('[data-d="open"]').onclick = (e) => { e.stopPropagation(); openDocExternal(b, el); };
     el.querySelector('[data-d="refresh"]').onclick = async (e) => {
       e.stopPropagation();
-      await reloadDoc(b, el);
-      toast("已重新读取文档", "ok");
+      if (await reloadDoc(b, el)) toast("已重新读取文档", "ok");
     };
   }
   el.addEventListener("pointerdown", (e) => { selectBlock(b.id); });
@@ -1692,11 +1691,11 @@ async function openDocExternal(b, el) {
     let path = await resolveOpenPath(b);
     if (!path) throw new Error("找不到文档文件");
     await api.openExternal(path);
-    startWatch(b.id, path, async (changed) => {
+    startWatch(b.id, path, async (changed, active) => {
       const doc = await api.readDocx(changed);
+      if (!await saveEditedAsset(b, changed, active)) return false;
       b.html = doc.html;
       b.plain = doc.plain;
-      if (b.source?.asset) api.copyIntoAsset(b.source.asset, changed).catch(() => {});
       const body = el.querySelector(".doc-body");
       if (body) body.innerHTML = doc.html || `<div class="doc-empty">（文档是空的）</div>`;
       b.syncedAt = Date.now();

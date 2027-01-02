@@ -7,7 +7,6 @@
 //!   inknote/assets/<哈希名> —— 附件（内容寻址，天然去重）
 
 use base64::Engine;
-use std::io::Read;
 use std::path::Path;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -25,6 +24,8 @@ pub struct CosCfg {
 
 #[derive(Serialize, Debug)]
 pub struct PushReport {
+    /// 实际上传的脱敏快照，不能用可能已发生编辑的内存数据库代替。
+    pub database: String,
     pub rev: i64,
     pub uploaded_assets: usize,
     pub db_bytes: usize,
@@ -39,6 +40,8 @@ pub struct Manifest {
     #[serde(rename = "updatedAt")]
     pub updated_at: i64,
     pub assets: Vec<String>,
+    #[serde(rename = "assetHashes", default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub asset_hashes: std::collections::BTreeMap<String, String>,
     /// 云端主数据字节数，用于识别"本地数据明显偏少"（rev 追平但内容旧的死锁）
     #[serde(rename = "dbBytes", default)]
     pub db_bytes: i64,
@@ -160,11 +163,7 @@ pub fn put_object(cfg: &CosCfg, key: &str, data: &[u8]) -> Result<(), String> {
 pub fn get_object(cfg: &CosCfg, key: &str) -> Result<Option<Vec<u8>>, String> {
     let auth = cfg.auth("GET", key);
     match agent().get(&cfg.url_for(key)).set("Authorization", &auth).call() {
-        Ok(r) => {
-            let mut buf = Vec::new();
-            r.into_reader().take(64 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| format!("读取响应失败: {e}"))?;
-            Ok(Some(buf))
-        }
+        Ok(r) => crate::store::attachments::response(r).map(Some),
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(err_msg(e)),
     }
@@ -204,6 +203,7 @@ pub fn push_workspace(
         return Err("本地没有找到笔记数据（inknote.json）".into());
     }
     let db = std::fs::read(&db_path).map_err(|e| format!("读取本地数据失败: {e}"))?;
+    crate::store::disk::parse(&db).map_err(|e| format!("已停止上传。{e}"))?;
 
     // 服务端安全闸：残缺闸 + 内容哈希乐观锁。
     // hash 跨设备一致可比，彻底取代不可比的本地 rev 计数器。
@@ -219,7 +219,7 @@ pub fn push_workspace(
                 db.len(), remote.db_bytes
             ));
         }
-        if !remote.hash.is_empty() && !base_hash.is_empty() && remote.hash != base_hash {
+        if !remote.hash.is_empty() && remote.hash != base_hash {
             return Err(format!(
                 "云端已被其它设备更新（指纹 {}），已阻止覆盖；请先「立即下载」合并后再上传",
                 &remote.hash[..remote.hash.len().min(12)]
@@ -234,50 +234,26 @@ pub fn push_workspace(
     let r_check = remote.as_ref().map(|r| r.pass_check.as_str()).unwrap_or("");
     let r_bytes = remote.as_ref().map(|r| r.db_bytes).unwrap_or(0);
     let r_hash = remote.as_ref().map(|r| r.hash.as_str()).unwrap_or("");
-    let migrating_to_enc = !passphrase.trim().is_empty() && r_enc.is_empty();
     let sealed = crate::e2ee::seal_for_push(&db_out, passphrase, r_enc, r_salt, r_check, r_bytes, base_hash, r_hash)?;
+    let uploaded = crate::store::attachments::upload(
+        dir, remote.as_ref(), since_millis, &sealed,
+        |path, bytes| put_object(cfg, path, bytes),
+    )?;
 
-    // 收集新附件（按修改时间增量）；首次切换到端到端加密时全部重新上传为密文
-    let mut assets: Vec<String> = Vec::new();
-    let asset_dir = dir.join("assets");
-    let mut uploaded = 0usize;
-    if let Ok(rd) = std::fs::read_dir(&asset_dir) {
-        let mut files: Vec<_> = rd
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-            .collect();
-        files.sort_by_key(|e| e.file_name());
-        for e in files {
-            let name = e.file_name().to_string_lossy().to_string();
-            let mtime = e
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            assets.push(name.clone());
-            if mtime > since_millis - 5000 || migrating_to_enc {
-                let data = std::fs::read(e.path()).map_err(|er| format!("读取附件 {name} 失败: {er}"))?;
-                let payload = match &sealed.key {
-                    Some(k) => crate::e2ee::encrypt(k, &data)?,
-                    None => data,
-                };
-                put_object(cfg, &format!("inknote/assets/{name}"), &payload)?;
-                uploaded += 1;
-            }
-        }
+    // 附件传输可能很慢，主文件发布前再次确认没有其他设备提交。
+    let latest = check_remote(cfg)?;
+    let identity = |m: &Manifest| (m.rev, m.updated_at, m.hash.clone(), m.device.clone());
+    if latest.as_ref().map(identity) != remote.as_ref().map(identity) {
+        return Err("上传期间云端发生变化，请先合并新版本".into());
     }
 
-    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
-
-    // manifest 用独占名避免并发覆盖（rev 单调递增）
-    let rev = prev_rev + 1;
+    let rev = prev_rev.max(remote.as_ref().map_or(0, |m| m.rev)) + 1;
     let manifest = Manifest {
         rev,
         device,
         updated_at: chrono::Utc::now().timestamp_millis(),
-        assets,
+        assets: uploaded.names,
+        asset_hashes: uploaded.hashes,
         db_bytes: sealed.blob.len() as i64,
         hash: sealed.hash.clone(),
         enc: sealed.enc,
@@ -285,9 +261,11 @@ pub fn push_workspace(
         pass_check: sealed.pass_check,
     };
     let body = serde_json::to_vec(&manifest).map_err(|e| format!("序列化 manifest 失败: {e}"))?;
+    crate::store::attachments::check_size(body.len() as u64)?;
+    put_object(cfg, "inknote/inknote.json", &sealed.blob)?;
     put_object(cfg, "inknote/manifest.json", &body)?;
 
-    Ok(PushReport { rev, uploaded_assets: uploaded, db_bytes: db.len(), hash: sealed.hash })
+    Ok(PushReport { rev, uploaded_assets: uploaded.count, db_bytes: db.len(), database: String::from_utf8(db_out).map_err(|e| e.to_string())?, hash: sealed.hash })
 }
 
 /// 查询云端最新版本
@@ -301,59 +279,32 @@ pub fn check_remote(cfg: &CosCfg) -> Result<Option<Manifest>, String> {
     }
 }
 
-/// 拉取：先备份本地，再写入云端数据与缺失附件
+/// 下载完整快照及附件。前端与最新内存版本合并后，通过 save_db 一次提交。
 #[derive(Serialize, Debug)]
 pub struct PullReport {
     pub rev: i64,
     pub assets: usize,
-    pub backup: String,
+    pub database: String,
     /// 云端主数据内容哈希，前端记入 baseHash 作为下次上传的乐观锁基线
     pub hash: String,
 }
 
 pub fn pull_workspace(cfg: &CosCfg, dir: &Path, manifest: &Manifest, passphrase: &str) -> Result<PullReport, String> {
-    let db_path = dir.join("inknote.json");
-    let mut backup = String::new();
-    if db_path.exists() {
-        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let b = dir.join(format!("inknote-local-{ts}.json"));
-        std::fs::copy(&db_path, &b).map_err(|e| format!("备份本地数据失败: {e}"))?;
-        backup = b.to_string_lossy().to_string();
-    }
     let raw = get_object(cfg, "inknote/inknote.json")?.ok_or("云端没有主数据文件")?;
+    if !manifest.hash.is_empty() && crate::store::content_hash(&raw) != manifest.hash {
+        return Err("云端清单与下载内容不一致，请稍后重试".into());
+    }
     // 云端为端到端加密时先在本机解密；密码不对/未填会在改动本地数据之前报错返回
     let (db, enc_key) = crate::e2ee::open_pulled(&raw, &manifest.enc, &manifest.salt, &manifest.pass_check, passphrase)?;
-    // 按页面合并：两端各自写过的内容都不丢（修复整份覆盖导致的多设备丢笔记）
-    let merged = if db_path.exists() {
-        let local_bytes = std::fs::read(&db_path).unwrap_or_default();
-        crate::store::merge_on_pull(&local_bytes, &db)
-    } else {
-        db.clone()
-    };
-    std::fs::write(&db_path, &merged).map_err(|e| format!("写入本地数据失败: {e}"))?;
-
-    let asset_dir = dir.join("assets");
-    std::fs::create_dir_all(&asset_dir).map_err(|e| format!("创建附件目录失败: {e}"))?;
-    let mut got = 0usize;
-    for name in &manifest.assets {
-        let p = asset_dir.join(name);
-        if !p.exists() {
-            if let Some(data) = get_object(cfg, &format!("inknote/assets/{name}"))? {
-                let plain = match &enc_key {
-                    Some(k) if crate::e2ee::is_encrypted(&data) => {
-                        crate::e2ee::decrypt(k, &data).map_err(|e| format!("解密附件 {name} 失败: {e}"))?
-                    }
-                    _ => data, // 明文附件（未开启加密或迁移前的历史附件）
-                };
-                std::fs::write(&p, &plain).map_err(|e| format!("写入附件 {name} 失败: {e}"))?;
-                got += 1;
-            }
-        }
-    }
+    crate::store::disk::parse(&db)?;
+    let got = crate::store::attachments::download(
+        dir, manifest, enc_key.as_ref(), |path| get_object(cfg, path),
+    )?;
+    let database = String::from_utf8(db).map_err(|e| e.to_string())?;
     // 注意：合并到本地的是「云端为基底 + 本地独有页」，内容可能与云端不同，
     // 但 baseHash 必须记云端原始内容的 hash——下次 push 前要跟云端当前 hash 比对，
     // 判断这期间有没有别的设备改过云端。合并后的内容推上去后，push 会返回新的 hash 再更新。
-    Ok(PullReport { rev: manifest.rev, assets: got, backup, hash: manifest.hash.clone() })
+    Ok(PullReport { rev: manifest.rev, assets: got, database, hash: manifest.hash.clone() })
 }
 
 /// base64 工具（给前端传探针数据用不到，保留给可能的调试命令）
