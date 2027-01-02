@@ -66,24 +66,21 @@ function cfg() {
     bucket: "",
     region: "ap-guangzhou",
     id: "",
-    key: "",
     // 坚果云 / WebDAV
     davUrl: "https://dav.jianguoyun.com/dav/",
     davUser: "",
-    davKey: "",
     rev: 0,
     device: uid("dev"),
     lastPush: 0,
     // 端到端加密（可选）：e2eeOn=true 时同步载荷/附件在本机加密后再上传，云端只存密文。
     // e2eePass 是同步密码（属于敏感凭据，由 Rust secrets 模块存入系统凭据库，不落明文 JSON）。
     e2eeOn: false,
-    e2eePass: "",
     // 上次成功同步后，云端主数据的内容指纹（Rust 用脱敏后的内容算 SHA256）。
     // 跨设备一致可比，用作乐观锁基线：云端当前 hash 与它不符 = 别的设备改过云端。
     baseHash: "",
   };
   const s = p.sync;
-  s.provider ||= "cos"; // 旧配置无 provider，按 COS 处理
+  s.provider ||= s.davUser && !s.bucket ? "webdav" : "cos";
   s.davUrl ||= "https://dav.jianguoyun.com/dav/";
   return s;
 }
@@ -96,8 +93,7 @@ function providerName() {
   return isWebdav() ? "坚果云 WebDAV" : "腾讯云 COS";
 }
 
-function apiCfg() {
-  const s = cfg();
+function apiCfg(s = cfg()) {
   if (!s) return null;
   // 勾了端到端加密却没填同步密码：返回 null（拒绝发起任何同步，绝不用明文把密文顶掉）
   if (s.e2eeOn && !s.e2eePass) return null;
@@ -112,7 +108,7 @@ function apiCfg() {
 }
 
 /* 按当前 provider 分派到对应后端；两者返回结构完全一致 */
-function cloudTest(c) { return isWebdav() ? api.webdavTest(c) : api.cosTest(c); }
+function cloudTest(c) { return c.url ? api.webdavTest(c) : api.cosTest(c); }
 function cloudCheck(c) { return isWebdav() ? api.webdavCheck(c) : api.cosCheck(c); }
 function cloudPush(dir, c, device, rev, since, baseHash) {
   return isWebdav()
@@ -123,10 +119,9 @@ function cloudPull(dir, c, rev, assets, updatedAt) {
   return isWebdav() ? api.webdavPull(dir, c, rev, assets, updatedAt) : api.cosPull(dir, c, rev, assets, updatedAt);
 }
 
-function needMsg() {
-  const s = cfg();
+function needMsg(s = cfg()) {
   if (s?.e2eeOn && !s.e2eePass) return "已勾选端到端加密，请填写同步密码（或取消勾选恢复明文同步）";
-  return isWebdav()
+  return s?.provider === "webdav"
     ? "请先填写 WebDAV 地址、账号和应用密码"
     : "请先填写 Bucket、地域、SecretId 和 SecretKey";
 }
@@ -141,6 +136,7 @@ export async function saveSyncMeta() {
   try {
     await api.saveDb(JSON.stringify(S.db));
     metaFailures.delete(s);
+    emit("sync-settings");
     return true;
   } catch (e) {
     metaFailures.add(s);
@@ -376,10 +372,46 @@ async function pushOnce(automatic) {
 
 /* ---------- 定时拉取 ---------- */
 
+// 启动时系统凭据可能尚未解锁。只补回缺失字段，不重新加载或替换内存中的笔记。
+let restoring = null;
+function restoreCredentials(s) {
+  if (restoring?.s === s) return restoring.promise;
+  const fields = [s.provider === "webdav" ? "davKey" : "key"];
+  if (s.e2eeOn) fields.push("e2eePass");
+  // 空字符串可能是用户刚点了清除。只恢复原生加载时完全缺失的凭据。
+  const missing = fields.filter(k => s[k] == null);
+  if (!api.isTauri || !missing.length) {
+    syncUi("warn", "同步配置不完整", needMsg(s), "open");
+    return Promise.resolve();
+  }
+  const target = endpoint(s);
+  const job = {s};
+  job.promise = (async () => {
+    let saved;
+    try { saved = JSON.parse(await api.loadDb())?.prefs?.sync; } catch {}
+    if (cfg() !== s || !s.enabled || endpoint(s) !== target) return;
+    if (saved?.enabled && !!saved.e2eeOn === !!s.e2eeOn) {
+      saved.provider ||= saved.davUser && !saved.bucket ? "webdav" : "cos";
+      saved.davUrl ||= "https://dav.jianguoyun.com/dav/";
+      if (endpoint(saved) === target && saved.device === s.device) {
+        for (const k of missing) if (s[k] == null && saved[k]) s[k] = saved[k];
+      }
+    }
+    if (apiCfg(s)) {
+      emit("sync-settings");
+      return pullCheck();
+    }
+    syncUi("warn", "暂未读取到同步凭据", "自动同步已开启，将重试读取本机凭据。若仍未恢复，请打开云同步检查账号及密钥。", "open");
+  })().finally(() => { if (restoring === job) restoring = null; });
+  restoring = job;
+  return job.promise;
+}
+
 let checking = null;
 export function pullCheck() {
   const s = cfg(), c = apiCfg();
-  if (!s?.enabled || !c) return Promise.resolve();
+  if (!s?.enabled) return Promise.resolve();
+  if (!c) return restoreCredentials(s);
   if (checking && checking.s === s && sameTarget(s, checking.c)) return checking.promise;
   const job = { s, c };
   job.promise = enqueue(() => sameTarget(s, c) && checkOnce(s, c)).finally(() => {
@@ -434,6 +466,22 @@ async function checkOnce(s, c) {
         if (sameTarget(s, c)) syncUi("error", "拉取失败", `未完成合并：${e}。稍后会自动重试。`, "open", true);
       }
       return;
+    }
+    // 第五阶段只保存页面指纹。仅在同一基线下补取一次实际云端目录，
+    // 不能把本机刚改过的名称或排序误记成上次同步结果。
+    if (m.hash && s.pageBase?.hash === m.hash && !s.pageBase.tree && !s.pendingUpload) {
+      try {
+        const ref = await cloudPull(S.ws.dir, c, m.rev, m.assets || [], m.updatedAt || 0);
+        if (!sameTarget(s, c)) return;
+        if (ref.hash !== m.hash) { scheduleAutoPullRetry(4000); return; }
+        const base = await pageBase(JSON.parse(ref.database), ref.hash);
+        if (!sameTarget(s, c)) return;
+        s.pageBase = base;
+        recovered = true;
+      } catch (error) {
+        if (sameTarget(s, c)) syncUi("error", "目录核对失败", String(error), "open", true);
+        return;
+      }
     }
     if (recovered || m.rev !== (s.rev || 0)) {
       s.rev = m.rev;
@@ -549,7 +597,8 @@ export function syncUi(kind, label, detail = "", action = "", modalBad = false) 
 export function openSyncModal() {
   const s = cfg();
   const webdav = s.provider === "webdav";
-  openModal({
+  let attempt = 0;
+  const closed = openModal({
     title: "云同步设置",
     wide: true,
     body: `
@@ -557,7 +606,7 @@ export function openSyncModal() {
         <div class="sync-hero">
           <div class="sync-hero-main">
             <div class="sync-hero-title">多设备同步</div>
-            <p class="sync-tip">笔记默认只存在本机，不开同步不会上传。开启后保存约 3 秒自动上传，离线修改会保存在本机，联网后自动重试。其他设备每分钟核对一次，两边都改过会逐页合并，不会整份覆盖。SecretKey / 应用密码保存在系统凭据库，不写进笔记文件，也不会上传。</p>
+            <p class="sync-tip">笔记默认只存在本机，不开同步不会上传。开启后保存约 3 秒自动上传，离线修改会保存在本机，联网后自动重试。其他设备每分钟核对一次，两边都改过会逐页合并，不会整份覆盖。保存连接后，密码框保持空白，下次启动无需重填。</p>
           </div>
           <div class="sync-hero-state" id="sync-hero-state"></div>
         </div>
@@ -569,7 +618,7 @@ export function openSyncModal() {
           </button>
           <button type="button" class="sync-big" data-k="quick-cloud">
             <span class="sync-big-no">2</span>
-            <span class="sync-big-main"><b>连接云端</b><small>第一次使用：坚果云 WebDAV（推荐）或腾讯云 COS，参数在「高级设置」里填写。</small></span>
+            <span class="sync-big-main"><b id="sync-quick-title">连接云端</b><small id="sync-quick-tip">填写云端参数后选择「连接并自动同步」，下次打开自动连接。</small></span>
           </button>
         </div>
 
@@ -616,23 +665,24 @@ export function openSyncModal() {
           <label>Bucket 名称（例如 my-notes-1250000000）<input id="sync-bucket" value="${esc(s.bucket)}" placeholder="bucket-125xxxxxx"></label>
           <label>地域（Region）<input id="sync-region" value="${esc(s.region)}" placeholder="ap-guangzhou"></label>
           <label>SecretId<input id="sync-id" value="${esc(s.id)}" placeholder="AKIDxxxxxxxx"></label>
-          <label>SecretKey <em class="key-badge" data-key-badge="key">${s.key ? "已保存到系统凭据库" : "未设置"}</em>
+          <label>SecretKey <em class="key-badge" data-key-badge="key">${s.key ? "本机已保存" : "未设置"}</em>
             <span class="key-row"><input id="sync-key" type="password" value="" autocomplete="off" placeholder="${s.key ? "已保存，留空不修改" : "请粘贴 SecretKey"}">${s.key ? '<button type="button" class="key-clear" data-sync-clear="key">清除</button>' : ""}</span></label>
         </div>
         <div id="sync-fields-webdav" ${webdav ? "" : "hidden"}>
           <ol class="sync-steps">
             <li><b>登录坚果云网页版</b> → 右上角账号 → <b>安全选项</b> → <b>第三方应用管理</b> → 添加应用（名字随便，如「墨云笔记」）</li>
             <li>复制生成的那串<b>应用密码</b>（不是登录密码）；WebDAV 地址已自动填好 <code>https://dav.jianguoyun.com/dav/</code></li>
-            <li>下面填<b>邮箱 + 应用密码</b> → 点「测试连接」→ 勾选「开启自动同步」并保存</li>
+            <li>下面填<b>邮箱 + 应用密码</b> → 点「连接并自动同步」，下次打开会自动连接</li>
           </ol>
           <p class="sync-tip">其它标准 WebDAV 服务（Nextcloud 等）也可以，只需改地址。另一台设备不用重复填：用弹窗上方的「和另一台设备配对」，生成配对文本带过去即可。</p>
           <label>WebDAV 地址<input id="sync-dav-url" value="${esc(s.davUrl)}" placeholder="https://dav.jianguoyun.com/dav/"></label>
           <label>账号（邮箱）<input id="sync-dav-user" value="${esc(s.davUser)}" placeholder="you@example.com"></label>
-          <label>应用密码 <em class="key-badge" data-key-badge="davKey">${s.davKey ? "已保存到系统凭据库" : "未设置"}</em>
+          <label>应用密码 <em class="key-badge" data-key-badge="davKey">${s.davKey ? "本机已保存" : "未设置"}</em>
             <span class="key-row"><input id="sync-dav-key" type="password" value="" autocomplete="off" placeholder="${s.davKey ? "已保存，留空不修改" : "请粘贴应用密码"}">${s.davKey ? '<button type="button" class="key-clear" data-sync-clear="davKey">清除</button>' : ""}</span></label>
         </div>
         <div class="sync-row">
-          <button class="btn" data-k="test">测试连接</button>
+          <button class="btn primary" data-k="connect">连接并自动同步</button>
+          <button class="btn" data-k="test">仅测试连接</button>
           <button class="btn" data-k="doctor">同步体检</button>
           <button class="btn" data-k="checkupd">检查更新</button>
           <button class="btn" data-k="now">立即上传</button>
@@ -642,7 +692,7 @@ export function openSyncModal() {
         <details class="sync-e2ee" ${s.e2eeOn ? "open" : ""}>
           <summary>🔒 端到端加密（高级）：云端只存密文，服务商也看不到笔记内容</summary>
           <label class="sync-enable" style="margin:8px 0"><input type="checkbox" id="e2ee-on" ${s.e2eeOn ? "checked" : ""}> 启用端到端加密（AES-256-GCM，密钥由同步密码经 Argon2id 派生）</label>
-          <label>同步密码 <em class="key-badge" data-key-badge="e2eePass">${s.e2eePass ? "已保存到系统凭据库" : "未设置"}</em>
+          <label>同步密码 <em class="key-badge" data-key-badge="e2eePass">${s.e2eePass ? "本机已保存" : "未设置"}</em>
             <span class="key-row"><input id="sync-e2ee-pass" type="password" value="" autocomplete="off" placeholder="${s.e2eePass ? "已保存，留空不修改" : "设置一个只有你知道的同步密码（建议 10 位以上）"}">${s.e2eePass ? '<button type="button" class="key-clear" data-sync-clear="e2eePass">清除</button>' : ""}</span></label>
           <p class="sync-tip">启用后：笔记与附件在上传前于本机加密，云端只看到密文与少量元数据（大小/时间/设备名/密文哈希）。<b>⚠️ 启用前必须先把所有设备（办公室电脑、手机）升级到本版本</b>，旧版本无法解密加密云端；<b>忘记同步密码将无法恢复云端数据</b>。勾选并填好密码后点「立即上传」生效（若云端已有明文数据，需先同步到「本机与云端一致」状态才会切换）。</p>
         </details>
@@ -656,7 +706,7 @@ export function openSyncModal() {
           <summary>📖 云同步说明书：坚果云 / 腾讯云桶怎么开通、大概花多少钱</summary>
           <p class="sync-tip">笔记默认只存在你的设备上，不开同步就不会上传任何笔记。云端只占一个 <code>inknote/</code> 目录；两端用内容指纹核对，不会用旧数据盖掉新数据。</p>
           <ol class="sync-steps">
-            <li><b>坚果云（推荐，轻量使用免费）</b>：网页版 → 账号 → 安全选项 → 第三方应用管理 → 添加应用，生成<b>应用密码</b>（不是登录密码）；回到本弹窗选「坚果云 WebDAV」，填邮箱 + 应用密码 → 测试连接 → 勾选自动同步。免费版每月上传 1 GB、下载 3 GB；专业版约 199.90 元/年（30 GB、流量不限，以官网为准）。</li>
+            <li><b>坚果云（推荐，轻量使用免费）</b>：网页版 → 账号 → 安全选项 → 第三方应用管理 → 添加应用，生成<b>应用密码</b>（不是登录密码）；回到本弹窗选「坚果云 WebDAV」，填邮箱 + 应用密码 → 连接并自动同步。免费版每月上传 1 GB、下载 3 GB；专业版约 199.90 元/年（30 GB、流量不限，以官网为准）。</li>
             <li><b>腾讯云 COS（附件多、按量付费）</b>：控制台建<b>私有读写</b>标准存储桶 → 访问管理建仅「编程访问」的子用户，只授予 <code>inknote/*</code> 的 <code>GetObject</code>/<code>PutObject</code> 权限（勿用主账号密钥、勿开公有读）→ 本弹窗选「腾讯云 COS」，填 Bucket、地域、SecretId、SecretKey。标准存储 0.118 元/GB/月、外网下行 0.5 元/GB、读写请求各 0.01 元/万次；个人新用户送 50 GB 标准存储 6 个月（仅抵存储，流量与请求另计），普通轻量使用通常 1 元/月以内，以官网实时价格为准。</li>
           </ol>
           <p class="sync-tip">建议开启「端到端加密」并单独记牢同步密码（忘记无法恢复云端）；换设备用配对码，密钥不随笔记上云。完整步骤、费用估算与排错见说明书。</p>
@@ -689,6 +739,7 @@ export function openSyncModal() {
       body.querySelectorAll("[data-sync-clear]").forEach((btn) => {
         btn.onclick = () => {
           const f = btn.dataset.syncClear;
+          ++attempt;
           s[f] = "";
           const sel = f === "key" ? "#sync-key" : f === "davKey" ? "#sync-dav-key" : "#sync-e2ee-pass";
           const ph = f === "key" ? "请粘贴 SecretKey" : f === "davKey" ? "请粘贴应用密码" : "设置一个只有你知道的同步密码（建议 10 位以上）";
@@ -697,6 +748,7 @@ export function openSyncModal() {
           btn.remove();
           const badge = btn.closest("label")?.querySelector(".key-badge");
           if (badge) badge.textContent = "未设置";
+          refreshHero();
           saveSyncMeta();
         };
       });
@@ -711,19 +763,25 @@ export function openSyncModal() {
         const pn = cur?.provider === "webdav" ? "坚果云 WebDAV" : "腾讯云 COS";
         el.innerHTML = on
           ? `<span class="sync-state is-on">已开启自动同步</span><span class="sync-state-sub">${esc(pn)}${cur.lastPush ? " · 上次上传 " + esc(fmtTime(cur.lastPush)) : ""}</span>`
-          : `<span class="sync-state">未开启同步</span><span class="sync-state-sub">按下面两步设置即可</span>`;
+          : cur?.enabled
+            ? '<span class="sync-state">自动同步已开启</span><span class="sync-state-sub">等待本机凭据</span>'
+            : '<span class="sync-state">未开启自动同步</span><span class="sync-state-sub">配对或连接云端即可开启</span>';
+        body.querySelector("#sync-quick-title").textContent = cur?.enabled ? "管理云连接" : "连接云端";
+        body.querySelector("#sync-quick-tip").textContent = on
+          ? "已保存连接，下次启动会自动同步。密码框留空即可。"
+          : "填写云端参数后选择「连接并自动同步」，下次打开自动连接。";
       }
       refreshHero();
-      body.querySelector("#sync-enabled").onchange = async () => {
-        if (!body.querySelector("#sync-enabled").checked) {
-          s.enabled = false;
-          clearTimeout(pushTimer);
-          syncUi("off", "未开启同步", "已暂停自动上传");
-          if (!await saveSyncMeta()) return;
-        } else if (!await saveForm(s)) return;
+      const enabledBox = body.querySelector("#sync-enabled");
+      enabledBox.onchange = async () => {
+        if (enabledBox.checked) return connect();
+        ++attempt;
+        s.enabled = false;
+        clearTimeout(pushTimer);
+        resetAutoPullGuard();
+        syncUi("off", "已暂停同步", "已停止自动同步，连接配置仍保留");
         refreshHero();
-        if (s.enabled && apiCfg()) await pullCheck();
-        else if (s.enabled) setStatus(needMsg(), true);
+        await saveSyncMeta();
       };
       body.querySelector('[data-k="quick-pair"]').onclick = () => {
         pairBox.hidden = false;
@@ -740,7 +798,8 @@ export function openSyncModal() {
       /* ---- 同步体检：逐项检查并用大白话给出建议 ---- */
       const docBox = body.querySelector("#sync-doctor");
       async function runDoctor() {
-        if (!await saveForm(s)) return;
+        const draft = readForm(s);
+        if (!draft) return;
         docBox.hidden = false;
         const rows = [];
         const add = (state, title, text, hint = "") => rows.push(
@@ -748,23 +807,23 @@ export function openSyncModal() {
         );
         const missing = [];
         if (provider === "webdav") {
-          if (!s.davUrl) missing.push("WebDAV 地址");
-          if (!s.davUser) missing.push("账号（邮箱）");
-          if (!s.davKey) missing.push("应用密码");
+          if (!draft.davUrl) missing.push("WebDAV 地址");
+          if (!draft.davUser) missing.push("账号（邮箱）");
+          if (!draft.davKey) missing.push("应用密码");
         } else {
-          if (!s.bucket) missing.push("Bucket");
-          if (!s.region) missing.push("地域");
-          if (!s.id) missing.push("SecretId");
-          if (!s.key) missing.push("SecretKey");
+          if (!draft.bucket) missing.push("Bucket");
+          if (!draft.region) missing.push("地域");
+          if (!draft.id) missing.push("SecretId");
+          if (!draft.key) missing.push("SecretKey");
         }
-        if (s.e2eeOn && !s.e2eePass) missing.push("同步密码（已勾选端到端加密）");
-        add(missing.length === 0, "配置完整性", missing.length ? `还缺：${missing.join("、")}` : `必填项齐全${s.e2eeOn ? " · 已启用端到端加密" : ""}`);
+        if (draft.e2eeOn && !draft.e2eePass) missing.push("同步密码（已勾选端到端加密）");
+        add(missing.length === 0, "配置完整性", missing.length ? `还缺：${missing.join("、")}` : `必填项齐全${draft.e2eeOn ? " · 已启用端到端加密" : ""}`);
         let connOk = false;
         if (missing.length === 0) {
           add(null, "连接测试", "正在连接…");
           docBox.innerHTML = rows.join("");
           try {
-            const msg = await cloudTest(apiCfg());
+            const msg = await cloudTest(apiCfg(draft));
             connOk = true;
             rows[1] = `<div class="sync-doc-row ok"><span class="sync-doc-dot">✓</span><b>连接测试</b><span>${esc(String(msg || "连接成功"))}</span></div>`;
           } catch (e) {
@@ -776,19 +835,19 @@ export function openSyncModal() {
         }
         if (connOk) {
           try {
-            const m = await cloudCheck(apiCfg());
+            const m = await (draft.provider === "webdav" ? api.webdavCheck(apiCfg(draft)) : api.cosCheck(apiCfg(draft)));
             if (!m) add(true, "云端数据", "云端还没有笔记", "在本机点「立即上传」建立首次基准");
             else {
-              const drift = !!(m.hash && s.baseHash && m.hash !== s.baseHash);
-              const encNote = m.enc ? (s.e2eeOn ? "云端已端到端加密" : "⚠ 云端已加密，请勾选端到端加密并填同步密码") : (s.e2eeOn ? "本机已启用加密，点「立即上传」切换云端为密文" : "云端未加密");
-              add(!(m.enc && !s.e2eeOn), "云端数据", `已有 rev ${m.rev} · 设备 ${m.device || "未知"} · 更新于 ${fmtTime(m.updatedAt || 0)} · ${m.enc ? "🔒 已加密" : "未加密"}`, `${encNote}${drift ? "；指纹与本机基线不一致：请先点「立即下载」合并（两边内容都会保留）" : "；与本机上次同步基线一致"}`);
+              const drift = !!(m.hash && draft.baseHash && m.hash !== draft.baseHash);
+              const encNote = m.enc ? (draft.e2eeOn ? "云端已端到端加密" : "⚠ 云端已加密，请勾选端到端加密并填同步密码") : (draft.e2eeOn ? "本机已启用加密，点「立即上传」切换云端为密文" : "云端未加密");
+              add(!(m.enc && !draft.e2eeOn), "云端数据", `已有 rev ${m.rev} · 设备 ${m.device || "未知"} · 更新于 ${fmtTime(m.updatedAt || 0)} · ${m.enc ? "🔒 已加密" : "未加密"}`, `${encNote}${drift ? "；指纹与本机基线不一致：请先点「立即下载」合并（两边内容都会保留）" : "；与本机上次同步基线一致"}`);
             }
           } catch (e) { add(false, "云端数据", String(e?.message || e)); }
         } else add(null, "云端数据", "连接未通过，跳过");
         const nb = S.db?.notebooks?.length || 0;
         const pg = Object.keys(S.db?.pages || {}).length;
         add(nb > 0, "本机数据", `${nb} 个笔记本 · ${pg} 个页面`, nb ? "" : "本机没有笔记：可直接点「立即下载」取回云端笔记");
-        add(!!s.enabled, "自动同步", s.enabled ? "已开启：保存后约 3 秒上传，每分钟核对云端" : "未开启：勾选「开启自动同步」后保存", s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传");
+        add(!!s.enabled, "自动同步", s.enabled ? "已开启：保存后约 3 秒上传，每分钟核对云端" : "未开启，点击「连接并自动同步」后将自动保存", s.lastPush ? `上次上传 ${fmtTime(s.lastPush)}` : "从未上传");
         docBox.innerHTML = rows.join("");
       }
 
@@ -796,7 +855,7 @@ export function openSyncModal() {
       const pairOutBox = body.querySelector("#pair-out-box");
       let lastPairBlob = "";
       body.querySelector('[data-k="pair-gen"]').onclick = async () => {
-        if (!await saveForm(s)) return;
+        if (!usesSavedConnection(s)) return;
         if (!apiCfg()) { setStatus(needMsg(), true); return; }
         try {
           const pair = await createPairing({
@@ -827,6 +886,7 @@ export function openSyncModal() {
         }
       };
       body.querySelector('[data-k="pair-import"]').onclick = async () => {
+        const importId = ++attempt;
         let code = body.querySelector("#pair-code-in").value.trim();
         let blob = body.querySelector("#pair-blob-in").value.trim();
         const allTxt = (body.querySelector("#pair-all-in").value || "").trim();
@@ -840,6 +900,7 @@ export function openSyncModal() {
         if (!code || !blob) { setStatus("请先粘贴配对文本（或展开下方手动输入配对码与配对串）", true); return; }
         try {
           const p = await openPairing(code, blob);
+          if (attempt !== importId || cfg() !== s) return;
           if (!p || p.v !== 1) throw new Error("配对数据格式不对");
           provider = p.provider === "cos" ? "cos" : "webdav";
           body.querySelector("#sync-bucket").value = p.bucket || "";
@@ -853,17 +914,10 @@ export function openSyncModal() {
           if (e2eeChk) e2eeChk.checked = !!p.e2eeOn;
           const e2eeInp = body.querySelector("#sync-e2ee-pass");
           if (e2eeInp) e2eeInp.value = p.e2eePass || "";
-          s.e2eeOn = !!p.e2eeOn;
-          s.e2eePass = p.e2eePass || "";
           toggleFields();
-          // 本机当作新设备：不沿用旧设备的 rev / 指纹基线，随后由云端对齐（合并，不覆盖）
-          resetTarget(s);
-          s.device ||= uid("dev");
-          s.enabled = true;
-          body.querySelector("#sync-enabled").checked = true;
-          if (!await saveForm(s)) return;
-          setStatus("配对配置已导入，正在测试连接…");
-          body.querySelector('[data-k="test"]').click();
+          if (await connect(true)) {
+            for (const selector of ["#pair-all-in","#pair-blob-in","#pair-code-in"]) body.querySelector(selector).value = "";
+          }
         } catch (e) { setStatus(`导入失败：${e?.message || e}`, true); }
       };
       body.querySelector('[data-k="doctor"]').onclick = () => { runDoctor(); };
@@ -927,35 +981,59 @@ export function openSyncModal() {
         closeModal();
         checkForUpdate(true); // 未配置更新源时会弹出设置
       };
-      body.querySelector('[data-k="test"]').onclick = async () => {
-        if (!await saveForm(s)) return;
-        if (!apiCfg()) {
-          setStatus(needMsg(), true);
+      async function connect(pairing = false, testOnly = false) {
+        const id = ++attempt;
+        const candidate = readForm(s, pairing);
+        const c = candidate && apiCfg(candidate);
+        if (!c) {
+          enabledBox.checked = !!s.enabled;
+          if (candidate) setStatus(needMsg(candidate), true);
+          advBox.open = true;
           return;
         }
-        setStatus("正在测试…");
+        const active = () => id === attempt && cfg() === s && body.querySelector("#sync-enabled") === enabledBox;
+        const original = JSON.stringify(apiCfg());
+        setStatus(testOnly ? "正在测试连接…" : "正在验证并保存连接…");
         try {
-          const c = apiCfg();
-          const msg = await cloudTest(c);
-          if (JSON.stringify(c) !== JSON.stringify(apiCfg())) return;
-          refreshHero();
-          // 新设备常见困惑：连接成功但本地是空的。连接通过后直接把云端笔记拉下来。
-          let remote = null;
-          try { remote = await cloudCheck(c); } catch {}
-          if (remote && !S.db?.notebooks?.length && (remote.rev || 0) > (s.rev || 0)) {
-            resetAutoPullGuard();
-            setStatus("连接成功，正在下载云端笔记…");
-            await enqueue(() => download(c, remote, false, true));
-          } else {
-            setStatus(msg + " ✔");
-            refreshCompare();
+          await cloudTest(c);
+          if (!active() || original !== JSON.stringify(apiCfg())) return;
+          const latest = readForm(s, pairing);
+          if (!latest || JSON.stringify(apiCfg(latest)) !== JSON.stringify(c)) {
+            setStatus("参数已变化，请重新连接", true);
+            return;
           }
+          if (testOnly) {
+            setStatus("连接测试成功。设置未更改，点击「连接并自动同步」可保存并在下次启动时自动连接。");
+            return;
+          }
+          latest.enabled = true;
+          latest.device ||= uid("dev");
+          if (!await commitForm(latest, pairing) || !active()) return;
+          enabledBox.checked = true;
+          refreshHero();
+          for (const [key, field] of [["key","sync-key"],["davKey","sync-dav-key"],["e2eePass","sync-e2ee-pass"]]) {
+            if (!s[key]) continue;
+            const input = body.querySelector("#" + field);
+            input.value = "";
+            input.placeholder = "已保存，留空不修改";
+            const badge = body.querySelector('[data-key-badge="' + key + '"]');
+            if (badge) badge.textContent = "本机已保存";
+          }
+          resetAutoPullGuard();
+          syncUi("syncing", "连接已保存", "正在核对云端，下次打开会自动连接");
+          await pullCheck();
+          if (active()) refreshCompare();
+          return active();
         } catch (e) {
-          setStatus(String(e), true);
+          if (active()) setStatus("连接未完成，" + String(e?.message || e), true);
+        } finally {
+          if (active()) enabledBox.checked = !!s.enabled;
         }
-      };
+      }
+      body.querySelector('[data-k="connect"]').onclick = () => connect();
+      body.querySelector('[data-k="test"]').onclick = () => connect(false, true);
       body.querySelector('[data-k="now"]').onclick = async () => {
-        if (!await saveForm(s)) return;
+        if (!usesSavedConnection(s)) return;
         if (!apiCfg()) {
           setStatus("请先填写完整配置再上传", true);
           return;
@@ -967,7 +1045,7 @@ export function openSyncModal() {
       };
       body.querySelector('[data-k="pull"]').onclick = async () => {
         resetAutoPullGuard();
-        if (!await saveForm(s)) return;
+        if (!usesSavedConnection(s)) return;
         if (!apiCfg()) {
           setStatus("请先填写完整配置再下载", true);
           return;
@@ -989,8 +1067,8 @@ export function openSyncModal() {
           syncUi("error", "拉取失败", `从云端下载失败：${e}`, "open", true);
         }
       };
-      function saveForm(s2) {
-        const previousTarget = endpoint(s2);
+      function readForm(current, pairing = false) {
+        const s2 = {...current};
         const davUrl = body.querySelector("#sync-dav-url").value.trim() || "https://dav.jianguoyun.com/dav/";
         const davUser = body.querySelector("#sync-dav-user").value.trim();
         const newDavKey = body.querySelector("#sync-dav-key").value.trim();
@@ -1000,42 +1078,77 @@ export function openSyncModal() {
           return false;
         }
         s2.provider = provider;
-        s2.bucket = body.querySelector("#sync-bucket").value.trim();
-        s2.region = body.querySelector("#sync-region").value.trim() || "ap-guangzhou";
-        s2.id = body.querySelector("#sync-id").value.trim();
+        if (provider === "cos" || pairing) {
+          s2.bucket = body.querySelector("#sync-bucket").value.trim();
+          s2.region = body.querySelector("#sync-region").value.trim() || "ap-guangzhou";
+          s2.id = body.querySelector("#sync-id").value.trim();
+        }
         // 密钥框留空表示沿用已保存的密钥（真实值在内存 s2 中，由系统凭据库回填）
         const newKey = body.querySelector("#sync-key").value.trim();
-        if (newKey) s2.key = newKey;
-        if (provider === "webdav") {
+        if (provider === "cos" && !newKey && current.id !== s2.id && current.key) {
+          setStatus("SecretId 已更换，请重新填写 SecretKey", true);
+          return false;
+        }
+        if ((provider === "cos" && newKey) || pairing) s2.key = newKey;
+        if (provider === "webdav" || pairing) {
           s2.davUrl = davUrl;
           s2.davUser = davUser;
-          if (newDavKey) s2.davKey = newDavKey;
+          if (newDavKey || pairing) s2.davKey = newDavKey;
         }
         const e2eeOnEl = body.querySelector("#e2ee-on");
         if (e2eeOnEl) s2.e2eeOn = e2eeOnEl.checked;
         const newPass = body.querySelector("#sync-e2ee-pass").value;
-        if (newPass) s2.e2eePass = newPass; // 留空 = 不修改已保存的同步密码
+        if (newPass || pairing) s2.e2eePass = newPass; // 留空 = 不修改已保存的同步密码
         s2.enabled = body.querySelector("#sync-enabled").checked;
-        if (previousTarget !== endpoint(s2)) {
-          resetTarget(s2);
+        return s2;
+      }
+
+      async function commitForm(next, pairing = false) {
+        if (s !== cfg()) return false;
+        const old = {...s};
+        if (pairing || endpoint(s) !== endpoint(next)) {
+          resetTarget(next);
+          delete s.pageBase;
         }
-        if (!s2.enabled) {
-          clearTimeout(pushTimer);
-          syncUi("off", "未开启同步", "已暂停自动上传");
+        Object.assign(s, next);
+        if (!s.enabled) clearTimeout(pushTimer);
+        if (await saveSyncMeta()) return true;
+        // 保存失败时恢复原配置，保留写入期间的编辑标记。
+        if (s === cfg() && endpoint(s) === endpoint(next) && s.enabled === next.enabled) {
+          const pending = s.pendingUpload;
+          for (const k of Object.keys(next)) if (!Object.hasOwn(old, k)) delete s[k];
+          Object.assign(s, old);
+          if (pending) s.pendingUpload = true;
+          enabledBox.checked = !!s.enabled;
+          refreshHero();
         }
-        return saveSyncMeta();
+        return false;
+      }
+
+      function usesSavedConnection(current) {
+        const next = readForm(current);
+        if (!next) return false;
+        if (endpoint(next) !== endpoint(current) || JSON.stringify(apiCfg(next)) !== JSON.stringify(apiCfg(current))) {
+          setStatus("云端参数有变化，请先点「连接并自动同步」验证并保存，或点「仅测试连接」。", true);
+          return false;
+        }
+        return true;
       }
     },
   });
+  closed.then(() => { ++attempt; });
 }
 
 export function initSync() {
   bindSyncUi();
   const s0 = cfg(); // 初始化默认值
-  if (s0.enabled && apiCfg()) syncUi("syncing", "核对中…", "启动后正在核对云端内容");
+  if (s0.enabled) syncUi("syncing", "正在恢复同步", apiCfg() ? "正在核对云端内容" : "正在读取已保存的凭据");
   else syncUi("off", "未开启同步", "点击配置云同步（换手机也能看到笔记）");
   on("saved", () => pushSoon());
   setInterval(pullCheck, 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !S.migrating && cfg()?.enabled && (!apiCfg() || syncUiState.kind === "stale")) pullCheck();
+  });
   window.addEventListener("online", () => {
     if (!S.migrating) pullCheck();
   });

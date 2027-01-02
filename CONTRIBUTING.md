@@ -16,7 +16,7 @@
 # JS 语法
 for f in ui/js/*.js; do node --check "$f"; done
 # 保存、启动、附件、镜像、离线重试及两台设备同步回归测试
-node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs tests/offline_sync.mjs
+node --test tests/save_queue.mjs tests/startup.mjs tests/sync_merge.mjs tests/sync_session.mjs tests/attachments.mjs tests/mirror.mjs tests/offline_sync.mjs tests/tree_sync.mjs tests/reconnect.mjs
 # Rust 单测（同步合并/去重、表格星期、AI mock 等）
 cd src-tauri && cargo test --lib
 ```

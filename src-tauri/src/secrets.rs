@@ -308,19 +308,9 @@ mod backend {
 
     fn write_map(dir: &Path, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
         let _ = std::fs::create_dir_all(dir);
-        let p = file(dir);
-        let tmp = dir.join("secrets.json.tmp");
-        let text = serde_json::to_string(&serde_json::Value::Object(map.clone())).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, text).map_err(|e| format!("写入凭据文件失败: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        if p.exists() {
-            let _ = std::fs::remove_file(&p);
-        }
-        std::fs::rename(&tmp, &p).map_err(|e| format!("替换凭据文件失败: {e}"))
+        let text = serde_json::to_vec(map).map_err(|e| e.to_string())?;
+        // 与笔记写盘共用同目录临时文件和原子替换，避免重启时只剩临时凭据文件。
+        crate::store::disk::replace(&file(dir), &text)
     }
 
     pub fn get(id: &str, dir: &Path) -> Option<String> {
@@ -332,6 +322,9 @@ mod backend {
 
     pub fn set(id: &str, val: &str, dir: &Path) -> Result<(), String> {
         let mut m = read_map(dir);
+        if m.get(id).and_then(|v| v.as_str()) == Some(val) {
+            return Ok(());
+        }
         m.insert(id.to_string(), serde_json::Value::String(val.to_string()));
         write_map(dir, &m)
     }
@@ -353,6 +346,22 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn reload_keeps_separate_sync_credentials_and_switch() {
+        let dir = std::env::temp_dir().join(format!("inknote-credential-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut db = json!({"prefs":{"sync":{"provider":"webdav","enabled":true,
+            "davUser":"test","davKey":"mock-dav","e2eeOn":true,"e2eePass":"mock-pass"}}});
+        assert!(scrub_parsed(&mut db, &dir));
+        assert!(db["prefs"]["sync"].get("davKey").is_none());
+        assert_eq!(db["prefs"]["sync"]["enabled"], true);
+        hydrate_value(&mut db, |id| backend_get(id, &dir));
+        assert_eq!(db["prefs"]["sync"]["davKey"], "mock-dav");
+        assert_eq!(db["prefs"]["sync"]["e2eePass"], "mock-pass");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn scrub_extracts_all_four_secrets_and_clears_fields() {

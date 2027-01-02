@@ -461,24 +461,17 @@ export function moveSectionTo(secId, targetSecId, mode = "child") {
   const nbTo = targetSecId ? notebookOfSection(targetSecId) : nbFrom;
   const to = targetSecId ? (nbTo ? find(nbTo.sections, targetSecId) : null) : null;
   if (targetSecId && !to) return false;
-  // 同本内不能把父级拖进自己的后代
-  if (to && nbTo === nbFrom && mode === "child" && find(from.sec.children || [], targetSecId)) return false;
-  // 同本内不能拖到自己前面/后面造成无效移动
-  if (to && nbTo === nbFrom && mode !== "child" && to.sec === from.sec) return false;
-
+  // 后代的前、后、内部都位于被拖动的子树中，必须在移除源节点前拒绝。
+  if (to && nbTo === nbFrom && find(from.sec.children || [], targetSecId)) return false;
   const [moved] = from.list.splice(from.i, 1);
   const dest = targetSecId ? nbTo : nbFrom;
-
-  // 跨本时，分区下所有页面改挂到目标笔记本
   if (dest !== nbFrom) {
-    const relink = (sec) => {
-      for (const pid of sec.pages || []) {
-        const pg = S.db.pages?.[pid];
-        if (pg) pg.notebookId = dest.id;
-      }
-      (sec.children || []).forEach(relink);
-    };
-    relink(moved);
+    const ids = new Set([moved.id]);
+    walkSections(moved.children, child => ids.add(child.id));
+    for (const page of Object.values(S.db.pages)) {
+      if (ids.has(page.sectionId)) page.notebookId = dest.id;
+    }
+    if (ids.has(S.sectionId)) S.notebookId = dest.id;
   }
 
   if (!to) {
@@ -710,32 +703,43 @@ export function movePageTo(pageId, targetId, mode = "child") {
   const page = getPage(pageId);
   const target = getPage(targetId);
   if (!page || !target || pageId === targetId) return false;
-  const inSubtree = (id, rootId) => {
-    if (id === rootId) return true;
-    const p = getPage(id);
-    return !!(p && (p.children || []).some((c) => inSubtree(c, rootId)));
-  };
-  if (mode === "child" && inSubtree(targetId, pageId)) return false;
+  const ids = new Set(), stack = [pageId];
+  while (stack.length) {
+    const id = stack.pop();
+    if (id === targetId || ids.has(id)) return false;
+    ids.add(id);
+    for (const child of getPage(id)?.children || []) stack.push(child);
+  }
+  // 旧数据的 children 和 parentId 可能不一致，按两个方向检查。
+  const ancestors = new Set();
+  for (let p = target; p; p = p.parentId ? getPage(p.parentId) : null) {
+    if (ids.has(p.id) || ancestors.has(p.id)) return false;
+    ancestors.add(p.id);
+  }
   const from = pageSiblings(pageId);
   const fi = from.indexOf(pageId);
-  if (fi >= 0) from.splice(fi, 1);
+  const siblings = pageSiblings(targetId);
+  const notebook = notebookOfSection(target.sectionId);
+  if (!notebook || fi < 0 || !siblings.includes(targetId)) return false;
+  from.splice(fi, 1);
   if (mode === "child") {
-    target.children ||= [];
-    target.children.push(pageId);
+    (target.children ||= []).push(pageId);
     page.parentId = target.id;
   } else {
-    const list = pageSiblings(targetId);
-    const ti = list.indexOf(targetId);
-    list.splice(mode === "before" ? ti : ti + 1, 0, pageId);
+    const ti = siblings.indexOf(targetId);
+    siblings.splice(mode === "before" ? ti : ti + 1, 0, pageId);
     page.parentId = target.parentId || null;
   }
-  const syncSec = (id) => {
+  for (const id of ids) {
     const p = getPage(id);
-    if (!p) return;
+    if (!p) continue;
     p.sectionId = target.sectionId;
-    (p.children || []).forEach(syncSec);
-  };
-  syncSec(pageId);
+    p.notebookId = notebook.id;
+  }
+  if (ids.has(S.pageId)) {
+    S.sectionId = target.sectionId;
+    S.notebookId = notebook.id;
+  }
   markDirty();
   emit("structure");
   return true;
@@ -848,7 +852,7 @@ export function markDirty() {
   markLocalDirty();
 }
 
-function markLocalDirty() {
+export function markLocalDirty() {
   editRevision++;
   S.dirty = true;
   emit("dirty", true);

@@ -311,3 +311,32 @@ test("升级检查不把浏览时间戳当作内容编辑", async () => {
   await tick(900);
   assert.equal(uploads.length, 0);
 });
+
+test("第五阶段升级取真实云端目录基线，只下载一次，不覆盖当前页面", async () => {
+  delete sync.pageBase.tree;
+  sync.pendingUpload = false;
+  const remote = local();
+  remote.notebooks[0].name = "原笔记本";
+  S.db.notebooks[0].name = "本机名称";
+  cloud = report(remote, "base", 3);
+  let count = 0;
+  handle = (cmd,args) => {
+    if (cmd.endsWith("_pull")) count++;
+    return native(cmd,args);
+  };
+  await pullCheck();
+  await pullCheck();
+  assert.equal(count,1);
+  assert.equal(disk.prefs.sync.pageBase.tree.nodes["b:n"].name, "原笔记本");
+  assert.equal(S.db.notebooks[0].name, "本机名称");
+  assert.equal(uploads.length,0);
+});
+test("升级核对时云端版本改变，不能把新目录记进旧基线", async () => {
+  delete sync.pageBase.tree;
+  sync.pendingUpload = false;
+  handle = (cmd,args) => cmd.endsWith("_pull") ? report(local(),"after",4) : native(cmd,args);
+  await pullCheck();
+  assert.equal(sync.pageBase.hash,"base");
+  assert.equal(sync.pageBase.tree,undefined);
+  assert.equal(uploads.length,0);
+});

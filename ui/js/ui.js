@@ -4,7 +4,7 @@ import {
   S, allPages, currentPage, currentSection, getPage, getNotebook, notebookOfSection, getSection, sectionPath, sectionPages,
   allSectionsOf, collectSectionPages, removeSectionDeep, trashNotebook, restoreNotebook, moveNotebook, moveSection, moveSectionTo,
   selectPage, selectSection, createPage, createSection, createNotebook,
-  deletePage, duplicatePage, markDirty, emit, applyTheme, pageSiblings, movePageTo,
+  deletePage, duplicatePage, markDirty, markLocalDirty, emit, applyTheme, pageSiblings, movePageTo,
 } from "./store.js";
 import { $, $$, icon, esc, fmtTime, showMenu, promptModal, confirmModal, openModal, closeModal, toast, stripHtml } from "./util.js";
 import { renderCanvas } from "./blocks.js";
@@ -324,7 +324,7 @@ export function bindSidebar() {
       const sec = getSection(caret.dataset.caret);
       if (sec) {
         sec.collapsed = !sec.collapsed;
-        markDirty();
+        markLocalDirty();
         renderSidebar();
       }
       return;
@@ -339,7 +339,7 @@ export function bindSidebar() {
       const nb = getNotebook(head.closest(".nb").dataset.nb);
       nb.collapsed = !nb.collapsed;
       renderSidebar();
-      markDirty();
+      markLocalDirty();
     }
   });
 
@@ -493,7 +493,7 @@ function notebookMenu(nbId, x, y) {
     {
       label: nb.collapsed ? "展开分区" : "收起分区",
       icon: "chevron",
-      run: () => { nb.collapsed = !nb.collapsed; markDirty(); renderSidebar(); },
+      run: () => { nb.collapsed = !nb.collapsed; markLocalDirty(); renderSidebar(); },
     },
     {
       label: "重命名",

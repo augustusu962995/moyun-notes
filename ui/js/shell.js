@@ -238,6 +238,7 @@ export function initShell() {
   syncTip?.addEventListener("click", () => openSyncModal());
   refreshSyncTip();
   on("saved", refreshSyncTip);
+  on("sync-settings", refreshSyncTip);
   on("page", refreshSyncTip);
   on("structure", refreshSyncTip);
 
